@@ -94,6 +94,8 @@ Serve `GET /v1/manifest` as JSON with a maximum size of 32 KiB. The desktop clie
 }
 ```
 
+A hosted manifest can add `"audioDelivery": "processor"` alongside the `audio` capability to delegate acquisition of the exact selected recording to an [outbound processor](infra/README.md#processor-audio-providers). Leave it absent for the usual private audio POST. Discovery, artwork, matching and lyrics stay on the service binding. The browser continues to submit a single recording request.
+
 Every operation below uses a bearer-authenticated JSON POST of at most 16 KiB including `"protocolVersion": 1`. Advertise only supported capabilities. The provider receives no Pjevo cookies, account identifiers, uploaded audio, report notes or callback URLs. A surface is either `music` or `video`.
 
 | Endpoint | Input | Result |

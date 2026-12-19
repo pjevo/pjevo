@@ -63,7 +63,7 @@ jobs:
       - name: Test MusicBrainz, library upgrades, hosted access and provider integrations
         run: |
           python -B -m unittest -v tools.musicbrainz.service_test tools.music_metadata_test \
-            tools.hosted_test tools.registry_test tools.provider_integration_test
+            tools.hosted_test tools.registry_test tools.provider_integration_test workers.test_acquisition
       - name: Test the synthetic audio pipeline
         # The pipeline suite skips integration tests when imported as a module.
         run: python -B tools/pipeline_test.py -v

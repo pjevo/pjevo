@@ -1,7 +1,7 @@
 import { musicList, queueMusic } from "./musicbrainz.ts"
 import { type Doc, DB, check, id, valid, ok, body, song, lines, text, Problem } from "./state.ts"
 import { type Catalog, Retry, artistNames, musicText } from "./catalog.ts"
-import { type Asset, type Files, upload, collect, download, MB, publish, keys } from "./objects.ts"
+import { type Asset, type Files, upload, collect, download, MAX, MB, publish, keys } from "./objects.ts"
 import { type Version, version, publishVersion, decision, summary } from "./library.ts"
 import { settle } from "./wallet.ts"
 
@@ -89,14 +89,14 @@ export function listing(db: DB, owner: string, admin: boolean) {
   }
   return musicList(db, items)
 }
-function retry(db: DB, j: Doc, error?: Retry, phase = "prepare") {
+function retry(db: DB, j: Doc, error?: Retry, phase = "prepare", failure?: string) {
   if (j.attempt) db.del("parts:" + j.attempt)
   const attempts = j.attempts + 1
-  if (!error && attempts >= 4) {
+  if (failure || (!error && attempts >= 4)) {
     progress(db, j, {
       status: "failed",
       stage: "Failed",
-      error: "Processing failed. Retry this recording.",
+      error: failure || "Processing failed. Retry this recording.",
       completedAt: Date.now(),
       retry: undefined,
     })
@@ -178,7 +178,10 @@ export class Scheduler {
     const db = this.db
     try {
       let s = song(db, j.songId)
-      if (!j.repair && !s.hasSource) {
+      const needsAudio = !j.repair && !s.hasSource
+      const acquire = needsAudio ? await this.catalog.acquisition(s) : undefined
+      if (!current(db, j)) return
+      if (needsAudio && !acquire) {
         progress(db, j, { stage: "Retrieving audio", retry: undefined })
         let last = -1
         const result = await this.catalog.audio(s, (n) => {
@@ -233,6 +236,7 @@ export class Scheduler {
         progress(db, j, update)
         db.put("jobs", j.id, {
           ...active,
+          acquire,
           attempt: undefined,
           phase: "ready",
           expires: undefined,
@@ -244,7 +248,7 @@ export class Scheduler {
       if (current(db, j)) db.tx(() => retry(db, j, e instanceof Retry ? e : undefined))
     }
   }
-  claim(worker: string) {
+  claim(worker: string, providers: string[]) {
     const db = this.db,
       now = Date.now()
     const jobs = sorted(db)
@@ -253,6 +257,9 @@ export class Scheduler {
       (j) =>
         j.phase === "ready" &&
         j.readyAt <= now &&
+        (!j.acquire ||
+          (providers.includes(j.acquire.provider) &&
+            (db.get<number>("cooldown", "plugin:" + j.acquire.provider + ":audio") ?? 0) <= now)) &&
         !jobs.some((other) => other.songId === j.songId && other.phase === "leased"),
     )
     if (!j) return ok({ idle: true })
@@ -262,13 +269,15 @@ export class Scheduler {
     const v = r ? version(db, s, r.original) : undefined
     const inputs: Files = v
       ? Object.fromEntries(Object.entries(v.files).filter(([k]) => outputs.slice(0, 4).includes(k)))
-      : { source: db.get<Asset>("source", s.id)! }
+      : j.acquire
+        ? {}
+        : { source: db.get<Asset>("source", s.id)! }
     const attempt = id()
     db.put("jobs", j.id, { ...j, attempt, worker, started: now, phase: "leased", expires: now + leaseTime })
     progress(db, j, {
       status: "processing",
-      stage: j.repair ? "Preparing repair" : "Reading audio",
-      progress: j.repair ? 0 : 6,
+      stage: j.repair ? "Preparing repair" : j.acquire ? "Retrieving audio" : "Reading audio",
+      progress: j.repair || j.acquire ? 0 : 6,
       retry: undefined,
     })
     const info = v
@@ -296,6 +305,7 @@ export class Scheduler {
     return ok({
       id: j.id,
       attempt,
+      acquire: j.acquire,
       repair: info,
       sheet,
       duration: s.duration,
@@ -311,8 +321,14 @@ export class Scheduler {
       return new Response(null, { status: 101, webSocket: pair[0] })
     }
     if (path === "claim" && req.method === "POST") {
+      const { acquisitionProviders = [] } = await body(req, 4096)
+      check(
+        Array.isArray(acquisitionProviders) &&
+          acquisitionProviders.length <= 32 &&
+          acquisitionProviders.every((id) => typeof id === "string" && /^[a-z][a-z0-9-]{0,47}$/.test(id)),
+      )
       db.put("worker", worker, { at: Date.now() })
-      const response = db.tx(() => this.claim(worker))
+      const response = db.tx(() => this.claim(worker, acquisitionProviders))
       this.plan(false)
       return response
     }
@@ -342,17 +358,47 @@ export class Scheduler {
     const group = "parts:" + attempt
     if (op === "output" && req.method === "PUT") {
       check(
-        outputs.includes(file) &&
+        (job.acquire ? file === "source" : outputs.includes(file)) &&
           (!job.repair || ["lead", "backing", "instrumental"].includes(file)) &&
           /^\d+$/.test(index),
       )
-      return upload(db, req, group, file, Number(index), 432 * MB, leased)
+      return upload(db, req, group, file, Number(index), job.acquire ? MAX : 432 * MB, () => {
+        check(!!leased().acquire === !!job.acquire, "Input changed", 409)
+      })
     }
     check(req.method === "POST" && !file)
     const p = await body(req, 1400000)
+    if (op === "acquired" || op === "acquisition-error") {
+      db.tx(() => {
+        const j = leased()
+        check(j.acquire && !j.repair, "Acquisition not expected", 409)
+        if (op === "acquisition-error") {
+          check(["denied", "unavailable", "failed", "rate_limited"].includes(p.error))
+          const limit =
+            p.error === "rate_limited"
+              ? this.catalog.cooldown(j.acquire.provider, "audio", p.retryAfter)
+              : undefined
+          const message = ["denied", "unavailable"].includes(p.error)
+            ? "Audio unavailable. Attach an authorized recording."
+            : undefined
+          retry(db, j, limit, "ready", message)
+          return
+        }
+        const s = song(db, j.songId)
+        check(!s.hasSource && Number.isSafeInteger(p.size) && p.size > 0 && p.size <= MAX)
+        const source = collect(db, group, "source", "application/octet-stream", p.size)
+        db.put("source", s.id, source)
+        publish(db, { source })
+        db.del(group, "source")
+        db.put("jobs", key, { ...j, acquire: undefined, attempts: 0 })
+        progress(db, j, { hasSource: true, stage: "Reading audio", progress: 6, downloadProgress: 100 })
+      })
+      this.plan()
+      return ok()
+    }
     if (op === "decoded") {
       const j = leased()
-      check(!j.repair && Number.isFinite(p.duration) && p.duration > 0 && p.duration <= 1200)
+      check(!j.acquire && !j.repair && Number.isFinite(p.duration) && p.duration > 0 && p.duration <= 1200)
       const s = song(db, j.songId)
       s.duration = p.duration
       applyTags(s, p.tags)
@@ -374,6 +420,7 @@ export class Scheduler {
       }
     }
     if (op === "finish") {
+      check(!leased().acquire, "Audio required", 409)
       const files: Files = {}
       for (const [name, n] of Object.entries(p.files ?? {})) {
         check(outputs.includes(name) && typeof n === "number")
@@ -411,6 +458,9 @@ export class Scheduler {
         if (j.repair) {
           if (["prepare", "parts", "lyrics", "audio", "verify"].includes(p.step)) info.repairStep = p.step
           if (Number.isFinite(p.percent)) info.stepProgress = Math.min(99, Math.max(0, Math.floor(p.percent)))
+        } else if (j.acquire) {
+          check(Number.isInteger(p.downloadProgress) && p.downloadProgress >= 0 && p.downloadProgress <= 100)
+          info.downloadProgress = p.downloadProgress
         } else if (p.progress >= 8) info.hasDecoded = true
         progress(db, j, info)
       }
