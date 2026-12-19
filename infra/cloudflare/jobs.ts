@@ -60,7 +60,7 @@ export function listing(db: DB, owner: string, admin: boolean) {
   const items = db
     .all("song")
     .sort((x, y) => y.createdAt - x.createdAt)
-    .map((s) => summary(s, personal.get(s.id)) as Doc)
+    .map((s) => summary(s, personal.get(s.id), admin) as Doc)
   const map = new Map(items.map((s) => [s.id, s]))
   const jobs = sorted(db)
   const rates = db.all("speed")
@@ -69,6 +69,7 @@ export function listing(db: DB, owner: string, admin: boolean) {
     { length: Math.max(1, db.all("worker").filter((w) => w.at > Date.now() - 90000).length) },
     () => 0,
   )
+  // Estimate against the entire workload, but number only visible jobs.
   let position = 0
   for (const j of [...jobs.filter((j) => j.phase === "leased"), ...jobs.filter((j) => j.phase !== "leased")]) {
     const s = map.get(j.songId)
@@ -79,7 +80,7 @@ export function listing(db: DB, owner: string, admin: boolean) {
     const lane = lanes.indexOf(Math.min(...lanes))
     const remaining = Math.max(2, seconds * (1 - (j.repair ? 0 : (s.progress ?? 0)) / 100))
     lanes[lane] += remaining
-    if (!j.repair)
+    if (!j.repair && (admin || s.requestedByMe))
       Object.assign(s, {
         processingPosition: ++position,
         canPrioritize: admin && j.phase !== "leased" && position > 1,
@@ -87,7 +88,7 @@ export function listing(db: DB, owner: string, admin: boolean) {
         progressRate: 100 / seconds,
       })
   }
-  return musicList(db, items)
+  return musicList(db, items.filter((s) => admin || s.status === "ready" || s.requestedByMe))
 }
 function retry(db: DB, j: Doc, error?: Retry, phase = "prepare", failure?: string) {
   if (j.attempt) db.del("parts:" + j.attempt)

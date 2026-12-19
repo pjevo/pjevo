@@ -3,18 +3,86 @@ use std::collections::BTreeMap;
 
 pub fn personalize(c: &Connection, song: &mut Song) -> rusqlite::Result<()> {
     if let Some(id) = owner() {
-        let (liked, played, plays): (bool, Option<i64>, i64) = c
+        let (liked, played, plays, requested): (bool, Option<i64>, i64, bool) = c
             .prepare_cached(
-                "SELECT liked,played,plays FROM personal_songs WHERE owner=? AND song=?",
+                "SELECT liked,played,plays,requested FROM personal_songs WHERE owner=? AND song=?",
             )?
             .query_row(params![id, song.id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .optional()?
             .unwrap_or_default();
         song.liked = liked;
         song.played_at = played.map(|v| v as u64);
         song.plays = plays as u64;
+        song.requested_by_me = requested;
+        if !requested && !reviewer() {
+            song.completed_at = None;
+        }
+    }
+    Ok(())
+}
+// Resolve current display names only for reviewers. The account ID
+// distinguishes guests or members who use the same name.
+pub(crate) fn requesters(
+    c: &Connection,
+    sql: &str,
+) -> Result<Option<BTreeMap<String, Vec<Value>>>> {
+    if !reviewer() {
+        return Ok(None);
+    }
+    let mut q = c.prepare(sql)?;
+    let mut rows = q.query([])?;
+    let mut people = BTreeMap::<String, Vec<Value>>::new();
+    while let Some(row) = rows.next()? {
+        people.entry(row.get(0)?).or_default().push(json!({
+            "id":row.get::<_,String>(1)?, "name":row.get::<_,String>(2)?
+        }));
+    }
+    Ok(Some(people))
+}
+pub async fn request_history(State(app): State<App>) -> Result<Json<Value>> {
+    let Json(repairs) = crate::feedback::list(State(app.clone())).await?;
+    let c = app.conn.lock().unwrap();
+    let mut q = c.prepare(
+        "SELECT song FROM personal_songs WHERE owner=?1 AND requested=1
+         UNION ALL SELECT id FROM songs WHERE ?1 IS NULL",
+    )?;
+    let songs = q
+        .query_map([request_owner()], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut result = json!({"songs":songs, "repairs":repairs});
+    if let Some(people) = requesters(
+        &c,
+        "SELECT p.song,a.id,a.name FROM personal_songs p JOIN accounts a ON p.owner=a.id
+         WHERE p.requested=1 ORDER BY p.song,a.id",
+    )? {
+        result["requesters"] = json!(people);
+    }
+    Ok(Json(result))
+}
+pub fn require_visible(c: &Connection, owner: &str, song: &str) -> Result<()> {
+    if !c
+        .prepare_cached(
+            "SELECT 1 FROM songs WHERE id=?1 AND (json_extract(body,'$.status')='ready' OR EXISTS(
+         SELECT 1 FROM personal_songs WHERE owner=?2 AND song=?1 AND requested=1))",
+        )?
+        .exists(params![song, owner])?
+    {
+        return Err(ApiError::not_found());
+    }
+    Ok(())
+}
+// Record submissions separately from billing, including saved requests and
+// callers joining an existing job. Only annotate the response after save.
+pub fn remember_request(c: &Connection, song: &mut Song) -> anyhow::Result<()> {
+    if let Some(id) = owner() {
+        c.execute(
+            "INSERT INTO personal_songs(owner,song,requested) VALUES(?,?,1)
+             ON CONFLICT(owner,song) DO UPDATE SET requested=1",
+            params![id, song.id],
+        )?;
+        personalize(c, song)?;
     }
     Ok(())
 }
@@ -62,7 +130,7 @@ fn data(c: &Connection, me: &User, export: bool) -> Result<Value> {
     if export {
         value["songs"] = rows(
             c,
-            "SELECT json_object('song',song,'liked',liked,'played',played,'plays',plays) FROM personal_songs WHERE owner=?",
+            "SELECT json_object('song',song,'liked',liked,'played',played,'plays',plays,'requestedByMe',requested) FROM personal_songs WHERE owner=?",
             &me.id,
         )?;
         value["playlists"]=rows(c,"SELECT json_object('name',name,'songs',(SELECT json_group_array(song ORDER BY position)
@@ -202,8 +270,10 @@ pub(super) fn merge(c: &Connection, guest: &User, id: &str) -> Result<()> {
         c.execute("INSERT INTO credit_ledger(id,owner,at,period,reason,monthly,earned) VALUES(?,?,?,'','Guest rewards',0,?)",
             params![format!("merge:{old}"),id,now(),earned])?;
     }
-    c.execute("INSERT INTO personal_songs SELECT ?1,song,liked,played,plays FROM personal_songs WHERE owner=?2
+    c.execute("INSERT INTO personal_songs(owner,song,liked,played,plays,requested)
+        SELECT ?1,song,liked,played,plays,requested FROM personal_songs WHERE owner=?2
         ON CONFLICT(owner,song) DO UPDATE SET liked=max(liked,excluded.liked),plays=plays+excluded.plays,
+        requested=max(requested,excluded.requested),
         played=nullif(max(coalesce(played,0),coalesce(excluded.played,0)),0)",[id,old])?;
     for key in ["queue", "history"] {
         let get = |owner: &str| -> Result<Vec<String>> {

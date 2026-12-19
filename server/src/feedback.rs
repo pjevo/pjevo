@@ -178,14 +178,24 @@ fn latest(c: &Connection, song: &str) -> Result<Option<Repair>> {
 
 // A later request can extend a provider's cooldown. Project the current
 // deadline without rewriting each deferred job or exposing the private body.
+// A shared repair belongs in each reporter's history, with just their own
+// reasons and position. Reviewers and single-user mode see all repairs.
 const PUBLIC_JOB: &str = "
+    WITH reports AS (
+        SELECT repair, json_group_array(DISTINCT reason) reasons, min(position) position
+        FROM issue_reports WHERE owner=?1 GROUP BY repair
+    )
     SELECT json_extract(r.body,'$.job'), p.retry_at, p.attempt, r.song,
-           json_extract(r.body,'$.position')
+           CASE WHEN ?1 IS NULL THEN json_extract(r.body,'$.position') ELSE i.position END, i.reasons
     FROM repairs r LEFT JOIN provider_limits p
-      ON p.provider=json_extract(r.body,'$.job.retry.provider')";
+      ON p.provider=json_extract(r.body,'$.job.retry.provider')
+    LEFT JOIN reports i ON i.repair=r.id";
 
 fn public_job(row: &rusqlite::Row<'_>) -> Result<Job> {
     let mut job: Job = serde_json::from_str(&row.get::<_, String>(0)?)?;
+    if let Some(reasons) = row.get::<_, Option<String>>(5)? {
+        job.reasons = serde_json::from_str(&reasons)?;
+    }
     if let Some(retry) = &mut job.retry
         && let Some(until) = row.get::<_, Option<i64>>(1)?
     {
@@ -213,9 +223,9 @@ fn report(c: &Connection, id: &str) -> Result<Json<Value>> {
     find(c, id)?.context("Song not found")?;
     let (good,bad):(i64,i64)=c.query_row("SELECT count(*) FILTER(WHERE rating='good'),count(*) FILTER(WHERE rating='bad') FROM votes WHERE song=?",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let mut q = c.prepare_cached(&format!(
-        "{PUBLIC_JOB} WHERE r.song=? ORDER BY r.rowid DESC LIMIT 1"
+        "{PUBLIC_JOB} WHERE r.song=?2 AND (?1 IS NULL OR i.repair IS NOT NULL) ORDER BY r.rowid DESC LIMIT 1"
     ))?;
-    let mut rows = q.query([id])?;
+    let mut rows = q.query(params![crate::accounts::request_owner(), id])?;
     let job = if let Some(row) = rows.next()? {
         let mut job = json!(public_job(row)?);
         if let Some(position) = row.get::<_, Option<f64>>(4)? {
@@ -231,9 +241,15 @@ fn report(c: &Connection, id: &str) -> Result<Json<Value>> {
 pub async fn list(State(app): State<App>) -> crate::Result<Json<Value>> {
     let c = app.conn.lock().unwrap();
     let mut q = c.prepare_cached(&format!(
-        "{PUBLIC_JOB} WHERE r.rowid IN (SELECT MAX(rowid) FROM repairs GROUP BY song) ORDER BY r.rowid DESC"
+        "{PUBLIC_JOB} WHERE r.rowid IN (SELECT MAX(rowid) FROM repairs
+         WHERE ?1 IS NULL OR id IN (SELECT repair FROM reports) GROUP BY song) ORDER BY r.rowid DESC"
     ))?;
-    let mut rows = q.query([])?;
+    let mut rows = q.query([crate::accounts::request_owner()])?;
+    let mut reporters = crate::accounts::requesters(
+        &c,
+        "SELECT DISTINCT i.repair,a.id,a.name FROM issue_reports i JOIN accounts a ON i.owner=a.id
+         ORDER BY i.repair,a.id",
+    )?;
     let mut list = Vec::new();
     while let Some(row) = rows.next()? {
         let song = row.get::<_, String>(3)?;
@@ -241,6 +257,9 @@ pub async fn list(State(app): State<App>) -> crate::Result<Json<Value>> {
         let mut row = json!({"songId":song,"id":job.id,"status":job.status,"stage":job.stage,
             "reasons":job.reasons,"createdAt":job.created_at,"previewAudio":job.preview_audio,
             "previewLyrics":job.preview_lyrics,"previewParts":job.preview_parts});
+        if let Some(reporters) = &mut reporters {
+            row["requesters"] = json!(reporters.remove(&job.id).unwrap_or_default());
+        }
         if let Some(at) = job.completed_at {
             row["completedAt"] = json!(at);
         }

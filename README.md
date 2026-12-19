@@ -48,7 +48,7 @@ Catalog results display rounded **plays** or **views** when available. The brows
 
 Playback time is measured from the audio clock across repeats. Pauses, jumps and the position restored on reload add no time. Every ten seconds and at playback boundaries the browser reports cumulative milliseconds for this recording and page session to the local library. Repeated or late reports cannot double-count time. Past play counts stay intact and are never converted into estimated listening time.
 
-**Requests → Active** shows imports and repairs in processing order. Each card shows the current step, overall progress, milestones and any available wait estimate. Hover over a milestone to see its status. Choose **Add to queue** on a song someone else is preparing to use the same recording.
+**Requests → Active** shows your requests, imports and repairs in processing order. Each card shows the current step, overall progress, milestones and any available wait estimate. Hover over a milestone to see its status. On a shared installation, counts and positions include only your requests. Wait estimates include all work ahead of you. If two people request the same recording, both can follow its progress.
 
 Each active percentage moves between worker updates using recent progress and the estimated speed of that step. Estimates ease near the end and stop at 99% or earlier if the worker stops reporting. A completed step briefly shows 100% before the check mark takes over. A finished request shows 100% before leaving **Active**. You can play the song as soon as the server confirms it is ready.
 
@@ -60,7 +60,9 @@ If a service reports a rate limit, **Active** shows the paused step and automati
 
 Pjevo honors a service's `Retry-After` delay when available. Without one it waits 30 seconds, then doubles the wait for repeated limits up to 30 minutes. Jobs share the wait for each service. Only one audio download retries when that wait ends. A different catalog can still supply verified synced lyrics. If neither source can supply them during a limit, the lookup stays pending until Pjevo can check again. A completed search with no match still allows local transcription. A delayed repair keeps the current recording playable. Cover art retries separately after the song is ready.
 
-**Requests → Completed** opens directly at `/requests/completed`. Each recording appears once with its latest repair outcome. Completed requests are ordered by completion time when available, with request time as the fallback for older records.
+**Requests → Completed** opens directly at `/requests/completed`. Each recording you requested or reported appears once with your latest repair outcome, if any. Completed requests are ordered by completion time when available, with request time as the fallback for older records. Everyone can still browse and play ready recordings in **Songs**.
+
+Reviewers see all requests and the full processing order. Each row identifies the requester or repair reporter by display name and a short account ID. Open song details for full IDs. Older entries without a reliable account link show an unknown requester.
 
 - By default two downloads run at a time. Each free slot takes another approved request. Saved links stay pending until you choose to retrieve them. A cached source is reused.
 - The **Download** percentage measures that transfer. It accounts for the first 5% of the overall bar. Decode brings the bar to 7%. The remaining work is vocal separation, transcription if needed, saving the mix and analyzing the voices.

@@ -420,6 +420,12 @@ impl LibraryView {
         for raw in q.query_map([], |r| r.get::<_, String>(0))? {
             let mut song = visible_song(serde_json::from_str(&raw?)?);
             crate::accounts::personalize(c, &mut song)?;
+            if song.status != "ready"
+                && !song.requested_by_me
+                && crate::accounts::request_owner().is_some()
+            {
+                continue;
+            }
             songs.push(song);
         }
 

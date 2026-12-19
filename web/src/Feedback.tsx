@@ -21,7 +21,7 @@ import {
 } from 'lucide-react'
 import { api, send, runtime } from './api'
 import { ProgressLine, RetryStatus } from './Preparation'
-import type { Retry, Song } from './types'
+import type { Requester, Retry, Song } from './types'
 import './Feedback.css'
 
 type Receipt = 'Rating saved' | 'Report sent'
@@ -82,6 +82,7 @@ const reasons = [
 ] as const
 export type Repair = Omit<Job, 'summary' | 'position'> & {
   songId: string
+  requesters?: Requester[]
   createdAt: number
   completedAt?: number
 }

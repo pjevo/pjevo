@@ -11,7 +11,7 @@ import {
   useLanguageSettings,
   type MessageKey,
 } from './i18n.ts'
-import { bootstrap, price } from './account'
+import { account, bootstrap, price } from './account'
 import { AccountButton } from './AccountButton'
 import { readyToPlay } from './creditPlay'
 import { createRoot } from 'react-dom/client'
@@ -56,7 +56,7 @@ import {
   Languages,
 } from 'lucide-react'
 import Player, { type PlayerLayout } from './Player'
-import Requests from './Requests'
+import Requests, { RequestAttribution, requestLists, type RequestHistory } from './Requests'
 import { LibraryCredits, MusicContext, MusicPage, MusicResults } from './MusicLibrary'
 import { musicIndex } from './musicIndex'
 import { artists, pageRoute, playlistRoute, resolveModal, urlFor } from './navigation'
@@ -276,7 +276,9 @@ function App({layout}: {layout?: LibraryLayout}) {
   const [notification, setNotification] = useState<MessageKey | (() => string)>()
   const toast = typeof notification === 'function' ? notification() : notification ? t(notification) : ''
   const [hero, setHero] = useState(0)
-  const [repairs, setRepairs] = useState<Repair[]>([])
+  const [requestHistory, setRequestHistory] = useState<RequestHistory>({ songs: [], repairs: [] })
+  const { repairs, requesters } = requestHistory
+  const requestedBy = (song: Song) => requesters && (requesters[song.id] ?? [])
   const [repairPlay, setRepairPlay] = useState(0)
   const [elapsed, setElapsed] = useState(0)
   const [lookup, setLookup] = useState<{
@@ -313,8 +315,9 @@ function App({layout}: {layout?: LibraryLayout}) {
     const i = ++fetchNo.current
     const before = snapshot()
     try {
-      const [items, health, jobs] = await Promise.all([
-        api<Song[]>('songs'),
+      const library = api<Song[]>('songs')
+      const [items, health, overview] = await Promise.all([
+        library,
         api<{
           offline: boolean
           hosted?: boolean
@@ -324,9 +327,13 @@ function App({layout}: {layout?: LibraryLayout}) {
           playlists?: boolean
           musicBrainz?: boolean
         }>('health'),
-        api<Repair[]>('repairs')
-          .then((jobs) => (Array.isArray(jobs) ? jobs : []))
-          .catch(() => []),
+        // Only single-user desktop mode uses the entire library as its history.
+        account()
+          ? api<RequestHistory>('requests')
+          : Promise.all([library, api<Repair[]>('repairs').catch(() => [])]).then(([songs, jobs]) => ({
+              songs: songs.map((s) => s.id),
+              repairs: Array.isArray(jobs) ? jobs : [],
+            })),
       ])
       if (i === fetchNo.current) {
         restore(before, items, health.queuePriority === true)
@@ -337,7 +344,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         setCatalog(provider)
         setAstra(!health.offline && health.astra !== false)
         setSongs(items)
-        setRepairs(jobs)
+        setRequestHistory(overview)
         setOffline(false)
         setLoaded(true)
       }
@@ -425,8 +432,8 @@ function App({layout}: {layout?: LibraryLayout}) {
     const ids = snapshot()
     if (!ids.includes(s.id)) updateQueue([...ids, s.id], 'request', s.id)
   }
-  const pendingCount =
-    requests.length + repairs.filter((j) => ['processing', 'queued'].includes(j.status)).length
+  const lists = useMemo(() => requestLists(songs, requestHistory), [songs, requestHistory])
+  const pendingCount = lists.active.length
   const processing =
     requests.some((s) => s.status === 'processing') ||
     repairs.some((j) => ['queued', 'processing'].includes(j.status))
@@ -882,6 +889,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               status={canPlay ? undefined : queueStatus(s)}
               listenedMs={searching ? s.listenedMs : undefined}
             />
+            {page === 'Requests' && <RequestAttribution people={requestedBy(s)} repair={job} />}
           </div>
         </div>
         {job ? (
@@ -1095,6 +1103,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               <strong>{s.title}</strong>
               <Byline track={s} />
               {s.requestedExternalId && <small>{t('Alternate recording')}</small>}
+              <RequestAttribution people={requestedBy(s)} />
             </div>
           </button>
           <button
@@ -1392,8 +1401,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         <Requests
           route={route}
           select={(next) => navigate(next, 'push', true)}
-          songs={songs}
-          repairs={repairs}
+          lists={lists}
           importSong={() => open({ type: 'import' })}
           requestRow={requestRow}
           songRow={row}
@@ -1518,6 +1526,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     ) : (
       modal && (
         <Dialogs
+          requesters={modal.type === 'details' ? requestedBy(modal.song) : undefined}
           musicBrainz={musicBrainz}
           astra={astra}
           repair={

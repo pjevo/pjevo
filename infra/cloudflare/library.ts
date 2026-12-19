@@ -37,12 +37,54 @@ export function publishVersion(db: DB, s: Doc, v: Version) {
   })
   db.put("song", s.id, s)
 }
-export function summary(s: Doc, personal?: Doc) {
+export function summary(s: Doc, personal?: Doc, reviewer = false) {
   const { version, sourceKey, uploadId, ...song } = s
+  if (s.status === "ready" && !reviewer && !personal?.requestedByMe) {
+    delete song.completedAt
+    delete song.progress
+    delete song.mixStage
+    delete song.downloadProgress
+  }
   return { liked: false, plays: 0, playedAt: null, listenedMs: 0, ...song, ...personal }
 }
+// A recording can have several requesters but only one credit reservation.
+// Keep membership with personal data so it survives settlement and guest login.
+function rememberRequest(db: DB, owner: string, key: string) {
+  const scope = "personal:" + owner
+  const history = db.get(scope, key)
+  if (history?.requestedByMe) return history
+  return db.put(scope, key, {
+    id: key,
+    plays: 0,
+    liked: false,
+    playedAt: null,
+    ...history,
+    requestedByMe: true,
+  })
+}
+export function migrateRequests(db: DB) {
+  if (db.get("migrations", "requests")) return
+  db.tx(() => {
+    // Older settled ledger entries only have titles. Only live holds link
+    // an account to an unambiguous song ID.
+    for (const j of db.all("jobs")) {
+      if (j.repair) continue
+      const hold = db.get("holds", j.id)
+      if (hold?.reason === "request") rememberRequest(db, hold.user, j.songId)
+    }
+    db.put("migrations", "requests", true)
+  })
+}
+function visible(db: DB, a: Actor, s: Doc) {
+  return a.reviewer || s.status === "ready" || db.get("personal:" + a.user.id, s.id)?.requestedByMe
+}
+export function visibleSong(db: DB, a: Actor, key: string) {
+  const s = song(db, key)
+  check(visible(db, a, s), "Song not found", 404)
+  return s
+}
 export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
-  const info = summary(withMusic(db, s), a ? db.get("personal:" + a.user.id, s.id) : undefined)
+  const info = summary(withMusic(db, s), a ? db.get("personal:" + a.user.id, s.id) : undefined, a?.reviewer)
   if (!v) return { ...info, lyrics: [], audio: {} }
   const { files, id: key, songId, ...record } = version(db, s, v)
   const url = (slot: string) => "/media/" + s.id + "/" + key + "-" + slot + ".flac"
@@ -151,8 +193,9 @@ export function event(db: DB, a: Actor, p: Doc) {
   db.put("queue", a.user.id, { at: Date.now(), ids: p.queue })
   return ok()
 }
-export async function suggestions(db: DB, catalog: Catalog, q: URLSearchParams) {
-  const seed = db.get("song", q.get("after") || "")
+export async function suggestions(db: DB, a: Actor, catalog: Catalog, q: URLSearchParams) {
+  const after = db.get("song", q.get("after") || "")
+  const seed = after && visible(db, a, after) ? after : undefined
   const exclude = new Set((q.get("exclude") || "").split(","))
   const ready = db.all("song").filter((s) => s.status === "ready" && s.id !== seed?.id)
   const counts = new Map(
@@ -172,7 +215,11 @@ export async function suggestions(db: DB, catalog: Catalog, q: URLSearchParams) 
   const remote = seed ? await catalog.search("", false, seed).catch(() => []) : []
   const all = [
     ...local.filter((s) => s.count),
-    ...remote.map((s) => ({ ...s, source: "catalog", id: db.get<string>("recordings", s.externalId) })),
+    ...remote.map((s) => {
+      const key = db.get<string>("recordings", s.externalId)
+      const local = key && db.get("song", key)
+      return { ...s, source: "catalog", id: local && visible(db, a, local) ? key : undefined }
+    }),
     ...local.filter((s) => !s.count),
   ]
   const seen = new Set([seed?.id, seed?.externalId].filter(Boolean))
@@ -213,18 +260,14 @@ export function schedule(db: DB, a: Actor, s: Doc) {
 export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset, digest?: string) {
   const key = p.catalogId || p.externalId || null
   check(!key || (typeof key === "string" && external.test(key)))
-  if (p.requestId) check(valid(p.requestId) && !key && source)
+  if (p.requestId) {
+    check(valid(p.requestId) && !key && source)
+    visibleSong(db, a, p.requestId)
+  }
   const existing =
     p.requestId ||
     (key && db.get<string>("recordings", key)) ||
     (!key && digest && db.get<string>("uploads", digest))
-  if (
-    existing &&
-    source &&
-    db.get("song", existing)?.hasSource &&
-    db.get("song", existing)?.status === "failed"
-  )
-    return summary(withMusic(db, song(db, existing)))
   const s: Doc = existing
     ? song(db, existing)
     : {
@@ -244,8 +287,14 @@ export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset,
         stage: "Waiting for audio",
         error: null,
       }
-  if (s.status === "ready" || s.status === "processing" || (existing && !source && !p.acquire))
-    return summary(withMusic(db, s))
+  const personal = rememberRequest(db, a.user.id, s.id)
+  if (
+    s.status === "ready" ||
+    s.status === "processing" ||
+    (existing && !source && !p.acquire) ||
+    (source && s.hasSource && s.status === "failed")
+  )
+    return summary(withMusic(db, s), personal)
   check(key || source)
   // An attachment can supply corrections to a saved request. Never retain
   // credits from the old artist when the user has replaced the byline.
@@ -282,7 +331,7 @@ export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset,
   }
   if (source || p.acquire === true) schedule(db, a, s)
   else db.put("song", s.id, s)
-  return summary(s)
+  return summary(s, personal)
 }
 function parseLrc(value: string) {
   check(typeof value === "string" && value.length <= 256000)
@@ -351,10 +400,68 @@ export function decision(db: DB, r: Doc, approve: boolean) {
   }
   db.put("reports", r.id, { ...r, status: approve ? "approved" : "rejected" })
 }
-export function publicRepair(j?: Doc) {
-  if (!j) return null
-  const { original, fixed, note, partPositions, ...rest } = j
-  return rest
+// Only the reviewer gets account identities. Never send the user record,
+// which also contains preferences, credits and other private state.
+function requesters(db: DB, kind: "song" | "repair") {
+  const source = kind === "song"
+    ? "SELECT key target, substr(scope,10) owner FROM records WHERE scope GLOB 'personal:*' AND json_extract(value,'$.requestedByMe')=1"
+    : "SELECT DISTINCT json_extract(value,'$.job') target, json_extract(value,'$.user') owner FROM records WHERE scope='reports'"
+  const rows = db.sql.exec(
+    `SELECT target, owner, json_extract(u.value,'$.name') name
+     FROM (${source}) JOIN records u ON u.scope='users' AND u.key=owner ORDER BY target,owner`,
+  )
+  const result = new Map<string, Doc[]>()
+  for (const { target, owner, name } of rows) {
+    const key = String(target)
+    const people = result.get(key) ?? []
+    people.push({ id: owner, name })
+    result.set(key, people)
+  }
+  return result
+}
+// The shared catalog is not a request history. Return only eligible IDs
+// alongside the authorized repairs, independently of client-side filtering.
+export function requests(db: DB, a: Actor) {
+  const repairs = visibleRepairs(db, a)
+  if (!a.reviewer) {
+    const songs = db.all("personal:" + a.user.id).filter((s) => s.requestedByMe).map((s) => s.id)
+    return { songs, repairs }
+  }
+  return {
+    songs: db.all("song").map((s) => s.id),
+    requesters: Object.fromEntries(requesters(db, "song")),
+    repairs,
+  }
+}
+// Select the latest repair per song *after* filtering by reporter. Multiple
+// people may share a job without sharing their reasons or playback positions.
+export function visibleRepairs(db: DB, a: Actor, songId?: string) {
+  const latest = new Map<string, Doc>()
+  if (a.reviewer) {
+    const reporters = requesters(db, "repair")
+    for (const j of db.all("repair")) {
+      if ((songId && j.songId !== songId) || latest.get(j.songId)?.createdAt >= j.createdAt) continue
+      const { original, fixed, note, partPositions, ...job } = j
+      latest.set(j.songId, { ...job, requesters: reporters.get(j.id) ?? [] })
+    }
+    return [...latest.values()].sort((x, y) => y.createdAt - x.createdAt)
+  }
+  const rows = db.sql.exec(
+    `SELECT r.value job, json_group_array(DISTINCT json_extract(i.value,'$.reason')) reasons,
+            min(json_extract(i.value,'$.position')) position
+     FROM records i JOIN records r ON r.scope='repair' AND r.key=json_extract(i.value,'$.job')
+     WHERE i.scope='reports' AND json_extract(i.value,'$.user')=?1
+       AND (?2 IS NULL OR json_extract(i.value,'$.songId')=?2)
+     GROUP BY r.key ORDER BY json_extract(r.value,'$.createdAt') DESC`,
+    a.user.id,
+    songId ?? null,
+  )
+  for (const row of rows) {
+    const { original, fixed, note, partPositions, ...job } = JSON.parse(String(row.job))
+    if (!latest.has(job.songId))
+      latest.set(job.songId, { ...job, reasons: JSON.parse(String(row.reasons)), position: row.position })
+  }
+  return [...latest.values()]
 }
 export function feedback(db: DB, a: Actor, s: Doc, method: string, action: string, p: Doc) {
   const personal = a.user.id + ":" + s.id
@@ -471,6 +578,6 @@ export function feedback(db: DB, a: Actor, s: Doc, method: string, action: strin
   return ok({
     good: votes.filter((v) => v.rating === "good").length,
     bad: votes.filter((v) => v.rating === "bad").length,
-    job: publicRepair(latest()),
+    job: visibleRepairs(db, a, s.id)[0] ?? null,
   })
 }

@@ -33,6 +33,7 @@ export type MusicMetadata = {
   duration?: number
   manual?: boolean
 }
+export type Requester = { id: string; name: string }
 export type Song = {
   id: string
   title: string

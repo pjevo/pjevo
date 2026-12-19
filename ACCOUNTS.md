@@ -36,6 +36,10 @@ A new registration upgrades the guest in place. Signing into an existing account
 
 Queue changes sync between devices. The app preserves a performance already in progress when another device changes singer or mixer defaults. Playback position, microphone and output hardware stay local. Stale preference writes receive the server value for conflicting keys.
 
+The server scopes **Requests** to the current guest or member. A shared recording can appear in the history of several people who requested it. Repairs appear for the people who reported them. Only registered reviewers can see the full queue and requester identities. Deleting an account removes its attribution. Ready recordings remain in the shared library.
+
+On upgrade, the hosted library can link in-flight jobs through their credit reservations. It cannot reliably identify the owners of older imports from titles alone. The Rust server retains recording IDs on settled reservations and can restore those links too.
+
 ## Credit rules
 
 | Action | Effect |

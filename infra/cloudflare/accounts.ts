@@ -122,6 +122,7 @@ function purge(db: DB, u: string, into?: User) {
       const prev = db.get("personal:" + into.id, entry.id)
       db.put("personal:" + into.id, entry.id, {
         ...entry,
+        requestedByMe: entry.requestedByMe || prev?.requestedByMe,
         liked: entry.liked || !!prev?.liked,
         plays: (entry.plays || 0) + (prev?.plays || 0),
         playedAt: Math.max(entry.playedAt || 0, prev?.playedAt || 0) || null,

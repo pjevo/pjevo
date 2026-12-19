@@ -23,6 +23,16 @@
   margin-top: 1px;
   font-size: 12px;
 }
+.requestBy {
+  display: block;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.info .requestBy {
+  font-size: 11px;
+  color: #c4c6cc;
+}
 .prep {
   margin-top: 8px;
 }

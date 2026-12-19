@@ -333,6 +333,7 @@ export function previewFetch(key: string): typeof fetch {
     }
     if (path === 'account/balance' || path === 'playback') return json(balance)
     if (path === 'songs') return json(library)
+    if (path === 'requests' && method === 'GET') return json({ songs: library.map((s) => s.id), repairs })
     if (path === 'repairs') return json(repairs)
     if (path === 'queue/events') return json({})
     if (path === 'search') {

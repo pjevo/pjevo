@@ -98,6 +98,101 @@ fn grace_skip_replay_and_concurrent_devices() {
 }
 
 #[tokio::test]
+async fn request_positions_and_completed_history_are_personal() {
+    let (_temp, app, mut first) = setup();
+    let mut second = Details::fresh();
+    let (a, b, visitor) = {
+        let c = app.conn.lock().unwrap();
+        let users = (create(&c, true), create(&c, true), create(&c, false));
+        for (d, user) in [(&mut first, &users.0), (&mut second, &users.1)] {
+            d.queue();
+            save(&c, d).unwrap();
+            PRINCIPAL
+                .sync_scope(user.clone(), || remember_request(&c, &mut d.song))
+                .unwrap();
+        }
+        users
+    };
+    let list = |who| PRINCIPAL.scope(who, crate::songs(State(app.clone())));
+    for (who, expected) in [(&a, &first), (&b, &second)] {
+        let rows = list(who.clone()).await.unwrap().0;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].song.id, expected.song.id);
+        assert_eq!(rows[0].estimate.as_ref().unwrap().processing_position, 1);
+    }
+    assert!(list(visitor.clone()).await.unwrap().0.is_empty());
+    app.change(&first.song.id, |d| {
+        d.ready();
+        Ok(())
+    })
+    .unwrap();
+    for (who, mine) in [(a, true), (b, false), (visitor, false)] {
+        let rows = list(who).await.unwrap().0;
+        let shared = rows.iter().find(|r| r.song.id == first.song.id).unwrap();
+        assert_eq!(shared.song.requested_by_me, mine);
+    }
+    assert_eq!(crate::songs(State(app.clone())).await.unwrap().0.len(), 2);
+}
+
+#[test]
+fn legacy_request_reservations_restore_ownership_without_overwriting_likes() {
+    let (_temp, app, mut d) = setup();
+    let c = app.conn.lock().unwrap();
+    let user = create(&c, true);
+    c.execute_batch("ALTER TABLE personal_songs DROP COLUMN requested")
+        .unwrap();
+    c.execute(
+        "INSERT INTO personal_songs(owner,song,liked) VALUES(?,?,1)",
+        params![user.id, d.song.id],
+    )
+    .unwrap();
+    PRINCIPAL
+        .sync_scope(user.clone(), || request(&c, &d.song.id))
+        .unwrap();
+    save(&c, &mut d).unwrap();
+    schema(&c).unwrap();
+    PRINCIPAL
+        .sync_scope(user, || personalize(&c, &mut d.song))
+        .unwrap();
+    assert!(d.song.requested_by_me && d.song.liked);
+}
+
+#[tokio::test]
+async fn shared_repairs_only_show_each_reporters_own_feedback() {
+    use crate::feedback;
+    use axum::extract::Path;
+    let (_temp, app, d) = setup();
+    let (a, b, visitor) = {
+        let c = app.conn.lock().unwrap();
+        (create(&c, true), create(&c, false), create(&c, false))
+    };
+    let path = || Path(d.song.id.clone());
+    for (who, reason, position) in [(&a, "early", 4), (&b, "wrong_part", 9)] {
+        let vote = serde_json::from_value(json!({
+            "rating":"bad", "reasons":[reason], "position":position
+        }))
+        .unwrap();
+        let result = PRINCIPAL
+            .scope(
+                who.clone(),
+                feedback::vote(State(app.clone()), path(), Ok(Json(vote))),
+            )
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(result["job"]["reasons"], json!([reason]));
+        assert_eq!(result["job"]["position"].as_f64(), Some(position as f64));
+    }
+    let list = |who| PRINCIPAL.scope(who, feedback::list(State(app.clone())));
+    let mine = list(a).await.unwrap().0;
+    let theirs = list(b).await.unwrap().0;
+    assert_eq!(mine[0]["id"], theirs[0]["id"]);
+    assert_eq!(mine[0]["reasons"], json!(["early"]));
+    assert_eq!(theirs[0]["reasons"], json!(["wrong_part"]));
+    assert_eq!(list(visitor).await.unwrap().0, json!([]));
+}
+
+#[tokio::test]
 async fn request_settles_once_survives_delay_and_refunds_on_failure() {
     let (_temp, app, mut d) = setup();
     let c = app.conn.lock().unwrap();

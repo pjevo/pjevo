@@ -63,6 +63,9 @@ export class DB {
     storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS records(scope TEXT,key TEXT,value TEXT NOT NULL,PRIMARY KEY(scope,key)) WITHOUT ROWID",
     )
+    storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS reports_by_user ON records(json_extract(value,'$.user'),json_extract(value,'$.songId')) WHERE scope='reports'",
+    )
     storage.sql.exec("CREATE TABLE IF NOT EXISTS limits(bucket TEXT PRIMARY KEY, until INTEGER,n INTEGER)")
     storage.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON limits(until)")
     storage.sql.exec("CREATE TABLE IF NOT EXISTS garbage(key TEXT PRIMARY KEY, expires INTEGER)")

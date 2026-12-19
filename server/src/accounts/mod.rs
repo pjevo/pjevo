@@ -9,15 +9,16 @@ mod tests;
 
 use crate::{ApiError, Result, library::*};
 use axum::{
-    Json, Router,
-    extract::{Request, State},
+    Json, RequestExt, Router,
+    extract::{RawPathParams, Request, State},
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 pub use ledger::{authorize, request};
-pub use profile::personalize;
+pub(crate) use profile::requesters;
+pub use profile::{personalize, remember_request, request_history, require_visible};
 pub(crate) use reports::authorize_preview;
 pub use reports::{report, verified};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -52,6 +53,18 @@ pub fn schema(c: &Connection) -> anyhow::Result<()> {
             FROM credit_ledger AS l WHERE l.id='hold:'||r.id;")?;
     }
     tx.execute_batch(include_str!("schema.sql"))?;
+    if !tx
+        .prepare("SELECT 1 FROM pragma_table_info('personal_songs') WHERE name='requested'")?
+        .exists([])?
+    {
+        tx.execute_batch(
+            "ALTER TABLE personal_songs ADD COLUMN requested INTEGER NOT NULL DEFAULT 0;
+             INSERT INTO personal_songs(owner,song,requested)
+             SELECT DISTINCT owner,song,1 FROM credit_reservations
+             WHERE kind='request' AND song IN (SELECT id FROM songs)
+             ON CONFLICT(owner,song) DO UPDATE SET requested=1;",
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -96,6 +109,13 @@ fn user() -> Result<User> {
 }
 pub fn owner() -> Option<String> {
     current().map(|u| u.id)
+}
+pub fn reviewer() -> bool {
+    current().is_some_and(|me| me.reviewer())
+}
+// Both single-user desktop mode and authenticated reviewers see the full queue.
+pub fn request_owner() -> Option<String> {
+    current().filter(|me| !me.reviewer()).map(|me| me.id)
 }
 fn unauthorized() -> ApiError {
     ApiError(
@@ -224,7 +244,7 @@ fn context(c: &Connection, req: &Request) -> Result<(User, Option<String>)> {
     Ok((me, None))
 }
 
-pub async fn guard(State(app): State<App>, req: Request, next: Next) -> Result<Response> {
+pub async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Result<Response> {
     let path = req.uri().path();
     if !enabled()
         || !(path.starts_with("/api/") || path.starts_with("/media/"))
@@ -249,6 +269,15 @@ pub async fn guard(State(app): State<App>, req: Request, next: Next) -> Result<R
         && !me.reviewer()
     {
         return Err(forbidden());
+    }
+    if !me.reviewer() && (path.starts_with("/api/songs/") || path.starts_with("/media/")) {
+        let params = req
+            .extract_parts::<RawPathParams>()
+            .await
+            .map_err(|_| ApiError::not_found())?;
+        if let Some((_, id)) = params.iter().find(|(name, _)| *name == "id") {
+            require_visible(&app.conn.lock().unwrap(), &me.id, id)?;
+        }
     }
     let mut response = PRINCIPAL.scope(me, next.run(req)).await;
     if let Some(value) = cookie {

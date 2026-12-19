@@ -108,6 +108,8 @@ pub struct Song {
     pub has_lyrics: bool,
     pub has_stems: bool,
     // These projections are attached only to responses, never loaded as song metadata.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub requested_by_me: bool,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub has_source: Option<bool>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]

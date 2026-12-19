@@ -15,10 +15,11 @@ import {
   Check,
 } from 'lucide-react'
 import MetadataEditor from './MetadataEditor'
+import { RequestAttribution } from './Requests'
 import { LibraryCredits } from './MusicLibrary'
 import Feedback, { repairVersion, type Repair } from './Feedback'
 import { queueStatus } from './Preparation'
-import type { Song, Details, Line } from './types'
+import type { Song, Details, Line, Requester } from './types'
 import { api, asSong, canRetrySource, hasSyncedReplacement, send, type Modal, type Page } from './api'
 import {
   acceptsLink,
@@ -29,6 +30,7 @@ import {
   type Provider,
 } from './provider'
 type Props = {
+  requesters?: Requester[]
   repair?: Repair
   tryFix: (song: Song) => void
   astra: boolean
@@ -48,6 +50,7 @@ type Props = {
   remove: (s: Song) => void
 }
 export default function Dialogs({
+  requesters,
   repair,
   tryFix,
   astra,
@@ -383,6 +386,7 @@ export default function Dialogs({
       )}
       {modal.type === 'details' && song && (
         <>
+          <RequestAttribution people={requesters} repair={repair} full />
           {song.status === 'ready' && (
             <div className="detailsTrack">
               {row(

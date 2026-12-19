@@ -124,6 +124,32 @@ try {
       data,
     })
   assert.equal((await api('songs/' + song, { liked: true }, 'PATCH')).status(), 200)
+  const saved = await (await api('requests', { externalId: 'private-test', title: 'Guest request' })).json()
+  await page.goto(url + '/requests')
+  await page.getByRole('link', { name: 'Requests 1', exact: true }).waitFor()
+  await page.getByRole('link', { name: 'Active 1', exact: true }).waitFor()
+  await page.getByRole('link', { name: 'Completed 0', exact: true }).waitFor()
+  await page.locator('main').getByText('Guest request', { exact: true }).waitFor()
+  const visitor = await browser.newPage()
+  await visitor.goto(url + '/requests/completed')
+  await visitor.getByRole('link', { name: 'Active 0', exact: true }).waitFor()
+  await visitor.getByRole('link', { name: 'Completed 0', exact: true }).waitFor()
+  assert.equal((await visitor.request.get(url + '/api/songs/' + saved.id)).status(), 404)
+  assert.equal((await visitor.request.get(url + '/api/songs/' + song)).status(), 200)
+  assert.deepEqual(await (await visitor.request.get(url + '/api/requests')).json(), {
+    songs: [], repairs: [],
+  })
+  const visitorId = (await (await visitor.request.get(url + '/api/account')).json()).id
+  const submitted = await visitor.request.post(url + '/api/requests', {
+    headers: { 'X-Pjevo-Account': visitorId },
+    data: { externalId: 'visitor-only', title: 'Visitor request' },
+  })
+  const visitorSong = (await submitted.json()).id
+  assert.deepEqual(await (await page.request.get(url + '/api/requests')).json(), {
+    songs: [saved.id], repairs: [],
+  })
+  await visitor.close()
+  console.log('Guests have separate request lists and counts while the playable library stays shared')
   const list = await (await api('playlists', { name: 'My playlist', songIds: [song] })).json()
   assert.equal(list.name, 'My playlist')
   await page.goto(url + '/sing/' + song)
@@ -340,6 +366,15 @@ try {
   await button('Account and credits, Unlimited credits').waitFor()
   const reviewer = await profile()
   assert.equal(reviewer.balance.unlimited, true)
+  const overview = await (await page.request.get(url + '/api/requests')).json()
+  assert.deepEqual(overview.requesters[visitorSong], [{ id: visitorId, name: 'Guest' }])
+  assert.deepEqual(overview.repairs[0].requesters, [{ id: reviewer.id, name: reviewer.name }])
+  await page.goto(url + '/requests')
+  await page.getByRole('link', { name: 'Active 2', exact: true }).waitFor()
+  await page.getByText('Requested by Guest #' + visitorId.slice(0, 8)).waitFor()
+  await page.getByText('Unknown requester').waitFor()
+  await page.getByRole('link', { name: 'Completed 2', exact: true }).click()
+  await page.getByText('Reported by ' + reviewer.name + ' #' + reviewer.id.slice(0, 8)).waitFor()
   await page.goto(url + '/sing/' + second)
   await button('Play').click()
   await button('Pause').waitFor()

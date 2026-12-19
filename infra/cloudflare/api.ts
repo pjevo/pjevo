@@ -30,7 +30,10 @@ import {
   media,
   schedule,
   request,
-  publicRepair,
+  migrateRequests,
+  requests,
+  visibleRepairs,
+  visibleSong,
   suggestions,
 } from "./library.ts"
 import { MusicBrainz, clearMusic, queueMusic, withMusic } from "./musicbrainz.ts"
@@ -46,6 +49,7 @@ export class API {
     public db: DB,
     ctx: DurableObjectState,
   ) {
+    migrateRequests(db)
     this.music = new MusicBrainz(db)
     this.catalog = new Catalog(db)
     this.scheduler = new Scheduler(db, this.catalog, ctx)
@@ -90,7 +94,7 @@ export class API {
     this.music.start()
     const [, root, section, key = "", action = "", sub = "", ...extra] = path.split("/")
     if (root === "media" && (get || method === "HEAD") && valid(section) && !action)
-      return media(db, a, req, song(db, section), key)
+      return media(db, a, req, visibleSong(db, a, section), key)
     check(root === "api" && !extra.length, "Unknown route", 404)
     if (section === "import" && method === "PUT") {
       check(valid(key) && ["file", "cover"].includes(action) && /^\d+$/.test(sub))
@@ -190,7 +194,8 @@ export class API {
     if (section === "search" && get)
       return ok(await this.catalog.search(q.get("q")?.trim() || "", q.get("source") === "video"))
     if (section === "artwork" && get) return this.catalog.artwork(key)
-    if (section === "suggestions" && get) return suggestions(db, this.catalog, q)
+    if (section === "suggestions" && get) return suggestions(db, a, this.catalog, q)
+    if (section === "requests" && get && !key) return ok(requests(db, a))
     if (section === "requests" && post) {
       check(typeof p.externalId === "string" && external.test(p.externalId))
       if (p.acquire)
@@ -212,18 +217,12 @@ export class API {
       return ok(result)
     }
     if (section === "songs" && action === "retry" && post) {
-      const target = song(db, key)
+      const target = visibleSong(db, a, key)
       if (!target.hasSource && p.acquire)
         check((await this.catalog.eligible("audio", target)).length, "Attach audio for this recording", 409)
       live(db, a)
     }
-    if (section === "repairs" && get)
-      return ok(
-        db
-          .all("repair")
-          .sort((x, y) => y.createdAt - x.createdAt)
-          .map(publicRepair),
-      )
+    if (section === "repairs" && get) return ok(visibleRepairs(db, a))
     if (section === "songs" && valid(key) && action === "metadata" && post && !sub)
       return this.music.edit(a, key, p)
     if (section === "songs" && !key && get) return ok(listing(db, a.user.id, a.reviewer))
@@ -233,7 +232,7 @@ export class API {
       if (section === "queue" && key === "events" && post) return event(db, a, p)
       if (section === "playback" && post) return ok(playback(db, a, p))
       check(section === "songs" && valid(key), "Unknown route", 404)
-      const s = song(db, key)
+      const s = visibleSong(db, a, key)
       if (!action && get) return ok(details(db, s, a))
       if (action === "feedback") return feedback(db, a, s, method, sub, p)
       const personal = "personal:" + a.user.id

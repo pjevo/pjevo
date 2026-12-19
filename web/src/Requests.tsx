@@ -1,26 +1,68 @@
 import { t } from './i18n.ts'
-import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import { CircleCheck, FolderUp, Inbox } from 'lucide-react'
 import { urlFor, type Route } from './navigation'
 import type { Repair } from './Feedback'
 import { RepairPreparation } from './Preparation'
-import type { Song } from './types'
+import type { Requester, Song } from './types'
+
+export type RequestHistory = {
+  songs: string[]
+  repairs: Repair[]
+  requesters?: Record<string, Requester[]>
+}
+
+export function RequestAttribution({
+  people,
+  repair,
+  full = false,
+}: {
+  people?: Requester[]
+  repair?: Repair
+  full?: boolean
+}) {
+  if (!people) return null
+  function label(users: Requester[], report: boolean, expand: boolean) {
+    if (!users.length) return t(report ? 'Unknown reporter' : 'Unknown requester')
+    const names = users
+      .map(({ name, id }) => `${name} #${expand ? id : id.slice(0, 8)}`)
+      .join(', ')
+    return t(report ? 'Reported by {names}' : 'Requested by {names}', { names })
+  }
+  function line(users: Requester[], report: boolean) {
+    return (
+      <small className="requestBy" title={label(users, report, true)}>
+        {label(users, report, full)}
+      </small>
+    )
+  }
+  return (
+    <>
+      {(!repair || full || people.length > 0) && line(people, false)}
+      {repair && line(repair.requesters ?? [], true)}
+    </>
+  )
+}
 
 type Entry = { song: Song; job?: Repair }
 const retry = ({ song, job }: Entry) => job?.retry ?? song.retry
 
 // The API returns one latest repair per song. It moves the existing recording
 // between lists, so a repair never competes with a duplicate import row.
-function requestLists(songs: Song[], repairs: Repair[]) {
+export function requestLists(songs: Song[], { songs: ids, repairs }: RequestHistory) {
+  const requested = new Set(ids)
   const jobs = new Map(repairs.map((job) => [job.songId, job]))
   const active: Entry[] = []
   const completed: Entry[] = []
   for (const song of songs) {
+    const job = jobs.get(song.id)
+    // Ready songs are shared. A personal repair also counts as a request,
+    // even if another account originally imported the recording.
+    if (!requested.has(song.id) && !job) continue
     if (song.status !== 'ready') {
       active.push({ song })
       continue
     }
-    const job = jobs.get(song.id)
     if (job?.status === 'processing' || job?.status === 'queued') active.push({ song, job })
     else if (job || !song.id.startsWith('jam-')) completed.push({ song, job })
   }
@@ -100,8 +142,7 @@ function useVisibleRequests(active: Entry[], completed: Entry[], history: boolea
 export default function Requests({
   route,
   select,
-  songs,
-  repairs,
+  lists: { active, completed },
   importSong,
   requestRow,
   songRow,
@@ -109,14 +150,12 @@ export default function Requests({
 }: {
   route: Route
   select: (next: Route) => void
-  songs: Song[]
-  repairs: Repair[]
+  lists: ReturnType<typeof requestLists>
   importSong: () => void
   requestRow: (song: Song) => ReactNode
   songRow: (song: Song, job?: Repair) => ReactNode
   empty: ReactNode
 }) {
-  const { active, completed } = useMemo(() => requestLists(songs, repairs), [songs, repairs])
   const history = !!route.completed
   const visible = useVisibleRequests(active, completed, history)
   function tab(label: string, count: number, done: boolean) {

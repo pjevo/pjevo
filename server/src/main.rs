@@ -101,7 +101,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/songs/{id}/feedback/apply", post(feedback::apply))
         .route("/api/songs/{id}/feedback/keep", post(feedback::keep))
         .route("/api/songs/{id}/feedback/revert", post(feedback::revert))
-        .route("/api/requests", post(request))
+        .route(
+            "/api/requests",
+            get(accounts::request_history).post(request),
+        )
         .route("/api/search", get(search))
         .route("/api/artwork/{id}", get(artwork))
         .route("/api/repairs", get(feedback::list))
@@ -319,7 +322,7 @@ async fn songs(State(app): State<App>) -> Result<Json<Vec<eta::Row>>> {
     );
     let waiting = if worker::waiting_for_space(&app) {
         Some("Waiting for disk space")
-    } else if repairing {
+    } else if repairing && accounts::request_owner().is_none() {
         Some("Waiting for repairs")
     } else {
         None
@@ -329,6 +332,20 @@ async fn songs(State(app): State<App>) -> Result<Json<Vec<eta::Row>>> {
             if row.estimate.is_some() && row.song.stage == "Queued" && row.song.retry.is_none() {
                 row.song.stage = reason.into();
             }
+        }
+    }
+    // Let the forecast account for all workers and songs, then expose only
+    // personal positions. Ready recordings stay in the shared catalog.
+    if accounts::request_owner().is_some() {
+        out.retain(|row| row.song.status == "ready" || row.song.requested_by_me);
+        let mut positions: Vec<_> = out
+            .iter_mut()
+            .filter_map(|row| row.estimate.as_mut())
+            .collect();
+        positions.sort_by_key(|p| p.processing_position);
+        for (index, p) in positions.into_iter().enumerate() {
+            p.processing_position = index + 1;
+            p.can_prioritize &= index > 0;
         }
     }
     Ok(Json(out))
@@ -525,6 +542,8 @@ async fn retry(
     accounts::request(&c, &id)?;
     d.queue();
     save(&c, &mut d)?;
+    // A reviewer retrying another user's request does not become its author.
+    accounts::personalize(&c, &mut d.song)?;
     c.commit()?;
     app.notify.notify_one();
     Ok(Json(visible_song(d.song)))
@@ -625,8 +644,9 @@ async fn request(State(app): State<App>, body: Incoming<NewRequest>) -> Result<J
     let mut d = if let Some(mut d) = find_video(&c, &id)? {
         // Repeated request submissions are idempotent. Only Retry may restart a failure.
         if !p.acquire || d.song.status != "requested" {
-            accounts::personalize(&c, &mut d.song)?;
+            accounts::remember_request(&c, &mut d.song)?;
             music::project(&c, &mut d.song)?;
+            c.commit()?;
             return Ok(Json(visible_song(d.song)));
         }
         d
@@ -664,6 +684,7 @@ async fn request(State(app): State<App>, body: Incoming<NewRequest>) -> Result<J
         d.queue();
     }
     save(&c, &mut d)?;
+    accounts::remember_request(&c, &mut d.song)?;
     c.commit()?;
     if p.acquire {
         app.notify.notify_one();
@@ -947,6 +968,9 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
     };
     let mut conn = app.conn.lock().unwrap();
     let c = conn.transaction()?;
+    if let (Some(id), Some(owner)) = (&request_id, accounts::request_owner()) {
+        accounts::require_visible(&c, &owner, id)?;
+    }
     // Plain imports have no provider identifier. Fingerprint the stream once
     // to make repeated uploads (including a lost response) idempotent.
     let digest = fingerprint.map(|hash| format!("{:x}", hash.finalize()));
@@ -965,8 +989,9 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
         {
             let mut found = find(&c, &id)?.context("Song not found")?;
             if !matches!(found.song.status.as_str(), "requested" | "failed") {
-                accounts::personalize(&c, &mut found.song)?;
+                accounts::remember_request(&c, &mut found.song)?;
                 music::project(&c, &mut found.song)?;
+                c.commit()?;
                 return Ok(Json(visible_song(found.song)));
             }
             request_id = Some(id);
@@ -982,6 +1007,14 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
     }
     let mut d = if let Some(id) = request_id {
         let mut d = find(&c, &id)?.context("Song not found")?;
+        if catalog_link.is_some() && d.song.status == "processing" && accounts::owner().is_some() {
+            accounts::personalize(&c, &mut d.song)?;
+            if !d.song.requested_by_me {
+                accounts::remember_request(&c, &mut d.song)?;
+                c.commit()?;
+                return Ok(Json(visible_song(d.song)));
+            }
+        }
         if !matches!(d.song.status.as_str(), "requested" | "failed") {
             return Err(ApiError::bad(
                 "This request is already being processed or ready",
@@ -1040,6 +1073,7 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
         .map_err(anyhow::Error::from)
         .and_then(|_| save(&c, &mut d))
         .and_then(|_| {
+            accounts::remember_request(&c, &mut d.song)?;
             if let Some(key) = digest {
                 c.execute("DELETE FROM uploaded_recordings WHERE song=?", [&d.song.id])?;
                 c.execute(
