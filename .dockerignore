@@ -1,0 +1,22 @@
+**
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/vite.config.ts
+!web/tsconfig.json
+!web/public/**
+!web/src/**
+!server/Cargo.toml
+!server/Cargo.lock
+!server/src/**
+!server/gateway.py
+# Only the model recipe fingerprints are needed by the hosted Rust API.
+!tools/align_lyrics.py
+!tools/singers.py
+!tools/split_vocals.py
+!tools/vocal_doubles.py
+!tools/setup-requirements.txt
+!workers/transfer.py
+**/.env*
+**/__pycache__
+!infra/host/*.py

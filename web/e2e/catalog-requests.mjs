@@ -1,0 +1,160 @@
+// [BUNDLE=/path/to/build] node e2e/catalog-requests.mjs
+// All HTTP is intercepted, including the catalog, library and write endpoints.
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { chromium, webkit } from 'playwright'
+
+const root = path.resolve(process.env.BUNDLE || path.join(import.meta.dirname, '../dist'))
+const origin = 'http://127.0.0.1:53297'
+const tracks = Array.from({ length: 22 }, (_, i) => ({
+  externalId: 'fixture' + String(i).padStart(4, '0'),
+  title: 'Track ' + i,
+  artist: 'Fixture',
+  cover: null,
+  duration: 180,
+  ...(i === 10 && { viewCount: 6900000 }),
+  ...(i === 8 && { viewCount: 6900000, countKind: 'views' }),
+}))
+
+async function run(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: mobile ? { width: 390, height: 820 } : { width: 1280, height: 840 },
+    isMobile: mobile,
+    hasTouch: mobile,
+    locale: 'en-US',
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  })
+  const songs = [],
+    posts = [],
+    errors = []
+  let release
+  const first = new Promise((resolve) => {
+    release = resolve
+  })
+  page.setDefaultTimeout(6000)
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('dialog', (dialog) => {
+    errors.push(dialog.message())
+    return dialog.dismiss()
+  })
+  await page.route('**/*', async (route) => {
+    const req = route.request()
+    const { origin: host, pathname: p, searchParams } = new URL(req.url())
+    if (host !== origin) return route.abort()
+    const reply = (json) => route.fulfill({ json })
+    if (req.method() === 'GET') {
+      if (p === '/' || p.startsWith('/assets/') || p === '/mark.svg' || p === '/spotlight.png')
+        return route.fulfill({ path: path.join(root, p === '/' ? 'index.html' : p.slice(1)) })
+      if (p === '/api/health') return reply({ offline: false, hosted: true, provider: { mode: 'service' } })
+      if (p === '/api/repairs') return reply([])
+      if (p === '/api/songs') return reply(songs)
+      if (p === '/api/search') return reply(searchParams.get('q') === 'Queen' ? tracks : [])
+      if (p === '/api/suggestions') return reply({ items: [], nextCursor: null })
+    }
+    if (req.method() === 'POST' && p === '/api/queue/events') return reply({ ok: true })
+    if (req.method() === 'POST' && p === '/api/requests') {
+      const body = req.postDataJSON()
+      const i = tracks.findIndex(
+        (r) => body.url === 'https://music.catalog.example/watch?v=' + r.externalId,
+      )
+      posts.push(i)
+      if (i < 0 || !body.acquire) errors.push('Invalid request')
+      if (i === 10) await first
+      if (i === 11)
+        return route.fulfill({ status: 503, json: { error: 'Fixture unavailable' } })
+      const song = {
+        ...tracks[i],
+        id: 'song' + i,
+        status: 'processing',
+        stage: 'Queued',
+        etaSeconds: 30,
+      }
+      songs.push(song)
+      return reply(song)
+    }
+    errors.push(req.method() + ' ' + p)
+    return route.abort()
+  })
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const row = (i) => page.locator('[data-video-id="' + tracks[i].externalId + '"]')
+  const action = (i) => row(i).getByRole('button')
+  const processing = (i) =>
+    action(i)
+      .filter({ hasText: /Processing|Queued/ })
+      .waitFor()
+  try {
+    await page.goto(origin)
+    if (mobile) await button('Open menu').click()
+    await page.getByRole('link', { name: 'Explore', exact: true }).click()
+    await button('Queen').click()
+    await row(10).waitFor()
+    await page.evaluate(() => document.fonts.ready)
+    const scroll = await row(10).evaluate((el) => {
+      el.scrollIntoView({ block: 'center' })
+      return window.scrollY
+    })
+    assert.ok(scroll > 200)
+    const stillExploring = async () => {
+      assert.equal(await page.locator('main h1').innerText(), 'Explore')
+      assert.equal(await page.locator('.pills .chosen').innerText(), 'Queen')
+      assert.ok(Math.abs((await page.evaluate(() => window.scrollY)) - scroll) <= 1)
+      assert.equal(await page.getByRole('dialog').count(), 0)
+      const disclaimer = /Request downloads the track|use only recordings|rights holders/i
+      assert.equal(await page.getByText(disclaimer).count(), 0)
+    }
+    await stillExploring()
+    assert.match(await row(10).innerText(), /6\.9M\s+plays\b/)
+    assert.match(await row(8).innerText(), /6\.9M\s+views\b/)
+    assert.doesNotMatch(await row(9).innerText(), /views|plays/i)
+
+    // Click in reverse display order, then complete the POSTs out of order.
+    // Keep the first row locked even after the second response arrives.
+    await action(10).click()
+    const [second] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url() === origin + '/api/requests' &&
+          r.request().postDataJSON().url.endsWith(tracks[9].externalId),
+      ),
+      action(9).click(),
+    ])
+    await second.finished()
+    assert.deepEqual(posts, [10, 9])
+    for (const i of [10, 9]) {
+      assert.ok(await action(i).isDisabled())
+      assert.match(await action(i).innerText(), /Requesting/)
+    }
+    await action(10).evaluate((el) => el.click())
+    await stillExploring()
+    release()
+    await Promise.all([processing(10), processing(9)])
+    await stillExploring()
+
+    await action(11).click()
+    await page.getByText('Fixture unavailable', { exact: true }).first().waitFor()
+    assert.ok(await action(11).isEnabled())
+    await action(12).click()
+    await processing(12)
+    await stillExploring()
+    await button('Play queue').click()
+    const queued = page.locator('.sq-up .sq-song b')
+    await queued.nth(2).waitFor()
+    assert.deepEqual(await queued.allTextContents(), ['Track 10', 'Track 9', 'Track 12'])
+    assert.deepEqual(posts, [10, 9, 11, 12])
+    assert.deepEqual(errors, [])
+    console.log(JSON.stringify({ engine: browser.browserType().name(), mobile, pass: true }))
+  } finally {
+    release()
+    await page.close()
+  }
+}
+
+for (const engine of [chromium, webkit]) {
+  const browser = await engine.launch({ headless: true })
+  try {
+    await Promise.all([run(browser, true), run(browser, false)])
+  } finally {
+    await browser.close()
+  }
+}

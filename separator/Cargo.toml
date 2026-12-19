@@ -1,0 +1,15 @@
+[package]
+name = "pjevo-split"
+version = "0.1.0"
+homepage = "https://pjevo.com"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytemuck = "1"
+hound = "3.5"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-24", "coreml"] }
+realfft = "3.5"
+sha2 = "0.10"

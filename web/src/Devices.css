@@ -1,0 +1,326 @@
+.cp-root .cp-live {
+  border-radius: 30px;
+  background: #fa9d93;
+  color: #281011;
+  height: 36px;
+  padding: 0 13px;
+  gap: 7px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 780;
+}
+.cp-root .cp-live:hover {
+  background: #ffc9c2;
+}
+.cp-root .dv-panel {
+  background: #1d1e20;
+  border: 1px solid #ffffff20;
+  color: #f9f9f6;
+  padding: 0;
+  border-radius: 24px;
+  text-align: left;
+  box-shadow: 0 18px 110px #0009;
+  width: min(460px, calc(100vw - 28px));
+  margin: auto;
+  inset: 0;
+  max-height: calc(100dvh - 34px);
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  scrollbar-width: thin;
+}
+.cp-root .dv-panel::backdrop {
+  background: #0506099e;
+  backdrop-filter: blur(8px);
+}
+.dv-content {
+  padding: 20px 24px 23px;
+}
+.dv-content section {
+  padding: 17px 0;
+  border-top: 1px solid #ffffff15;
+}
+.dv-row,
+.dv-content label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.dv-row {
+  justify-content: space-between;
+}
+.dv-title {
+  margin-bottom: 13px;
+}
+.dv-title h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 760;
+  color: inherit;
+  letter-spacing: -0.04em;
+}
+.dv-title .cp-icon {
+  margin-right: -6px;
+}
+.dv-content label {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8f8f7;
+}
+.dv-content p {
+  color: #b4b6bb;
+  font-size: 13px;
+  font-weight: 510;
+  margin: 9px 0 0;
+  line-height: 1.55;
+  letter-spacing: -0.01em;
+  text-wrap: pretty;
+  white-space: normal;
+}
+.dv-content p[role='alert'] {
+  color: #ffb1a3;
+}
+.cp-root .dv-action,
+.cp-root .dv-refresh {
+  color: var(--active);
+  font-size: 13px;
+  line-height: 24px;
+  font-weight: 700;
+  gap: 6px;
+  white-space: nowrap;
+  border-radius: 5px;
+}
+.cp-root .dv-refresh {
+  color: #c6c7cb;
+  font-weight: 600;
+  padding: 6px 0;
+}
+.cp-root :is(.dv-action, .dv-refresh):hover {
+  color: white;
+}
+.dv-content .dv-select {
+  position: relative;
+  margin: 11px 0 3px;
+}
+.dv-select svg {
+  position: absolute;
+  right: 14px;
+  top: 14px;
+  pointer-events: none;
+  color: #b2b4b6;
+}
+.dv-select select {
+  display: block;
+  line-height: 1.4;
+  color: #f5f5f6;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 560;
+  width: 100%;
+  appearance: none;
+  height: 45px;
+  background: #111214;
+  border: 1px solid #ffffff24;
+  border-radius: 11px;
+  text-overflow: ellipsis;
+  padding: 0 40px 0 13px;
+}
+.dv-select select:focus-visible {
+  outline: 2px solid var(--active);
+  outline-offset: 2px;
+}
+.dv-select select:disabled {
+  color: #b4b6ba;
+  cursor: default;
+}
+.dv-meter {
+  margin: 14px 0 11px;
+  font-size: 12px;
+  color: #cbccd3;
+  letter-spacing: 0.01em;
+}
+.dv-meter span {
+  min-width: 57px;
+  text-align: right;
+}
+.dv-meter meter {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 12px;
+  border: 0;
+  background: #37383b;
+  border-radius: 4px;
+  mask-image: repeating-linear-gradient(
+    to right,
+    #000 0,
+    #000 calc(5% - 3px),
+    transparent calc(5% - 3px),
+    transparent 5%
+  );
+}
+.dv-meter meter::-webkit-meter-bar {
+  background: #37383b;
+  height: 12px;
+  border: none;
+}
+.dv-meter meter::-webkit-meter-optimum-value {
+  background: var(--active);
+}
+.dv-meter meter::-moz-meter-bar {
+  background: var(--active);
+}
+.cp-root .dv-toggle {
+  width: 43px;
+  height: 25px;
+  padding: 3px;
+  background: #515257;
+  border-radius: 24px;
+  flex: none;
+}
+.dv-toggle span {
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+  transform: translateX(-9px);
+}
+.cp-root .dv-toggle[aria-checked='true'] {
+  background: var(--active);
+}
+.dv-toggle[aria-checked='true'] span {
+  transform: translateX(9px);
+  background: #121314;
+}
+.dv-gain {
+  padding-top: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.dv-gain label {
+  font-size: 13px;
+  flex: none;
+}
+.dv-gain output {
+  min-width: 36px;
+  text-align: right;
+}
+.dv-gain input {
+  min-width: 0;
+  flex: 1;
+  accent-color: var(--active);
+}
+.dv-foot {
+  padding-top: 17px;
+  border-top: 1px solid #ffffff15;
+}
+.cp-root .dv-done {
+  color: #191b16;
+  border-radius: 24px;
+  padding: 11px 25px;
+  font-size: 14px;
+  font-weight: 730;
+  background: var(--active);
+}
+.cp-root .dv-done:hover {
+  filter: brightness(1.09);
+}
+@media (max-width: 1270px) {
+  .cp-mini .cp-clock {
+    display: none;
+  }
+}
+@media (min-width: 761px) and (max-width: 1075px) {
+  .cp-mini .cp-volume .cp-range {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .cp-stage .cp-live span {
+    display: none;
+  }
+  .cp-stage .cp-live {
+    padding: 0;
+    width: 34px;
+    height: 34px;
+  }
+  .cp-mini .cp-queue {
+    display: none;
+  }
+}
+@media (max-width: 540px) {
+  .dv-select select {
+    font-size: 16px;
+  }
+  .dv-content {
+    padding: 16px 18px 18px;
+  }
+}
+@media (max-width: 365px) {
+  .dv-content {
+    padding: 13px;
+  }
+  .dv-content label {
+    font-size: 13px;
+  }
+  .cp-root .dv-action {
+    font-size: 12px;
+  }
+  .cp-mini .cp-actions {
+    gap: 0;
+  }
+  .cp-mini .cp-play {
+    width: 34px;
+    height: 34px;
+  }
+}
+
+.cp-device-dock .dv-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  padding: 0;
+}
+.cp-device-dock .dv-row:not(.dv-meter, .dv-gain) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.cp-device-dock :is(.dv-title, .dv-meter, .dv-select) {
+  margin-bottom: 0;
+}
+.cp-device-dock .dv-select {
+  margin-top: 8px;
+}
+.cp-device-dock .dv-select select {
+  font-size: 14px;
+  height: 40px;
+  background: var(--wash);
+  border-color: transparent;
+}
+.cp-device-dock .dv-select svg {
+  top: 12px;
+}
+.cp-device-dock :is(section, .dv-foot) {
+  padding: 0;
+  border: 0;
+}
+.cp-device-dock .dv-done {
+  padding: 9px 16px;
+}
+.cp-device-dock .dv-content p {
+  line-height: 1.45;
+  font-size: 12px;
+}
+@media (max-width: 875px), (max-height: 660px) {
+  .cp-device-dock .dv-action,
+  .cp-device-dock .dv-refresh {
+    font-size: 12px;
+  }
+  .cp-device-dock .dv-done {
+    padding: 8px 13px;
+    font-size: 12px;
+  }
+  .cp-device-dock .dv-content {
+    gap: 10px;
+  }
+}

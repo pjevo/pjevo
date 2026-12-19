@@ -1,0 +1,75 @@
+export type Retry = {
+  provider: 'video' | 'music' | 'lrclib' | 'astra'
+  retryAt: number
+  attempt: number
+}
+export type Song = {
+  id: string
+  title: string
+  artist: string
+  album: string
+  duration: number
+  cover: string | null
+  catalogSource?: 'video'
+  externalId: string | null
+  requestedExternalId?: string
+  liked: boolean
+  createdAt: number
+  completedAt?: number
+  playedAt: number | null
+  plays: number
+  listenedMs?: number
+  lyricsDraft?: boolean
+  hasLyrics: boolean
+  hasStems: boolean
+  vocalVersion?: string
+  alignmentVersion?: string
+  status: 'ready' | 'processing' | 'failed' | 'requested'
+  stage: string
+  retry?: Retry
+  lyricsStage?: 'unavailable' | 'pending' | 'matching' | 'transcribing' | 'ready'
+  mixStage?: 'saving' | 'parts' | 'done'
+  progress?: number
+  etaSeconds?: number
+  stageEtaSeconds?: number
+  progressRate?: number
+  processingPosition?: number
+  canPrioritize?: boolean
+  hasSource?: boolean
+  hasDecoded?: boolean
+  downloadProgress?: number
+  error: string | null
+}
+export type Details = Song & {
+  audio: { original: string; lead?: string; backing?: string; instrumental?: string }
+  vocalSplit?: { backing: string; doubles: string }
+  singers?: {
+    count: number
+    segments: { start: number; end: number; singer: number; ensemble?: boolean }[]
+  }
+  lyrics: Line[]
+  catalogLyrics?: Line[]
+  alignmentModel?: string
+  transcriptionModel?: string
+  repairCredit?: string
+  credit?: string
+  lyricsDraft?: boolean
+}
+export type Line = {
+  start: number
+  end: number
+  text: string
+  words?: { start: number; end: number; text: string }[]
+}
+export type Popularity = {
+  viewCount?: number
+  countKind?: 'views' | 'plays'
+}
+export type SearchResult = Popularity & {
+  catalogSource?: 'video'
+  externalId: string
+  title: string
+  artist: string
+  cover: string | null
+  duration: number | null
+}

@@ -1,0 +1,215 @@
+// [BUNDLE=/path/to/build] node e2e/mix-sliders.mjs
+// All requests are intercepted. Each stem is silent 8 kHz mono PCM.
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { chromium, webkit } from 'playwright'
+
+const root = path.resolve(process.env.BUNDLE || path.join(import.meta.dirname, '../dist'))
+const origin = 'http://127.0.0.1:53287'
+const song = {
+  id: 'mix',
+  title: 'Mix',
+  artist: 'Fixture',
+  status: 'ready',
+  stage: 'Ready',
+  duration: 8,
+  hasLyrics: true,
+  hasStems: true,
+  cover: null,
+}
+const audio = {
+  original: '/all.wav',
+  lead: '/lead.wav',
+  backing: '/both.wav',
+  instrumental: '/band.wav',
+}
+const split = { backing: '/backing.wav', doubles: '/doubles.wav' }
+const clip = Buffer.concat([
+  Buffer.from(
+    '524946460000000057415645666d74201000000001000100401f0000401f0000010008006461746100000000',
+    'hex',
+  ),
+  Buffer.alloc(8000 * song.duration, 128),
+])
+clip.writeUInt32LE(clip.length - 8, 4)
+clip.writeUInt32LE(clip.length - 44, 40)
+
+async function run(browser, width, height) {
+  const mobile = width === 390
+  const page = await browser.newPage({
+    viewport: { width, height },
+    hasTouch: mobile,
+    isMobile: mobile,
+    reducedMotion: 'reduce',
+    serviceWorkers: 'block',
+  })
+  page.setDefaultTimeout(5000)
+  const errors = []
+  let vocalSplit = split
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.route('**/*', (route) => {
+    const req = route.request()
+    const { origin: host, pathname: p } = new URL(req.url())
+    if (host === origin && req.method() === 'GET') {
+      if (req.isNavigationRequest())
+        return route.fulfill({ path: path.join(root, 'index.html') })
+      if (p.startsWith('/assets/') || p === '/mark.svg' || p === '/spotlight.png')
+        return route.fulfill({ path: path.join(root, p.slice(1)) })
+      if (p === '/api/health') return route.fulfill({ json: { offline: true } })
+      if (p === '/api/songs') return route.fulfill({ json: [song] })
+      if (p === '/api/repairs') return route.fulfill({ json: [] })
+      if (p === '/api/songs/mix')
+        return route.fulfill({
+          json: {
+            ...song,
+            audio,
+            vocalSplit,
+            lyrics: [{ start: 0, end: 8, text: 'Verse' }],
+          },
+        })
+      if (p.endsWith('.wav')) return route.fulfill({ contentType: 'audio/wav', body: clip })
+    }
+    errors.push(req.method() + ' ' + p)
+    return route.abort()
+  })
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const slider = (name) => page.getByRole('slider', { name, exact: true })
+  const stems = page.locator('.cp-stem')
+  const ready = () => page.locator('.cp-stage .cp-play[aria-label="Play"]:enabled').waitFor()
+  const levels = () => stems.locator('input').evaluateAll((els) => els.map((el) => +el.value))
+  try {
+    await page.goto(origin + '/sing/mix?panel=mixer')
+    await ready()
+    const checkPanel = async (side) => {
+      const panel = await page.locator('.cp-mix').boundingBox()
+      const lyrics = await page.locator('.cp-lyrics').boundingBox()
+      const top = side === 'top'
+      if (mobile) {
+        const [above, below] = top ? [panel, lyrics] : [lyrics, panel]
+        assert.ok(above.y + above.height <= below.y)
+      } else {
+        const edge = (r) => r.y + (top ? 0 : r.height)
+        assert.ok(lyrics.x + lyrics.width <= panel.x)
+        assert.ok(Math.abs(edge(panel) - edge(lyrics)) < 1)
+      }
+    }
+    await checkPanel('bottom')
+    await button('Audio devices').click()
+    await page.locator('.cp-device-dock .dv-title').waitFor()
+    await checkPanel('top')
+    assert.equal(await page.locator('.cp-device-dock p:not([role])').count(), 0)
+    await button('Vocal mixer').click()
+    await page.locator('.cp-presets').waitFor()
+    const names = ['Lead vocals', 'Backing vocals', 'Doubled vocals', 'Instruments']
+    assert.equal(await stems.count(), 4)
+    for (const [i, name] of names.entries()) {
+      assert.equal(await slider(name).getAttribute('id'), 'cp-fader-' + [0, 1, 3, 2][i])
+      assert.ok(await button('Solo ' + name.toLowerCase()).isVisible())
+      assert.ok(await stems.nth(i).locator('.cp-fader').isVisible())
+    }
+    assert.ok(
+      await page.locator('.cp-mix').evaluate((mix) => {
+        const box = mix.getBoundingClientRect()
+        return (
+          mix.scrollWidth <= mix.clientWidth + 1 &&
+          box.left >= 0 &&
+          box.right <= innerWidth + 1 &&
+          [...mix.querySelectorAll('.cp-fader, .cp-fader-text, .cp-stem button')].every(
+            (el) => {
+              const r = el.getBoundingClientRect()
+              return (
+                r.left >= box.left &&
+                r.right <= box.right &&
+                r.width > 0 &&
+                el.scrollWidth <= el.clientWidth + 1
+              )
+            },
+          )
+        )
+      }),
+      'controls should fit the mixer at ' + width,
+    )
+    const presets = page.getByRole('group', { name: 'Mix presets' })
+    const tops = await presets
+      .getByRole('button')
+      .evaluateAll((els) => els.map((el) => el.offsetTop))
+    assert.equal(tops.length, 4)
+    assert.equal(new Set(tops).size, 1, 'presets should occupy one row')
+    for (const [preset, values] of Object.entries({
+      Original: [100, 100, 100, 100],
+      Guide: [25, 100, 100, 100],
+      Instrumental: [0, 0, 0, 100],
+      Karaoke: [0, 100, 100, 100],
+    })) {
+      const control = button(preset)
+      assert.equal(await control.getAttribute('title'), preset)
+      assert.ok(await control.locator('svg').isVisible())
+      assert.equal(await control.innerText(), '')
+      if (preset === 'Guide') await control.press('Enter')
+      else await control.click()
+      assert.equal(await control.getAttribute('aria-pressed'), 'true')
+      assert.deepEqual(await levels(), values, preset)
+    }
+    const lead = slider('Lead vocals')
+    await lead.press('End')
+    for (let i = 0; i < 10; i++) await lead.press('ArrowLeft')
+    assert.equal(await lead.getAttribute('aria-valuetext'), '90%')
+    assert.deepEqual(await levels(), [90, 100, 100, 100])
+    const solo = button('Solo lead vocals')
+    await solo.click()
+    assert.equal(await solo.getAttribute('aria-pressed'), 'true')
+    assert.deepEqual(await levels(), [100, 0, 0, 0])
+    await solo.click()
+    assert.equal(await solo.getAttribute('aria-pressed'), 'false')
+    assert.deepEqual(await levels(), [90, 100, 100, 100])
+
+    const doubles = slider('Doubled vocals')
+    await doubles.scrollIntoViewIfNeeded()
+    const box = await doubles.boundingBox()
+    const x = (n) => Math.round(box.x + box.width * n),
+      y = Math.round(box.y + box.height / 2)
+    const click = (n) => (mobile ? page.touchscreen.tap(x(n), y) : page.mouse.click(x(n), y))
+    await click(0.15)
+    assert.ok(+(await doubles.inputValue()) < 25, 'left end')
+    await click(0.85)
+    assert.ok(+(await doubles.inputValue()) > 75, 'right end')
+    if (!mobile) {
+      await page.mouse.move(x(0.85), y)
+      await page.mouse.down()
+      await page.mouse.move(x(0.45), y, { steps: 10 })
+      await page.mouse.up()
+      assert.ok(Math.abs(+(await doubles.inputValue()) - 45) < 6, 'drag')
+    }
+    const saved = await levels()
+    assert.deepEqual(saved, [90, 100, +(await doubles.inputValue()), 100])
+    await page.reload()
+    await ready()
+    assert.deepEqual(await levels(), saved)
+    vocalSplit = undefined
+    await page.reload()
+    await ready()
+    assert.deepEqual(await levels(), [90, 100, 100])
+    assert.equal(await doubles.count(), 0)
+    assert.deepEqual(errors, [])
+    console.log(
+      JSON.stringify({ engine: browser.browserType().name(), width, saved, pass: true }),
+    )
+  } finally {
+    await page.close()
+  }
+}
+
+for (const engine of [chromium, webkit]) {
+  const browser = await engine.launch({ headless: true })
+  try {
+    await Promise.all(
+      [
+        [1280, 840],
+        [920, 620],
+        [390, 820],
+      ].map(([w, h]) => run(browser, w, h)),
+    )
+  } finally {
+    await browser.close()
+  }
+}

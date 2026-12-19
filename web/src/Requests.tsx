@@ -1,0 +1,176 @@
+import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { CircleCheck, FolderUp, Inbox } from 'lucide-react'
+import { urlFor, type Route } from './navigation'
+import type { Repair } from './Feedback'
+import { RepairPreparation } from './Preparation'
+import type { Song } from './types'
+
+type Entry = { song: Song; job?: Repair }
+const retry = ({ song, job }: Entry) => job?.retry ?? song.retry
+
+// The API returns one latest repair per song. It moves the existing recording
+// between lists, so a repair never competes with a duplicate import row.
+function requestLists(songs: Song[], repairs: Repair[]) {
+  const jobs = new Map(repairs.map((job) => [job.songId, job]))
+  const active: Entry[] = []
+  const completed: Entry[] = []
+  for (const song of songs) {
+    if (song.status !== 'ready') {
+      active.push({ song })
+      continue
+    }
+    const job = jobs.get(song.id)
+    if (job?.status === 'processing' || job?.status === 'queued') active.push({ song, job })
+    else if (job || !song.id.startsWith('jam-')) completed.push({ song, job })
+  }
+  // An import already using the separator finishes first. Downloads and decodes
+  // further down the queue can be running in parallel without claiming its slot.
+  function rank(entry: Entry) {
+    if (retry(entry)) return 4
+    const { song, job } = entry
+    if (job) return job.status === 'processing' ? 0 : 2
+    if (song.status !== 'processing') return 5
+    return (song.processingPosition ?? 1) === 1 &&
+      !['Queued', 'Waiting for repairs', 'Waiting for disk space'].includes(song.stage)
+      ? 1
+      : 3
+  }
+  const position = ({ song, job }: Entry) =>
+    job?.createdAt ?? song.processingPosition ?? Infinity
+  const finished = ({ song, job }: Entry) =>
+    job?.completedAt ?? job?.createdAt ?? song.completedAt ?? song.createdAt
+  active.sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      (retry(a)?.retryAt ?? 0) - (retry(b)?.retryAt ?? 0) ||
+      Number(!!b.job) - Number(!!a.job) ||
+      position(a) - position(b),
+  )
+  completed.sort((a, b) => finished(b) - finished(a))
+  return { active, completed }
+}
+
+// Keep the same keyed card for its final sweep. Queue positions, tab counts
+// and playback still use the server's actual state immediately.
+function useVisibleRequests(active: Entry[], completed: Entry[], history: boolean) {
+  type Visible = Entry & { leaveAt?: number }
+  const [rows, setRows] = useState<Visible[]>(active)
+  useLayoutEffect(() => {
+    if (history) {
+      setRows([])
+      return
+    }
+    const done = new Map(completed.map((entry) => [entry.song.id, entry]))
+    const now = performance.now()
+    setRows((previous) => {
+      const next: Visible[] = [...active]
+      previous.forEach(({ song, job, leaveAt }, index) => {
+        const result = done.get(song.id)
+        if (!result || (leaveAt && leaveAt <= now)) return
+        if (job) {
+          if (
+            job.id !== result.job?.id ||
+            !['applied', 'unchanged', 'review'].includes(result.job.status)
+          )
+            return
+        } else if (result.job || (song.status !== 'processing' && !leaveAt)) return
+        next.splice(index, 0, { ...result, leaveAt: leaveAt ?? now + 1100 })
+      })
+      return next
+    })
+  }, [active, completed, history])
+  useEffect(() => {
+    const deadline = rows.reduce(
+      (time, row) => Math.min(time, row.leaveAt ?? Infinity),
+      Infinity,
+    )
+    if (!Number.isFinite(deadline)) return
+    const timer = window.setTimeout(
+      () => {
+        setRows((current) => current.filter((row) => !row.leaveAt || row.leaveAt > deadline))
+      },
+      Math.max(0, deadline - performance.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [rows])
+  return rows
+}
+
+export default function Requests({
+  route,
+  select,
+  songs,
+  repairs,
+  importSong,
+  requestRow,
+  songRow,
+  empty,
+}: {
+  route: Route
+  select: (next: Route) => void
+  songs: Song[]
+  repairs: Repair[]
+  importSong: () => void
+  requestRow: (song: Song) => ReactNode
+  songRow: (song: Song, job?: Repair) => ReactNode
+  empty: ReactNode
+}) {
+  const { active, completed } = useMemo(() => requestLists(songs, repairs), [songs, repairs])
+  const history = !!route.completed
+  const visible = useVisibleRequests(active, completed, history)
+  function tab(label: string, count: number, done: boolean) {
+    const next = { ...route, completed: done || undefined }
+    return (
+      <a
+        href={urlFor(next)}
+        aria-current={history === done ? 'page' : undefined}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button)
+            return
+          event.preventDefault()
+          if (history !== done) select(next)
+        }}
+      >
+        {done ? <CircleCheck size={16} /> : <Inbox size={16} />}
+        {label} <span>{count}</span>
+      </a>
+    )
+  }
+  return (
+    <>
+      <div className="between">
+        <h1>Requests</h1>
+        <button className="btn compact" onClick={importSong}>
+          <FolderUp /> Import
+        </button>
+      </div>
+      <div className="requestTabs" role="navigation" aria-label="Requests">
+        {tab('Active', active.length, false)}
+        {tab('Completed', completed.length, true)}
+      </div>
+      {history ? (
+        completed.length ? (
+          completed.map(({ song, job }) => songRow(song, job))
+        ) : (
+          <div className="empty">
+            <CircleCheck size={34} />
+            <h3>No completed requests yet</h3>
+          </div>
+        )
+      ) : visible.length ? (
+        visible.map(({ song, job }) =>
+          job ? (
+            <div className="requestEntry preparing" key={song.id}>
+              {songRow(song, job)}
+              <RepairPreparation key={job.id} song={song} job={job} />
+            </div>
+          ) : (
+            requestRow(song)
+          ),
+        )
+      ) : (
+        empty
+      )}
+    </>
+  )
+}

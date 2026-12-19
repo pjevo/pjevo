@@ -1,0 +1,1633 @@
+// Migrate before importing any module that reads preferences at startup.
+import './migrateStorage'
+import { bootstrap, price } from './account'
+import { AccountButton } from './AccountButton'
+import { readyToPlay } from './creditPlay'
+import { createRoot } from 'react-dom/client'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import '@fontsource-variable/manrope'
+import './app.css'
+import {
+  AudioLines,
+  BookmarkPlus,
+  BookmarkCheck,
+  Library,
+  Heart,
+  House,
+  Plus,
+  Search,
+  MicVocal,
+  ListMusic,
+  CircleCheck,
+  FolderUp,
+  Wrench,
+  History,
+  ChevronRight,
+  ChevronLeft,
+  Compass,
+  Inbox,
+  X,
+  Play,
+  Ellipsis,
+  Shuffle,
+  ArrowUpDown,
+  ListPlus,
+  Music2,
+  HardDrive,
+  Clock3,
+  ArrowRight,
+  LoaderCircle,
+  SquarePlay,
+  Menu,
+} from 'lucide-react'
+import Player from './Player'
+import Requests from './Requests'
+import Soundtrack from './Soundtrack'
+import { artists, pageRoute, playlistRoute, resolveModal, urlFor } from './navigation'
+import { PlaylistContext, usePlaylistStore } from './usePlaylists'
+import { PlaylistDialog, PlaylistLinks, PlaylistPage } from './PlaylistLibrary'
+import { readPlayback } from './playbackResume'
+import { useNavigation } from './useNavigation'
+import type { PlayerSetup } from './players'
+import { useCoverTheme } from './CoverTheme'
+import { Preparation, estimate, queueStatus } from './Preparation'
+import {
+  api,
+  send,
+  runtime,
+  getStore,
+  saveStore,
+  match,
+  matchesVideo,
+  canRetrySource,
+  linkId,
+  catalogSource,
+  asSong,
+  type Page,
+  type Modal,
+} from './api'
+import type { Song, SearchResult } from './types'
+import { Byline, rememberPopularity, searchOrder, SearchSort } from './Popularity'
+import Dialogs from './Dialogs'
+import { catalogImageCors, catalogSearch, configureProvider, providerFromHealth, type Provider } from './provider'
+import Queue from './Queue'
+import { useUpNext, type Action } from './useUpNext'
+import { reasonLabels, repairTitles, type Repair } from './Feedback'
+
+const tabs = [
+  ['Home', House],
+  ['Explore', Compass],
+  ['Requests', Inbox],
+  ['Songs', Library],
+  ['Liked songs', Heart],
+  ['Recently played', History],
+  ['Crno-bijeli svijet', ListMusic],
+] as const
+export function Cover({ item }: { item: { title: string; cover: string | null } }) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [item.cover])
+  return item.cover && !failed ? (
+    <img
+      className="art"
+      src={item.cover}
+      crossOrigin={catalogImageCors(item.cover)}
+      alt=""
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+    />
+  ) : (
+    <span className="art fallback">
+      <Music2 size={26} />
+    </span>
+  )
+}
+function Shelf({
+  title,
+  action,
+  children,
+}: {
+  title: string
+  action: () => void
+  children: ReactNode
+}) {
+  const row = useRef<HTMLDivElement>(null)
+  const move = (d: number) => {
+    const a = row.current!
+    const max = a.scrollWidth - a.clientWidth
+    a.scrollTo({
+      left:
+        d === 1
+          ? a.scrollLeft >= max - 2
+            ? 0
+            : a.scrollLeft + a.clientWidth * 0.8
+          : a.scrollLeft < 2
+            ? max
+            : a.scrollLeft - a.clientWidth * 0.8,
+      behavior: 'smooth',
+    })
+  }
+  return (
+    <section className="shelf">
+      <div className="between">
+        <button className="titleLink" onClick={action}>
+          {title}
+          <ChevronRight />
+        </button>
+        <div className="flex">
+          <button
+            aria-label={'Scroll ' + title + ' left'}
+            className="circle"
+            onClick={() => move(-1)}
+          >
+            <ChevronLeft />
+          </button>
+          <button
+            aria-label={'Scroll ' + title + ' right'}
+            className="circle"
+            onClick={() => move(1)}
+          >
+            <ChevronRight />
+          </button>
+        </div>
+      </div>
+      <div className="shelfRow" ref={row}>
+        {children}
+      </div>
+    </section>
+  )
+}
+function Empty({
+  icon: Icon = Music2,
+  title,
+  children,
+}: {
+  icon?: typeof Music2
+  title: string
+  children?: ReactNode
+}) {
+  return (
+    <div className="empty">
+      <Icon size={34} />
+      <h3>{title}</h3>
+      {children}
+    </div>
+  )
+}
+function App() {
+  const [catalog, setCatalog] = useState<Provider>({ mode: 'disabled' })
+  const [hosted, setHosted] = useState(false)
+  const localOnly = catalog.mode === 'disabled'
+  const canAcquire = catalog.mode === 'service'
+  const chartKey = ['chart-v3', catalog.mode, catalog.origin, catalog.links?.domain, catalog.links?.shortDomain].join(':')
+  const [playlistSupport, setPlaylistSupport] = useState(false)
+  const library = usePlaylistStore(playlistSupport)
+  const [songs, setSongs] = useState<Song[]>([]),
+    [loaded, setLoaded] = useState(false),
+    [offline, setOffline] = useState(false)
+  const { route, navigate } = useNavigation()
+  const { page, q, genre, scope, sort } = route
+  const modal = useMemo(() => resolveModal(route, songs), [route, songs])
+  const [drawer, setDrawer] = useState(false)
+  const [token, setToken] = useState(0),
+    [playing, setPlaying] = useState(false)
+  const [assignments, setAssignments] = useState<PlayerSetup>()
+  const [resume] = useState(readPlayback)
+  const { queue, snapshot, restore, change, disconnect } = useUpNext(songs, refresh)
+  const [current, setCurrent] = useState<string>(() => resume?.id ?? getStore('current', '')),
+    [history, setHistory] = useState<string[] | null>(() => getStore('history', null)),
+    [historyIndex, setHistoryIndex] = useState<number | null>(() => getStore('historyIndex', null))
+  const started = useRef<string | null | undefined>(undefined)
+  if (started.current === undefined)
+    started.current = resume?.played ? resume.id : getStore('started', null)
+  const [astra, setAstra] = useState(false)
+  const [toast, setToast] = useState(''),
+    [hero, setHero] = useState(0)
+  const [repairs, setRepairs] = useState<Repair[]>([])
+  const [repairPlay, setRepairPlay] = useState(0)
+  const [elapsed, setElapsed] = useState(0)
+  const [results, setResults] = useState<SearchResult[]>([]),
+    [searchState, setSearchState] = useState(''),
+    [suggested, setSuggested] = useState<SearchResult[]>([])
+  const [narrow, setNarrow] = useState(window.innerWidth < 641)
+  useEffect(() => {
+    const onSize = () => setNarrow(window.innerWidth < 641)
+    window.addEventListener('resize', onSize)
+    return () => window.removeEventListener('resize', onSize)
+  }, [])
+  const [finding, setFinding] = useState(true)
+  const [prioritizing, setPrioritizing] = useState('')
+  const [reload, setReload] = useState(0),
+    [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set())
+  const pending = useRef(new Set<string>())
+  const requestTail = useRef(Promise.resolve())
+  const input = useRef<HTMLInputElement>(null),
+    notice = useRef<number>(0),
+    fetchNo = useRef(0)
+  const notify = (message: string) => {
+    clearTimeout(notice.current)
+    setToast(message)
+    notice.current = window.setTimeout(() => setToast(''), 3600)
+  }
+  async function refresh() {
+    const i = ++fetchNo.current
+    const before = snapshot()
+    try {
+      const [items, health, jobs] = await Promise.all([
+        api<Song[]>('songs'),
+        api<{
+          offline: boolean
+          hosted?: boolean
+          provider?: Provider
+          astra?: boolean
+          queuePriority?: boolean
+          playlists?: boolean
+        }>('health'),
+        api<Repair[]>('repairs')
+          .then((jobs) => (Array.isArray(jobs) ? jobs : []))
+          .catch(() => []),
+      ])
+      if (i === fetchNo.current) {
+        restore(before, items, health.queuePriority === true)
+        setPlaylistSupport(health.playlists === true)
+        const provider = configureProvider(providerFromHealth(health))
+        setHosted(health.hosted === true)
+        setCatalog(provider)
+        setAstra(!health.offline && health.astra !== false)
+        setSongs(items)
+        setRepairs(jobs)
+        setOffline(false)
+        setLoaded(true)
+      }
+    } catch {
+      if (i === fetchNo.current) {
+        disconnect()
+        setOffline(true)
+      }
+    }
+  }
+  useEffect(() => {
+    function update(event: Event) {
+      const { id, listenedMs } = (event as CustomEvent<{ id: string; listenedMs: number }>).detail
+      setSongs((items) =>
+        items.map((s) =>
+          s.id === id && listenedMs > (s.listenedMs ?? 0) ? { ...s, listenedMs } : s,
+        ),
+      )
+    }
+    window.addEventListener('pjevo:listening', update)
+    return () => window.removeEventListener('pjevo:listening', update)
+  }, [])
+  const ready = songs.filter((s) => s.status === 'ready'),
+    requests = songs.filter((s) => s.status !== 'ready')
+  const linked = route.sing ? ready.find((s) => s.id === route.sing) : undefined
+  const active = linked ?? ready.find((s) => s.id === current) ?? ready[0] ?? null
+  const expanded = !!linked
+  const panel = route.panel ?? (window.innerWidth > 875 ? 'mixer' : 'closed')
+  const dock =
+    !route.queue && panel !== 'closed' && (expanded || route.panel === 'devices') ? panel : null
+  useEffect(() => {
+    if (active && current !== active.id) setCurrent(active.id)
+  }, [active?.id, current])
+  useEffect(() => {
+    if (!loaded) return
+    if ((route.sing && !linked) || (route.dialog && !modal)) {
+      notify('This song is unavailable in your library')
+      navigate(
+        { ...route, sing: undefined, panel: undefined, dialog: undefined, queue: undefined },
+        'replace',
+      )
+    }
+  }, [route, linked, loaded, modal, navigate])
+  const playlistName = library.playlists.find((p) => p.id === route.playlist)?.name
+  useEffect(() => {
+    setDrawer(false)
+    const title = linked?.title || (q ? 'Search' : (playlistName ?? page))
+    document.title = (route.queue ? 'Queue · ' : '') + title + ' · Pjevo'
+  }, [route, linked?.title, playlistName])
+  const byId = (id: string) => ready.find((s) => s.id === id)
+  const queuedSongs = queue
+    .map((id) => songs.find((s) => s.id === id))
+    .filter((s): s is Song => !!s && s.status !== 'requested')
+  const upcoming = queuedSongs.map((s) => s.id)
+  const activeSong = useRef(active)
+  activeSong.current = active
+  function updateQueue(ids: string[], action: Action, id?: string) {
+    change(ids, action, id, activeSong.current?.id)
+  }
+  const playable = queuedSongs.find((s) => s.status === 'ready')
+  const playWindow = (song: Song) => {
+    const place = upcoming.indexOf(song.id)
+    if (!playing || !active || place < 0) return undefined
+    return (
+      Math.max(0, active.duration - elapsed) +
+      remainingHistoryTime +
+      queuedSongs
+        .slice(0, place)
+        .reduce((total, prior) => total + (prior.status === 'ready' ? prior.duration : 0), 0)
+    )
+  }
+  const preparing = new Set(requests.filter((s) => s.status === 'processing').map((s) => s.id))
+  const previousPreparations = useRef(new Set<string>())
+  useEffect(() => {
+    const finished = ready.find((s) => previousPreparations.current.has(s.id))
+    if (finished) notify(finished.title + ' is ready to sing')
+    previousPreparations.current = preparing
+  }, [songs])
+  function queueRequest(s: Song) {
+    if (s.status !== 'processing' || !s.externalId) return
+    const ids = snapshot()
+    if (!ids.includes(s.id)) updateQueue([...ids, s.id], 'request', s.id)
+  }
+  const pendingCount =
+    requests.length + repairs.filter((j) => ['processing', 'queued'].includes(j.status)).length
+  const processing =
+    requests.some((s) => s.status === 'processing') ||
+    repairs.some((j) => ['queued', 'processing'].includes(j.status))
+  const showTransfer =
+    (page === 'Requests' || /^https?:/.test(q)) &&
+    requests.some((s) => s.status === 'processing' && !s.retry && s.stage === 'Retrieving audio')
+  const refreshMs = showTransfer ? 450 : processing ? 1200 : 12000
+  useEffect(() => {
+    // Don't let a slower response get overtaken by an endless stream of polls.
+    let stopped = false
+    let timer: number
+    async function poll() {
+      await refresh()
+      if (!stopped) timer = window.setTimeout(poll, refreshMs)
+    }
+    void poll()
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [refreshMs])
+  useEffect(() => {
+    if (loaded) saveStore('current', active?.id)
+  }, [active?.id, loaded])
+  const term = q.trim(),
+    isLink = /^https?:\/\//i.test(term),
+    searching = !!term && !isLink
+  const linkVideo = isLink ? linkId(term) : ''
+  const videoSearch = searching && scope === 'Videos'
+  const knownLink = linkVideo && songs.find((s) => matchesVideo(s, linkVideo))
+  const query =
+    localOnly || !!knownLink
+      ? ''
+      : isLink
+        ? linkVideo
+          ? term
+          : ''
+        : searching && scope !== 'Library'
+          ? term
+          : !term && page === 'Explore'
+            ? genre
+            : ''
+  const recent = ready.filter((s) => s.playedAt).sort((a, b) => b.playedAt! - a.playedAt!)
+  // On first use, recover the last known play of each song. From here on
+  // preserve every turn in this browser, including repeat performances.
+  // Render the initial history immediately so the queue can scroll to the current song.
+  const playedIds =
+    history ??
+    recent
+      .filter((s) => s.id !== active?.id)
+      .reverse()
+      .map((s) => s.id)
+  useEffect(() => {
+    if (!loaded || history !== null) return
+    setHistory(playedIds)
+    if (active?.playedAt) {
+      started.current = active.id
+      saveStore('started', active.id)
+    }
+  }, [loaded, history, songs])
+  useEffect(() => {
+    if (history) saveStore('history', history)
+  }, [history])
+  const readyById = new Map(ready.map((s) => [s.id, s]))
+  const past = playedIds.map((id) => readyById.get(id)).filter((s): s is Song => !!s)
+  // Identify a performance by its position, since one recording can appear
+  // many times. A deleted recording must not shift the saved selection.
+  const pastIndex =
+    historyIndex !== null && active && playedIds[historyIndex] === active.id
+      ? playedIds.slice(0, historyIndex).filter((id) => readyById.has(id)).length
+      : undefined
+  const remainingHistoryTime =
+    pastIndex === undefined
+      ? 0
+      : past.slice(pastIndex + 1).reduce((total, song) => total + song.duration, 0)
+  useEffect(() => {
+    if (!loaded) return
+    if (pastIndex === undefined && historyIndex !== null) setHistoryIndex(null)
+    saveStore('historyIndex', pastIndex === undefined ? null : historyIndex)
+  }, [loaded, pastIndex, historyIndex])
+  const heroList = ready.slice(0, 4)
+  const feature = heroList[hero % heroList.length]
+  const filtered = searching
+    ? searchOrder(
+        ready.filter((s) => match(s, term)),
+        route.order,
+      )
+    : []
+  useEffect(() => {
+    setResults([])
+    setSearchState('')
+    if (!query) return
+    const c = new AbortController()
+    setSearchState('Searching…')
+    const id = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ q: query })
+        if (videoSearch) params.set('source', 'video')
+        const r = await catalogSearch(params, c.signal)
+        if (!c.signal.aborted) {
+          rememberPopularity(r)
+          setResults(r)
+          setSearchState(
+            r.length
+              ? ''
+              : videoSearch
+                ? 'No matching videos'
+                : 'No matching songs',
+          )
+        }
+      } catch (e) {
+        if (!c.signal.aborted)
+          setSearchState(
+            isLink ? (e as Error).message : 'Search is unavailable. Try a song link instead.',
+          )
+      }
+    }, 380)
+    return () => {
+      clearTimeout(id)
+      c.abort()
+    }
+  }, [query, videoSearch, reload, catalog])
+  useEffect(() => {
+    setSuggested([])
+    setFinding(false)
+  }, [catalog])
+  useEffect(() => {
+    if (localOnly || suggested.length || (page !== 'Home' && page !== 'Explore') || term || genre)
+      return
+    const c = new AbortController()
+    const cached = getStore<{ list: SearchResult[]; at: number } | null>(chartKey, null)
+    if (cached?.list.length && Date.now() - cached.at < 86400000) {
+      setSuggested(cached.list)
+      return
+    }
+    setFinding(true)
+    catalogSearch(new URLSearchParams({ q: '__pjevo_global_top__' }), c.signal)
+      .then((list) => {
+        if (!list.length || c.signal.aborted) return
+        rememberPopularity(list)
+        setFinding(false)
+        setSuggested(list)
+        saveStore(chartKey, { list, at: Date.now() })
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!c.signal.aborted) setFinding(false)
+      })
+    return () => c.abort()
+  }, [page, term, genre, reload, localOnly, chartKey, suggested.length])
+  function go(dest: Page) {
+    setDrawer(false)
+    navigate({ ...pageRoute(dest), sort }, 'push', true)
+  }
+  function search(value: string) {
+    navigate(
+      {
+        ...route,
+        q: value,
+        scope: value ? scope : 'All',
+        order: value ? route.order : undefined,
+      },
+      value ? (q ? 'replace' : 'push') : 'close',
+      true,
+    )
+  }
+  function open(m: Modal) {
+    setDrawer(false)
+    if (m.type === 'queue') {
+      navigate({ ...route, dialog: undefined, queue: { tab: 'up', text: '', local: false } })
+    } else {
+      navigate({
+        ...route,
+        queue: undefined,
+        dialog: { type: m.type, id: 'song' in m ? m.song?.id : undefined },
+      })
+    }
+  }
+  function close() {
+    navigate({ ...route, dialog: undefined, queue: undefined }, 'close')
+  }
+  function expand(show: boolean) {
+    if (!active) return
+    navigate(
+      {
+        ...route,
+        sing: show ? active.id : undefined,
+        panel: undefined,
+        queue: undefined,
+        dialog: undefined,
+      },
+      show ? 'push' : 'close',
+    )
+  }
+  function showSong(id: string, show: boolean) {
+    if (!show && !expanded) return
+    navigate(
+      {
+        ...route,
+        sing: show ? id : undefined,
+        dialog: undefined,
+        panel: route.panel === 'editor' ? 'mixer' : route.panel,
+      },
+      expanded || route.dialog ? 'replace' : 'push',
+    )
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (modal || expanded) return
+      if (e.key === 'Escape') {
+        setDrawer(false)
+        if (q) search('')
+        input.current?.blur()
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        input.current?.focus()
+        input.current?.select()
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [route, modal, expanded])
+  function startSong(s: Song, show: boolean, ids: string[], turn: number | null) {
+    setHistoryIndex(turn)
+    started.current = null
+    saveStore('started', null)
+    updateQueue(ids, 'play', s.id)
+    setCurrent(s.id)
+    setToken((v) => v + 1)
+    showSong(s.id, show)
+    setToast('')
+  }
+  function play(s: Song, show = true, replay = false, order = snapshot()) {
+    if (!readyToPlay()) return
+    if (
+      pastIndex === undefined &&
+      active &&
+      (replay || active.id !== s.id) &&
+      started.current === active.id
+    )
+      setHistory((h) => [...(h ?? []), active.id])
+    startSong(s, show, replay ? order : order.filter((id) => id !== s.id), null)
+  }
+  function playPast(s: Song, turn: number) {
+    if (!readyToPlay()) return
+    if (past[turn]?.id !== s.id) return
+    // Keep the entire sequence in place. Only the first jump needs to
+    // remember the performance we were on at the end of the list.
+    const ids = past.map((song) => song.id)
+    if (pastIndex === undefined && active && started.current === active.id) ids.push(active.id)
+    setHistory(ids)
+    startSong(s, expanded, snapshot(), turn)
+  }
+  function tryFix(song: Song) {
+    // Explicitly starting a repaired song must also pick up replaced audio
+    // if this is the same song that's already playing from memory.
+    setRepairPlay((n) => n + 1)
+    play(song, true, true)
+  }
+  function next() {
+    if (!ready.length) return
+    if (pastIndex !== undefined && pastIndex + 1 < past.length)
+      return playPast(past[pastIndex + 1], pastIndex + 1)
+    const song = playable ?? ready[(ready.indexOf(active!) + 1) % ready.length]
+    play(song, expanded)
+  }
+  function prev() {
+    if (!readyToPlay()) return
+    if (!active) return
+    if (pastIndex !== undefined) {
+      const turn = Math.max(0, pastIndex - 1)
+      return playPast(past[turn], turn)
+    }
+    const s = past.at(-1) ?? ready[(ready.indexOf(active) - 1 + ready.length) % ready.length]
+    setHistory(past.slice(0, -1).map((song) => song.id))
+    startSong(s, expanded, [active.id, ...snapshot().filter((i) => i !== active.id)], null)
+  }
+  function enqueue(s: Song) {
+    const ids = snapshot()
+    if (ids.includes(s.id)) {
+      notify('Already in the queue')
+      return
+    }
+    updateQueue([...ids, s.id], 'add', s.id)
+    notify(s.title + ' added to queue')
+  }
+  function appendPlaylist(ids: string[]) {
+    const current = snapshot()
+    const extra = ids.filter((id) => !current.includes(id))
+    if (!extra.length) return
+    if (current.length + extra.length > 1000)
+      return notify('Make room in Up next before adding this playlist.')
+    updateQueue([...current, ...extra], 'add', extra.at(-1))
+    notify(`Added ${extra.length} ${extra.length === 1 ? 'song' : 'songs'} to the queue`)
+  }
+  async function like(s: Song) {
+    try {
+      await send('songs/' + s.id, { liked: !s.liked }, 'PATCH')
+      await refresh()
+    } catch (e) {
+      notify((e as Error).message)
+    }
+  }
+  function played(id: string) {
+    started.current = id
+    saveStore('started', id)
+    send('songs/' + id + '/played')
+      .then(refresh)
+      .catch(() => {})
+  }
+  async function request(r: SearchResult, acquire = true, fromQueue = false, audio?: File) {
+    const id = r.externalId
+    if (pending.current.has(id)) return
+    const existing = songs.find((s) => matchesVideo(s, id))
+    if (existing?.status === 'ready') {
+      fromQueue ? enqueue(existing) : play(existing)
+      return
+    }
+    if (existing?.status === 'processing') {
+      enqueue(existing)
+      return
+    }
+    // A discovery provider supplies metadata only. Selecting or cancelling a
+    // file creates no pending row and consumes no credits until import succeeds.
+    let upload: FormData | undefined
+    const retrySource = canRetrySource(existing)
+    if (!canAcquire && !retrySource) {
+      if (!audio) {
+        const picker = document.createElement('input')
+        picker.type = 'file'
+        picker.accept = 'audio/*,.webm,.m4a,.mp4'
+        picker.onchange = () => {
+          const selected = picker.files?.[0]
+          if (selected) void request(r, false, fromQueue, selected)
+        }
+        picker.click()
+        return
+      }
+      if (!audio.size || audio.size > 150 * 1024 * 1024) {
+        notify('Choose an audio file up to 150 MB')
+        return
+      }
+      upload = new FormData()
+      upload.set('file', audio)
+      if (existing) upload.set('requestId', existing.id)
+      else upload.set('catalogLink', asSong(r).url)
+      upload.set('title', r.title)
+      upload.set('artist', r.artist)
+    }
+    pending.current.add(id)
+    setBusy(new Set(pending.current))
+    // Submit immediately, even when another request is in flight. Only the
+    // short local queue updates must wait for preceding responses.
+    const response = upload
+      ? api<Song>('import', { method: 'POST', body: upload })
+      : existing
+        ? send<Song>('songs/' + existing.id + '/retry', { acquire: canAcquire && !retrySource })
+        : send<Song>('requests', { ...asSong(r), acquire })
+    const commit = Promise.allSettled([requestTail.current, response]).then(([, result]) => {
+      if (result.status === 'rejected') throw result.reason
+      const saved = result.value
+      setSongs((list) => {
+        if (!list.some((s) => s.id === saved.id)) return [saved, ...list]
+        return list.map((s) =>
+          s.id === saved.id && (s.status === 'requested' || s.status === 'failed') ? saved : s,
+        )
+      })
+      if (saved.status === 'ready') enqueue(saved)
+      else if (saved.status === 'processing') {
+        queueRequest(saved)
+        notify(saved.title + ' added to the play queue')
+      } else
+        notify(
+          saved.status === 'requested' ? 'Saved for later' : 'Could not prepare ' + saved.title,
+        )
+      void refresh()
+    })
+    requestTail.current = commit
+    try {
+      await commit
+    } catch (e) {
+      const problem = e instanceof Error ? e.message : 'Could not request this song.'
+      notify(problem)
+      if (fromQueue) return problem
+    } finally {
+      pending.current.delete(id)
+      setBusy(new Set(pending.current))
+    }
+  }
+  function isPlaying(song?: Song) {
+    return playing && !!song && song.id === active?.id
+  }
+  function songTitle(title: string, on: boolean) {
+    return (
+      <strong>
+        {on && <AudioLines aria-hidden="true" size={16} />}
+        {title}
+      </strong>
+    )
+  }
+  function art(s: Song) {
+    const on = isPlaying(s)
+    return (
+      <button
+        className="record"
+        key={s.id}
+        onClick={() => play(s)}
+        aria-label={'Sing ' + s.title}
+        aria-current={on || undefined}
+      >
+        <div className="tileArt">
+          <Cover item={s} />
+          <div className="tilePlay">
+            <Play fill="currentColor" />
+          </div>
+          <span className="duration">{runtime(s.duration)}</span>
+        </div>
+        {songTitle(s.title, on)}
+        <Byline track={s} />
+      </button>
+    )
+  }
+  function row(s: Song, job?: Repair) {
+    const on = isPlaying(s)
+    const canPlay = s.status === 'ready'
+    const canSave = canPlay || s.status === 'processing'
+    const details = () => open({ type: 'details', song: s })
+    return (
+      <div
+        className={'songRow' + (job ? ' repairEntry' : '')}
+        key={s.id}
+        aria-current={on || undefined}
+      >
+        <button className="grow rowTitle" onClick={() => (canPlay ? play(s) : details())}>
+          <div className="thumb">
+            <Cover item={s} />
+            {canPlay && <Play className="hov" fill="white" />}
+          </div>
+          <div className="info">
+            {songTitle(s.title, on)}
+            <Byline
+              track={s}
+              status={canPlay ? undefined : queueStatus(s)}
+              listenedMs={searching ? s.listenedMs : undefined}
+            />
+          </div>
+        </button>
+        {job ? (
+          <div className="repairInfo">
+            <b className={'repairState ' + job.status}>
+              <Wrench size={14} />
+              {job.status === 'processing' ? 'Repair in progress' : repairTitles[job.status]}
+            </b>
+            <small>{job.reasons.map((key) => reasonLabels[key] ?? key).join(' · ')}</small>
+          </div>
+        ) : canPlay && (!s.hasLyrics || s.lyricsDraft) ? (
+          <span className="songMeta quiet">{s.hasLyrics ? 'Draft lyrics' : 'No lyrics'}</span>
+        ) : null}
+        {job?.status === 'applied' ? (
+          <button
+            className="btn compact primary repairAction"
+            aria-label={'Try fixed song ' + s.title}
+            onClick={() => tryFix(s)}
+          >
+            <Play fill="currentColor" />
+            Try fix
+          </button>
+        ) : (
+          job && (
+            <button className="btn compact repairAction" onClick={details}>
+              View
+            </button>
+          )
+        )}
+        {playlistSupport && canSave && !job && (
+          <button
+            className="icon"
+            title="Save to playlist"
+            aria-label={'Save to playlist · ' + s.title}
+            onClick={() => open({ type: 'playlists', song: s })}
+          >
+            {library.savedIds.has(s.id) ? <BookmarkCheck /> : <BookmarkPlus />}
+          </button>
+        )}
+        <button
+          aria-label={s.liked ? 'Unlike ' + s.title : 'Like ' + s.title}
+          className={'icon heart ' + (s.liked ? 'lime' : '')}
+          onClick={() => like(s)}
+        >
+          <Heart fill={s.liked ? 'currentColor' : 'none'} />
+        </button>
+        <button
+          className="icon"
+          title="Add to queue"
+          aria-label={'Queue ' + s.title}
+          disabled={!canSave}
+          onClick={() => enqueue(s)}
+        >
+          <ListPlus />
+        </button>
+        <span className="time">{runtime(s.duration)}</span>
+        {(!job || job.status === 'applied') && (
+          <button aria-label={'More for ' + s.title} className="icon" onClick={details}>
+            <Ellipsis />
+          </button>
+        )}
+      </div>
+    )
+  }
+  function online(r: SearchResult) {
+    const found = songs.find((s) => matchesVideo(s, r.externalId))
+    const on = isPlaying(found)
+    const submitting = busy.has(r.externalId)
+    const attach = !canAcquire && !canRetrySource(found) &&
+      found?.status !== 'ready' && found?.status !== 'processing'
+    const canJoin = found?.status === 'processing' && !upcoming.includes(found.id)
+    return (
+      <div
+        className="songRow"
+        data-video-id={r.externalId}
+        key={r.externalId}
+        aria-current={on || undefined}
+      >
+        <div className="rowTitle grow">
+          <div className="thumb">
+            <Cover item={r} />
+          </div>
+          <div className="info">
+            {songTitle(r.title, on)}
+            <Byline
+              track={r}
+              listenedMs={searching ? found?.listenedMs : undefined}
+              status={
+                found?.status === 'processing' &&
+                (found.retry || searching || page !== 'Crno-bijeli svijet')
+                  ? estimate(found)
+                  : undefined
+              }
+            />
+          </div>
+        </div>
+        <span className="time">{runtime(r.duration)}</span>
+        <button
+          className={'btn compact' + (isLink && !found ? ' primary' : '')}
+          title={
+            attach ? 'Choose audio you own or can process' : found
+              ? found.retry
+                ? estimate(found)
+                : undefined
+              : r.catalogSource === 'video'
+                ? 'Download audio only and prepare this recording locally'
+                : 'Download and prepare this recording locally'
+          }
+          disabled={submitting || !loaded || (!canJoin && found?.status === 'processing')}
+          aria-busy={submitting}
+          onClick={() => request(r)}
+        >
+          {submitting ? (
+            <LoaderCircle className="spin" />
+          ) : attach ? (
+            <FolderUp />
+          ) : canJoin ? (
+            <ListPlus />
+          ) : found?.retry ? (
+            <Clock3 />
+          ) : found && found.status !== 'failed' ? (
+            <CircleCheck />
+          ) : (
+            <Plus />
+          )}
+          <span aria-live="polite">
+            {submitting
+              ? attach ? 'Uploading…' : 'Requesting…'
+              : found?.status === 'ready'
+                ? 'Sing'
+                : canJoin
+                  ? 'Add to queue'
+                  : found?.status === 'processing'
+                    ? found.retry
+                      ? 'Waiting'
+                      : 'Processing'
+                    : attach
+                      ? 'Attach audio'
+                      : found?.status === 'failed'
+                        ? 'Retry'
+                        : found
+                          ? 'Retrieve'
+                          : 'Request'}
+            {!submitting &&
+              !canJoin &&
+              found?.status !== 'processing' &&
+              found?.status !== 'ready' &&
+              price('')}
+          </span>
+        </button>
+      </div>
+    )
+  }
+  function resultsList(list: SearchResult[]) {
+    if (!query && finding && !list.length)
+      return (
+        <div className="empty">
+          <LoaderCircle className="spin" />
+          Loading the global chart…
+        </div>
+      )
+    return list.length ? (
+      <div>{list.map(online)}</div>
+    ) : (
+      <div className="empty">
+        {searchState === 'Searching…' ? <LoaderCircle className="spin" /> : <SquarePlay />}
+        <p>{searchState || 'No suggestions available. Search by song or artist.'}</p>
+        {searchState !== 'Searching…' && (
+          <button className="btn" onClick={() => setReload((i) => i + 1)}>
+            Try again
+          </button>
+        )}
+      </div>
+    )
+  }
+  const local =
+    page === 'Liked songs'
+      ? ready.filter((s) => s.liked)
+      : page === 'Recently played'
+        ? recent
+        : [...ready]
+  if (sort === 'Title' && page !== 'Recently played')
+    local.sort((a, b) => a.title.localeCompare(b.title))
+  if (sort === 'Artist' && page !== 'Recently played')
+    local.sort((a, b) => a.artist.localeCompare(b.artist))
+  async function processNext(s: Song) {
+    if (s.retry || !s.canPrioritize || prioritizing) return
+    setPrioritizing(s.id)
+    try {
+      await send('songs/' + encodeURIComponent(s.id) + '/prioritize')
+      notify(s.title + ' is next for processing')
+    } catch (error) {
+      notify(
+        error instanceof Error && 'status' in error
+          ? error.message
+          : 'Could not change processing order. Please try again.',
+      )
+    } finally {
+      await refresh()
+      setPrioritizing('')
+    }
+  }
+  function requestRow(s: Song) {
+    const showProgress = s.status === 'processing' || s.status === 'ready'
+    return (
+      <div key={s.id} className={'requestEntry' + (showProgress ? ' preparing' : '')}>
+        <div className="between">
+          <button className="rowTitle grow" onClick={() => open({ type: 'details', song: s })}>
+            <div className="thumb">
+              <Cover item={s} />
+            </div>
+            <div className="info">
+              <strong>{s.title}</strong>
+              <Byline track={s} />
+              {s.requestedExternalId && <small>Alternate recording</small>}
+            </div>
+          </button>
+          <button
+            className="icon"
+            onClick={() => open({ type: 'details', song: s })}
+            aria-label="Request details"
+          >
+            <Ellipsis />
+          </button>
+        </div>
+        {showProgress ? (
+          <Preparation
+            song={s}
+            position={upcoming.indexOf(s.id) + 1}
+            until={playWindow(s)}
+            addToQueue={() => enqueue(s)}
+            openQueue={() => open({ type: 'queue' })}
+            prioritize={() => void processNext(s)}
+            prioritizing={prioritizing}
+          />
+        ) : (
+          <div className="between reqActions">
+            <span className={'flex state ' + s.status}>
+              <Clock3 />
+              {s.status === 'failed' ? 'Processing failed' : s.stage}
+            </span>
+            <div className="flex">
+              <button className="btn compact" onClick={() => open({ type: 'import', song: s })}>
+                Attach audio
+              </button>
+              {((s.externalId && canAcquire) || canRetrySource(s)) && (
+                <button
+                  className="btn compact light"
+                  onClick={() => open({ type: 'acquire', song: s })}
+                >
+                  {s.status === 'failed' ? 'Retry' : 'Retrieve'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {s.error && <p className="err">{s.error}</p>}
+      </div>
+    )
+  }
+  function content() {
+    if (isLink) {
+      if (knownLink)
+        return (
+          <>
+            <h1>{knownLink.status === 'ready' ? 'In your library' : 'Your request'}</h1>
+            {knownLink.status === 'ready' ? (
+              <div className="linkResult">
+                {online({
+                  externalId: linkVideo,
+                  cover: knownLink.cover,
+                  title: knownLink.title,
+                  artist: knownLink.artist,
+                  duration: knownLink.duration,
+                })}
+              </div>
+            ) : (
+              requestRow(knownLink)
+            )}
+          </>
+        )
+      if (!linkVideo)
+        return (
+          <Empty title="Paste a song or video link" icon={SquarePlay}>
+            <p>Choose a single song or video.</p>
+          </Empty>
+        )
+      if (localOnly && hosted)
+        return (
+          <Empty title="Search the library or import audio" icon={HardDrive}>
+            <button className="btn" onClick={() => open({ type: 'import' })}>
+              <FolderUp /> Import audio
+            </button>
+          </Empty>
+        )
+      if (localOnly)
+        return (
+          <Empty title="Offline mode" icon={HardDrive}>
+            <button className="btn" onClick={() => open({ type: 'request', url: term })}>
+              Save link for later
+            </button>
+          </Empty>
+        )
+      const match = results.find((r) => r.externalId === linkVideo)
+      return (
+        <>
+          <h1>{catalogSource(term) ? 'Video audio' : 'Song from the catalog'}</h1>
+          {match ? (
+            <>
+              <div className="linkResult">{online(match)}</div>
+              {canAcquire && <button
+                className="btn compact"
+                disabled={busy.has(match.externalId)}
+                onClick={() => request(match, false)}
+              >
+                Save request only
+              </button>}
+            </>
+          ) : (
+            resultsList([])
+          )}
+        </>
+      )
+    }
+    if (searching)
+      return (
+        <>
+          <h1>Search results</h1>
+          <div className="pills searchFilters">
+            {!localOnly &&
+              (['All', 'Library', 'Music catalog', 'Videos'] as const).map((a) => (
+                <button
+                  key={a}
+                  aria-pressed={a === scope}
+                  className={a === scope ? 'chosen' : ''}
+                  onClick={() => navigate({ ...route, scope: a })}
+                >
+                  {a}
+                </button>
+              ))}
+            <SearchSort
+              order={route.order}
+              change={(order) => navigate({ ...route, order }, 'push', true)}
+            />
+          </div>
+          {(localOnly || scope === 'Library' || scope === 'All') && (
+            <>
+              <h2>In your library</h2>
+              {filtered.length ? (
+                filtered.map((song) => row(song))
+              ) : (
+                <p className="quiet">No local matches.</p>
+              )}
+            </>
+          )}
+          {!localOnly && scope !== 'Library' && (
+            <>
+              <h2 className="sectionTitle">
+                {videoSearch ? 'Video audio' : 'Music catalog'}
+              </h2>
+              {resultsList(searchOrder(results, route.order, ready))}
+            </>
+          )}
+        </>
+      )
+    if (page === 'Playlist')
+      return (
+        <PlaylistPage
+          id={route.playlist!}
+          songs={songs}
+          activeId={active?.id}
+          upcoming={upcoming}
+          row={row}
+          play={(first, order) => play(first, true, false, order)}
+          append={appendPlaylist}
+          library={() => go('Songs')}
+          deleted={() => navigate(pageRoute('Songs'), 'replace', true)}
+        />
+      )
+    if (page === 'Crno-bijeli svijet')
+      return (
+        <Soundtrack
+          title={page}
+          songs={songs}
+          activeId={active?.id}
+          upcoming={upcoming}
+          row={row}
+          online={online}
+          play={(first, order) => play(first, true, false, order)}
+          append={appendPlaylist}
+        />
+      )
+    if (page === 'Home')
+      return (
+        <>
+          {feature ? (
+            <section className="spot">
+              <div className="spotContent">
+                <div className="eyebrow">
+                  <MicVocal size={17} />
+                  Song spotlight
+                </div>
+                <h1>{feature.title}</h1>
+                <div className="artist">
+                  {feature.artist}
+                  <i /> {runtime(feature.duration)}
+                </div>
+                <div className="flex actions">
+                  <button className="btn primary" onClick={() => play(feature)}>
+                    <Play size={19} fill="currentColor" />
+                    Sing now
+                  </button>
+                  <button
+                    className="btn glass"
+                    aria-label="Add to queue"
+                    onClick={() => enqueue(feature)}
+                  >
+                    <ListPlus />
+                    Add to queue
+                  </button>
+                </div>
+              </div>
+              <div className="dots">
+                {heroList.map((s, i) => (
+                  <button
+                    key={s.id}
+                    onClick={() => setHero(i)}
+                    aria-label={'Spotlight ' + s.title}
+                    className={s.id === feature.id ? 'shown' : ''}
+                  />
+                ))}
+              </div>
+            </section>
+          ) : (
+            <Empty icon={MicVocal} title="Bring your first song">
+              <p>Import an audio file to create a karaoke mix on this device.</p>
+              <button className="btn primary" onClick={() => open({ type: 'import' })}>
+                Import music
+              </button>
+            </Empty>
+          )}
+          {!!ready.length && (
+            <Shelf title="Ready to sing" action={() => go('Songs')}>
+              {ready.map(art)}
+            </Shelf>
+          )}
+          {!!recent.length && (
+            <section>
+              <button className="titleLink" onClick={() => go('Recently played')}>
+                Recently played
+                <ChevronRight />
+              </button>
+              {recent.slice(0, 3).map((song) => row(song))}
+            </section>
+          )}
+          {!localOnly && (
+            <section>
+              <button className="titleLink" onClick={() => go('Explore')}>
+                Discover music
+                <ChevronRight />
+              </button>
+              <div className="discover">{suggested.slice(0, 6).map(online)}</div>
+              {!suggested.length && (
+                <button className="btn" onClick={() => go('Explore')}>
+                  Explore the catalog
+                  <ArrowRight />
+                </button>
+              )}
+            </section>
+          )}
+        </>
+      )
+    if (localOnly && page === 'Explore')
+      return (
+        <Empty icon={HardDrive} title={hosted ? "Catalog unavailable" : "Offline mode"}>
+          <button className="btn" onClick={() => go('Songs')}>
+            View songs
+          </button>
+        </Empty>
+      )
+    if (page === 'Explore')
+      return (
+        <>
+          <h1>Explore</h1>
+          <div className="pills">
+            {['Suggestions', ...artists].map((p, i) => (
+              <button
+                className={genre === (i ? p : '') ? 'chosen' : ''}
+                key={p}
+                onClick={() => navigate({ ...route, genre: i ? p : '' })}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+          <h2>{genre || 'Global top music videos'}</h2>
+          {resultsList(genre ? results : suggested)}
+        </>
+      )
+    if (page === 'Requests')
+      return (
+        <Requests
+          route={route}
+          select={(next) => navigate(next, 'push', true)}
+          songs={songs}
+          repairs={repairs}
+          importSong={() => open({ type: 'import' })}
+          requestRow={requestRow}
+          songRow={row}
+          empty={
+            <Empty title="No open requests" icon={Inbox}>
+              <button className="btn" onClick={() => input.current?.focus()}>
+                <Search /> Find a song
+              </button>
+            </Empty>
+          }
+        />
+      )
+    return (
+      <>
+        <h1>{page}</h1>
+        <div className="between listActions">
+          <span className="quiet">
+            {local.length} {local.length === 1 ? 'song' : 'songs'}
+          </span>
+          <div className="flex">
+            {page !== 'Recently played' && (
+              <label className="sort">
+                <ArrowUpDown size={15} />
+                <select
+                  aria-label="Sort songs"
+                  value={sort}
+                  onChange={(e) =>
+                    navigate({
+                      ...route,
+                      sort:
+                        e.target.value === 'Artist'
+                          ? 'Artist'
+                          : e.target.value === 'Title'
+                            ? 'Title'
+                            : 'Newest',
+                    })
+                  }
+                >
+                  {['Newest', 'Title', 'Artist'].map((o) => (
+                    <option key={o}>{o}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {local.length > 0 && (
+              <button
+                className="btn compact primary"
+                onClick={() => {
+                  const l = local.slice()
+                  for (let i = l.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1))
+                    ;[l[i], l[j]] = [l[j], l[i]]
+                  }
+                  play(
+                    l[0],
+                    true,
+                    false,
+                    l.map((s) => s.id),
+                  )
+                }}
+              >
+                <Shuffle />
+                Shuffle
+              </button>
+            )}
+          </div>
+        </div>
+        {local.length ? (
+          local.map((song) => row(song))
+        ) : (
+          <Empty
+            title={
+              page === 'Liked songs'
+                ? 'Like a song to save it here'
+                : page === 'Recently played'
+                  ? 'Your listening history will appear here'
+                  : 'Your library is empty'
+            }
+          >
+            <button className="btn" onClick={() => go('Home')}>
+              Go home
+            </button>
+          </Empty>
+        )}
+      </>
+    )
+  }
+  const theme = useCoverTheme(active?.cover)
+  const dockQueue = expanded && modal?.type === 'queue'
+  const toggleQueue = () => (modal?.type === 'queue' ? close() : open({ type: 'queue' }))
+  const dialog =
+    modal?.type === 'queue' ? (
+      <Queue
+        key={chartKey}
+        localOnly={localOnly}
+        canAcquire={canAcquire}
+        view={route.queue!}
+        changeView={(view) => navigate({ ...route, queue: view }, 'replace')}
+        active={active}
+        assignments={assignments}
+        queue={queuedSongs}
+        past={past}
+        pastIndex={pastIndex}
+        library={songs}
+        embedded={expanded}
+        playing={playing}
+        busy={busy}
+        close={close}
+        notice={toast}
+        onQueue={updateQueue}
+        onPlay={(s) => play(s, expanded)}
+        onReplay={playPast}
+        onAdd={enqueue}
+        onRequest={(r) => request(r, true, true)}
+      />
+    ) : modal?.type === 'new-playlist' || modal?.type === 'playlists' ? (
+      <PlaylistDialog
+        key={modal.type}
+        close={close}
+        song={modal.type === 'playlists' ? modal.song : undefined}
+        created={(id) => navigate(playlistRoute(id), 'replace', true)}
+      />
+    ) : (
+      modal && (
+        <Dialogs
+          astra={astra}
+          repair={
+            modal.type === 'details' ? repairs.find((r) => r.songId === modal.song.id) : undefined
+          }
+          tryFix={tryFix}
+          key={modal.type + (route.dialog?.id ?? '')}
+          localOnly={localOnly}
+          canAcquire={canAcquire}
+          hosted={hosted}
+          modal={modal}
+          open={open}
+          close={close}
+          go={go}
+          refresh={refresh}
+          notify={notify}
+          queueRequest={queueRequest}
+          play={(s) => play(s)}
+          remove={(s) => {
+            change(snapshot().filter((i) => i !== s.id))
+            void library.refresh()
+            if (active?.id === s.id) {
+              setToken(0)
+              setCurrent('')
+            }
+          }}
+        />
+      )
+    )
+  const app = (
+    <div className={'app ' + (active ? 'hasPlayer' : '')} style={theme.style}>
+      {drawer && (
+        <button className="shade" aria-label="Close menu" onClick={() => setDrawer(false)} />
+      )}
+      <aside className={drawer ? 'sidebar drawer' : 'sidebar'}>
+        <button className="brand" onClick={() => go('Home')}>
+          <img src="/mark.svg" alt="" />
+          Pjevo
+        </button>
+        <nav>
+          {tabs.map(([dest, Icon], i) =>
+            localOnly && dest === 'Explore' ? null : (
+              <div key={dest}>
+                {i === 3 && <div className="navLabel">Your library</div>}
+                {dest === 'Crno-bijeli svijet' && (
+                  <div className="navLabel between">
+                    Playlists
+                    {playlistSupport && (
+                      <button
+                        className="icon pl-create"
+                        aria-label="Create playlist"
+                        title="Create playlist"
+                        onClick={() => open({ type: 'new-playlist' })}
+                      >
+                        <Plus />
+                      </button>
+                    )}
+                  </div>
+                )}
+                <a
+                  href={urlFor({ ...pageRoute(dest), sort })}
+                  onClick={(event) => {
+                    if (
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.altKey ||
+                      event.shiftKey ||
+                      event.button
+                    )
+                      return
+                    event.preventDefault()
+                    go(dest)
+                  }}
+                  aria-current={page === dest && !term ? 'page' : undefined}
+                >
+                  <Icon />
+                  {dest}
+                  {dest === 'Requests' && !!pendingCount && <span>{pendingCount}</span>}
+                </a>
+              </div>
+            ),
+          )}
+          <PlaylistLinks
+            selected={!term ? route.playlist : undefined}
+            choose={(id) => navigate(playlistRoute(id), 'push', true)}
+          />
+        </nav>
+        <div className="sideEnd">
+          <button className="navBtn" onClick={() => open({ type: 'import' })}>
+            <FolderUp />
+            Import music
+          </button>
+          <button className="local" onClick={() => open({ type: 'about' })}>
+            <HardDrive size={19} />
+            <span>{hosted ? 'Hosted library' : localOnly && loaded ? 'Offline mode' : 'Local library'}</span>
+            <i className={offline ? 'red' : ''} />
+          </button>
+        </div>
+      </aside>
+      <div className="page">
+        <div className="top">
+          <button className="icon burger" aria-label="Open menu" onClick={() => setDrawer(true)}>
+            <Menu />
+          </button>
+          <label className="search">
+            <Search />
+            <input
+              placeholder={
+                hosted && localOnly ? 'Search songs and artists' : narrow
+                  ? 'Search or paste a song link'
+                  : 'Search songs, artists or paste a song link'
+              }
+              ref={input}
+              value={q}
+              aria-label={hosted && localOnly ? 'Search songs and artists' : 'Search songs, artists or paste a song link'}
+              maxLength={1024}
+              onChange={(e) => search(e.target.value)}
+            />
+            {q ? (
+              <button aria-label="Clear search" onClick={() => search('')}>
+                <X />
+              </button>
+            ) : (
+              <kbd>⌘ K</kbd>
+            )}
+          </label>
+          {!expanded && <AccountButton />}
+        </div>
+        <main>
+          {offline && <div className="err">Local server disconnected. Reconnecting…</div>}
+          {loaded ? (
+            content()
+          ) : (
+            <div className="empty">
+              <LoaderCircle className="spin" />
+              Opening local library…
+            </div>
+          )}
+        </main>
+      </div>
+      {!active && loaded && (
+        <button
+          className="icon queueBtn"
+          aria-label="Play queue"
+          aria-expanded={modal?.type === 'queue'}
+          onClick={toggleQueue}
+        >
+          <ListMusic />
+          {upcoming.length > 0 && <b>{upcoming.length}</b>}
+        </button>
+      )}
+      <Player
+        theme={theme}
+        astra={astra}
+        repair={repairs.find((r) => r.songId === active?.id)}
+        repairPlay={repairPlay}
+        onTryFix={tryFix}
+        queueCount={upcoming.length}
+        queueVisible={modal?.type === 'queue'}
+        song={active}
+        expanded={expanded}
+        dock={dock}
+        onDockChange={(next) => {
+          if (!expanded)
+            navigate(
+              { ...route, panel: next === 'devices' ? 'devices' : undefined },
+              next ? 'push' : 'close',
+            )
+          else if (route.queue && !next) close()
+          else
+            navigate(
+              { ...route, panel: next ?? 'closed', queue: undefined },
+              next && !route.panel && !route.queue ? 'push' : 'replace',
+            )
+        }}
+        onExpand={expand}
+        onNext={next}
+        onPrev={prev}
+        hasNext={!!playable || ready.length > 1}
+        hasPrev={ready.length > 1}
+        onLike={like}
+        onPlayed={played}
+        onAssignments={setAssignments}
+        onQueue={toggleQueue}
+        queuePanel={dockQueue ? dialog : undefined}
+        onCloseQueue={close}
+        onFeedbackUpdated={() => void refresh()}
+        playToken={token}
+        onStatusChange={setPlaying}
+        onTimeChange={setElapsed}
+        onLyricsSaved={() => void refresh()}
+      />
+      {loaded && !dockQueue && dialog}
+      {toast && !expanded && modal?.type !== 'queue' && (
+        <div role="status" className="toast">
+          {toast}
+        </div>
+      )}
+    </div>
+  )
+  return <PlaylistContext value={library}>{app}</PlaylistContext>
+}
+const root = createRoot(document.getElementById('root')!)
+bootstrap()
+  .then(() => root.render(<App />))
+  .catch((error) =>
+    root.render(
+      <main className="empty">
+        <p role="alert">{error instanceof Error ? error.message : 'Could not open Pjevo'}</p>
+        <button className="btn" onClick={() => location.reload()}>
+          Retry
+        </button>
+      </main>,
+    ),
+  )

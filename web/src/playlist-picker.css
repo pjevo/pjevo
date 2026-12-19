@@ -1,0 +1,132 @@
+.playlistPicker {
+  --pp-accent: var(--active, var(--accent));
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 13px;
+  text-align: left;
+}
+.playlistPicker button,
+.pp-track,
+.pp-error,
+.pp-create > div {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.playlistPicker button {
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 680;
+  border-radius: 20px;
+  min-height: 36px;
+  background: #ffffff10;
+  padding: 5px 13px;
+}
+.playlistPicker button:hover:enabled {
+  background: #ffffff1a;
+}
+.playlistPicker button.pp-primary {
+  background: var(--pp-accent);
+  color: #141810;
+}
+.playlistPicker button.pp-primary:hover:enabled {
+  background: color-mix(in srgb, var(--pp-accent), white 16%);
+}
+.playlistPicker svg {
+  flex: none;
+}
+.playlistPicker p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--pp-accent);
+  overflow-wrap: anywhere;
+}
+.playlistPicker [role='alert'] {
+  color: #ffb6ac;
+}
+.pp-error {
+  justify-content: space-between;
+}
+.pp-track {
+  padding: 1px 5px;
+  gap: 12px;
+}
+.pp-track svg,
+.pp-option > svg {
+  color: #ffffffab;
+}
+.playlistPicker span {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.playlistPicker b,
+.playlistPicker small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.playlistPicker small {
+  font-size: 12px;
+  color: #c1c2cb;
+  font-weight: 530;
+}
+.playlistPicker .pp-create input[type='text'] {
+  margin: 0;
+  padding: 10px 12px;
+  width: 100%;
+  min-width: 0;
+  font-size: 14px;
+  border-radius: 10px;
+  background: #06070b88;
+  border: 1px solid #ffffff26;
+}
+.pp-create > div {
+  margin-top: 9px;
+  justify-content: flex-end;
+}
+.pp-lists {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+.playlistPicker .pp-option {
+  min-height: 52px;
+  gap: 11px;
+  padding-inline: 9px;
+  border-radius: 11px;
+  text-align: left;
+  background: none;
+}
+.playlistPicker .pp-option[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--pp-accent) 9%, transparent);
+}
+.pp-option[aria-pressed='true'] > svg {
+  color: var(--pp-accent);
+}
+.pp-option i {
+  display: grid;
+  place-items: center;
+  border: 1.5px solid #ffffff70;
+  border-radius: 5px;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.pp-option[aria-pressed='true'] i {
+  background: var(--pp-accent);
+  border-color: transparent;
+  color: #12160d;
+}
+.pp-option i svg {
+  stroke-width: 3px;
+}
+@media (max-width: 700px) {
+  .playlistPicker .pp-create input[type='text'] {
+    font-size: 16px;
+  }
+}

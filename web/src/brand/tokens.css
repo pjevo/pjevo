@@ -1,0 +1,12 @@
+:root {
+  --bg: #101112;
+  --sidebar: #0b0c0d;
+  --panel: #1c1d20;
+  --text: #f8f8f7;
+  --muted: #a3a4ab;
+  --border: #ffffff13;
+  --brand-accent: #c6fa70;
+  --primary-hover: #d7ff98;
+  --primary-ink: #152009;
+  --accent: var(--brand-accent);
+}

@@ -1,0 +1,154 @@
+.cp-root .cp-recording-credits {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 32px;
+  padding: 5px 9px 5px 11px;
+  border-radius: 20px;
+  color: #ffffffcf;
+  background: #080a0c52;
+  border: 1px solid #ffffff14;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.cp-root .cp-recording-credits:is(:hover, :focus-visible, [aria-expanded='true']) {
+  color: white;
+  background: #ffffff17;
+}
+.cp-credit-icons {
+  display: inline-flex;
+  gap: 4px;
+}
+.cp-credit-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  border-radius: 50%;
+  color: #b7eeff;
+  background: #28334a;
+  overflow: hidden;
+}
+.cp-credit-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.cp-credit-mark svg {
+  width: 76%;
+  height: 76%;
+}
+.cp-credit-mark[title='Music catalog'] {
+  color: #cef99e;
+  background: #283838;
+}
+.cp-credit-mark:is(
+  [title='Jamendo'],
+  [title='LyricFind'],
+  [title='Creative Commons'],
+  [title='OpenAI Whisper']
+) {
+  background: #fff;
+}
+.cp-credit-mark:is([title='Jamendo'], [title='OpenAI Whisper']) img {
+  width: 83%;
+  height: 83%;
+}
+.cp-credit-mark[title='Ultimate Vocal Remover'] {
+  background: #075957;
+}
+.cp-credit-mark[title='Ultimate Vocal Remover'] img {
+  width: 85%;
+  height: 85%;
+}
+.cp-credit-track {
+  display: grid;
+  gap: 4px;
+  margin-top: 21px;
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--hair);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.cp-credit-track strong {
+  font-size: 16px;
+  letter-spacing: -0.025em;
+}
+.cp-credit-track span,
+.cp-credit-list small,
+.cp-credit-source {
+  color: var(--gray);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cp-credit-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+.cp-credit-list li > :is(a, div) {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-inline: -4px;
+  padding: 9px 4px;
+  border-radius: 10px;
+  color: inherit;
+  text-decoration: none;
+}
+.cp-credit-list a:hover {
+  background: var(--wash);
+}
+.cp-credit-list a:focus-visible {
+  outline: 2px solid var(--active);
+}
+.cp-credit-list a > svg {
+  margin-left: auto;
+  color: var(--gray);
+}
+.cp-credit-list a:hover > svg {
+  color: var(--active);
+}
+.cp-credit-list .cp-credit-mark {
+  width: 27px;
+  height: 27px;
+}
+.cp-credit-list strong,
+.cp-credit-list small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.cp-credit-list strong {
+  font-size: 13px;
+  font-weight: 700;
+}
+.cp-credit-source {
+  border-top: 1px solid var(--hair);
+  padding-top: 12px;
+}
+.cp-credit-source summary {
+  cursor: pointer;
+}
+.cp-credit-source p {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+@media (max-width: 540px), (max-height: 410px) {
+  .cp-recording-credits .cp-credit-label {
+    display: none;
+  }
+  .cp-root .cp-recording-credits {
+    padding-inline: 8px;
+  }
+  .cp-credit-track {
+    margin-top: 14px;
+    padding-bottom: 10px;
+  }
+  .cp-credit-list li > :is(a, div) {
+    padding-block: 6px;
+  }
+}

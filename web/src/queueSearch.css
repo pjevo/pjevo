@@ -1,0 +1,101 @@
+.sq-find {
+  min-width: 0;
+  margin: 0 auto;
+  width: 100%;
+}
+.sq-search-head,
+.sq-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.sq-search-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px 7px;
+  background: #191a1cf7;
+  border-radius: 8px;
+}
+.sq-stage .sq-search-head {
+  background: #1b1b1ef5;
+}
+.sq-find .sq-caption {
+  padding-top: 12px;
+}
+.sq-input {
+  flex: 1;
+  background: #ffffff0b;
+  border-radius: 20px;
+  border: 1px solid #ffffff20;
+  padding: 0 12px;
+  color: #afb1b9;
+  height: 38px;
+}
+.sq-input:focus-within {
+  border-color: var(--accent);
+}
+.songQueue .sq-input input {
+  font: inherit;
+  font-size: 14px;
+  min-width: 0;
+  flex: 1;
+  color: white;
+  outline: none;
+  border: none;
+  background: none;
+  padding: 0;
+}
+.sq-input input::placeholder {
+  color: #b4b6bb;
+}
+.songQueue .sq-input button {
+  height: 26px;
+  width: 24px;
+  justify-content: center;
+}
+.songQueue .sq-library-filter {
+  font-size: 12px;
+  white-space: nowrap;
+  font-weight: 650;
+  border-radius: 18px;
+  border: 1px solid #ffffff20;
+  padding: 8px 11px;
+}
+.songQueue .sq-library-filter[aria-pressed='true'] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 27%, transparent);
+}
+.sq-find .sq-hint button {
+  color: var(--accent);
+  font-weight: 700;
+}
+@media (pointer: coarse) {
+  .songQueue .sq-input input {
+    font-size: 16px;
+  }
+}
+@media (max-width: 500px) {
+  .sq-search-head {
+    gap: 6px;
+    padding: 7px 2px;
+  }
+  .songQueue .sq-library-filter {
+    padding: 7px;
+    font-size: 11px;
+  }
+  .sq-input {
+    gap: 6px;
+    padding: 0 9px;
+  }
+}
+@media (max-height: 500px) {
+  .sq-search-head {
+    position: static;
+  }
+  .sq-input {
+    height: 32px;
+  }
+}

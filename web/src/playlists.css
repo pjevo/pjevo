@@ -1,0 +1,157 @@
+.navLabel .pl-create {
+  width: 31px;
+  margin: -8px -6px -8px 0;
+}
+.pl-link b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: inherit;
+}
+.pl-link svg {
+  color: currentColor;
+}
+.pl-title {
+  display: flex;
+  gap: clamp(16px, 2.8vw, 36px);
+  align-items: center;
+  margin-top: 14px;
+}
+.pl-title .eyebrow {
+  color: var(--accent);
+}
+.pl-title h1 {
+  margin: 6px 0 10px;
+  overflow-wrap: anywhere;
+}
+.pl-cover {
+  width: clamp(100px, 12vw, 172px);
+  aspect-ratio: 1;
+  border-radius: 12px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #3a4337, #181d21 90%);
+  color: #d7edbc;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.pl-cover svg {
+  width: 40%;
+  height: 40%;
+  stroke-width: 1.45;
+}
+.pl-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.pl-actions {
+  margin: 22px 0 10px;
+}
+.pl-confirm {
+  justify-content: flex-end;
+}
+.pl-confirm .pl-danger {
+  color: #ffb4aa;
+  background: #522b29;
+}
+.pl-tracks {
+  position: relative;
+  max-height: max(240px, calc(100dvh - clamp(100px, 12vw, 172px) - 280px));
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff29 transparent;
+}
+.pl-track {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: relative;
+  border-bottom: 1px solid var(--border);
+  min-height: 77px;
+  padding-inline: 5px;
+}
+.pl-track .songRow {
+  flex: 1;
+  border: none;
+}
+.pl-track .songMeta {
+  font-size: 13px;
+}
+.pl-track .icon {
+  outline-offset: 1px;
+}
+.pl-track .pl-grip {
+  cursor: grab;
+  color: var(--muted);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.pl-track .pl-grip:active {
+  cursor: grabbing;
+}
+.pl-track .pl-remove:hover,
+.pl-actions button[title='Delete playlist']:hover {
+  color: #ffb4aa;
+}
+.pl-track.sq-lifted {
+  z-index: 1;
+  background: #303237;
+  border-radius: 10px;
+  box-shadow: 0 6px 21px #0007;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pl-tracks:has(.sq-lifted) .pl-track:not(.sq-lifted) {
+    transition: transform 0.13s ease-out;
+  }
+}
+@media (max-width: 690px) {
+  .pl-cover {
+    width: 88px;
+  }
+  .pl-title h1 {
+    font-size: 27px;
+    margin: 3px 0 6px;
+  }
+  .pl-actions {
+    gap: 6px;
+  }
+  .pl-actions .btn {
+    padding: 0 11px;
+  }
+  .pl-tracks {
+    max-height: max(210px, calc(100dvh - 337px));
+    margin-inline: -8px;
+  }
+  .pl-track {
+    gap: 3px;
+    min-height: 66px;
+  }
+  .pl-track .songRow {
+    gap: 3px;
+  }
+  .pl-track .icon {
+    width: 30px;
+  }
+  .pl-track .rowTitle {
+    gap: 8px;
+  }
+  .pl-track .time {
+    display: none;
+  }
+}
+@media (max-width: 460px) {
+  .pl-track .heart {
+    display: none;
+  }
+}
+@media (max-width: 365px) {
+  .pl-actions .btn {
+    padding: 0 9px;
+  }
+  .pl-actions .icon {
+    width: 32px;
+  }
+}

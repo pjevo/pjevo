@@ -1,0 +1,432 @@
+.requestEntry.preparing {
+  border-radius: 14px;
+  padding: 11px 15px;
+  border: 1px solid #ffffff0f;
+  background: #1a1b1e;
+  margin: 9px 0;
+}
+.preparing:has(.working) {
+  background: linear-gradient(110deg, #212521, #1a1b1e 74%);
+  border-color: #c6fa7029;
+}
+.preparing .rowTitle {
+  gap: 11px;
+}
+.preparing .info strong {
+  font-size: 15px;
+}
+.preparing .thumb {
+  height: 44px;
+  width: 44px;
+}
+.preparing .info small {
+  margin-top: 1px;
+  font-size: 12px;
+}
+.prep {
+  margin-top: 8px;
+}
+.prepHeader,
+.prepHeader span,
+.prepLine,
+.prepFoot,
+.prepFoot button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.prepHeader,
+.prepFoot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.prepHeader strong {
+  font-weight: 680;
+  font-size: 13px;
+}
+.prepHeader span,
+.prepLine strong {
+  color: var(--accent);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.prepHeader span {
+  gap: 5px;
+}
+.prepHeader svg {
+  width: 13px;
+  height: 13px;
+}
+.prepLine {
+  margin: 1px 0 4px;
+}
+.prepLine strong {
+  font-weight: 750;
+  min-width: 32px;
+  text-align: right;
+}
+.prepLine [role='progressbar'] {
+  flex: 1;
+  background: #ffffff19;
+  border-radius: 20px;
+  overflow: hidden;
+  height: 5px;
+}
+.prepLine [role='progressbar'] > div {
+  height: 100%;
+  border-radius: 20px;
+  background: linear-gradient(90deg, #9dea63, #d6ff96);
+  transition: width 1.15s linear;
+}
+/* The live meter already follows one clock per frame. An additional CSS
+   transition would chase the new width and lag the displayed number. */
+.prepLine[data-smooth] [role='progressbar'] > div {
+  transition: none;
+}
+.prepSteps {
+  container: steps / inline-size;
+  display: flex;
+  align-items: center;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.prepSteps li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  line-height: 1.3;
+  color: #a4a6ad;
+}
+.prepSteps li:not(:last-child) {
+  flex: auto;
+}
+.prepSteps li:not(:last-child)::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  margin: 0 clamp(4px, 1.3cqi, 12px);
+  background: #ffffff1a;
+}
+.prepLabel {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-left: 5px;
+  font-size: 11px;
+}
+.prepLabel b {
+  font-weight: 620;
+}
+.prepLabel small {
+  font-size: 11px;
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+.prepIcon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  height: 20px;
+  width: 20px;
+  border-radius: 50%;
+  color: #acaeb5;
+}
+.prepSteps .done {
+  color: #d3d5d9;
+}
+.prepSteps .done .prepIcon {
+  color: var(--accent);
+  background: #c6fa7017;
+}
+.prepSteps .working,
+.prepSteps .working small {
+  color: var(--accent);
+}
+.prepSteps .working .prepIcon {
+  background: var(--accent);
+  color: #152107;
+}
+.prepSteps .paused .prepIcon {
+  background: #ffbf5517;
+}
+.prepSteps .paused,
+.prepSteps .paused .prepIcon,
+.prepRetry span {
+  color: #ffcd8b;
+}
+.fb-job .prepRetry strong {
+  font-size: 12px;
+  color: #d3d5da;
+}
+/* Retain a named indicator and exact status for each step at every width. */
+.prepSteps li:not(.working, [data-value]) small,
+.prepSteps li[data-activity] b {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@container steps (max-width: 675px) {
+  .prepSteps li:not(.working, .paused, [data-value]) .prepLabel,
+  .prepSteps li.done[data-value] b,
+  .prepSteps li.working:not([data-value], [data-activity]) small {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container steps (max-width: 360px) {
+  .prepSteps li:not([data-value]) .prepLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+.prepFoot {
+  justify-content: flex-start;
+  column-gap: 14px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: #abaeb6;
+}
+.prepFoot button {
+  gap: 5px;
+  min-height: 24px;
+  white-space: nowrap;
+  font-weight: 650;
+  color: #c8cbd1;
+}
+.prepFoot button:enabled:hover {
+  color: var(--accent);
+}
+.prepFoot .risk {
+  color: #ffd598;
+}
+@media (min-width: 940px), (min-width: 730px) and (max-width: 860px) {
+  .requestEntry.preparing {
+    display: grid;
+    --track-width: max(236px, 29%);
+    grid-template-columns: var(--track-width) minmax(0, 1fr) 35px;
+    grid-template-rows: auto auto auto;
+    align-items: center;
+    gap: 3px 8px;
+    min-height: 94px;
+  }
+  .preparing > :is(.between, .repairEntry, .prep) {
+    display: contents;
+  }
+  .preparing .rowTitle {
+    grid-area: 1 / 1 / -1 / 2;
+    margin-right: 10px;
+  }
+  .preparing:has(.prepFoot, .repairEntry) .rowTitle {
+    grid-row: 1 / 3;
+  }
+  .preparing .prepHeader,
+  .preparing .prepSteps,
+  .preparing .prepLine {
+    grid-column: 2;
+    margin: 0 clamp(6px, 1.1vw, 22px) 0 0;
+    min-width: 0;
+  }
+  .preparing .prepHeader {
+    grid-row: 1;
+  }
+  .preparing .prepLine {
+    grid-row: 2;
+  }
+  .preparing .prepSteps {
+    grid-row: 3;
+  }
+  .preparing > .between .icon {
+    grid-area: 1 / 3 / -1 / 4;
+    justify-self: center;
+  }
+  .preparing .prepFoot,
+  .preparing .repairInfo {
+    grid-area: 3 / 1 / 4 / 2;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: start;
+    margin: 0 10px 0 0;
+  }
+  .preparing .repairInfo {
+    gap: 4px 9px;
+  }
+  .preparing .repairState,
+  .preparing .repairInfo small {
+    margin: 0;
+    font-size: 11px;
+  }
+  .requestEntry.preparing:has(.repairEntry) {
+    grid-template-columns: var(--track-width) minmax(0, 1fr) 74px 37px 37px;
+  }
+  .preparing .repairEntry :is(.icon, .repairAction) {
+    grid-row: 1 / -1;
+  }
+  .preparing .repairEntry .time {
+    display: none;
+  }
+  .preparing .err {
+    grid-column: 1 / -1;
+  }
+}
+.queueItem .info small.pending {
+  color: var(--accent);
+  font-size: 12px;
+}
+.queueItem .info small.issue {
+  color: #ffb5a7;
+}
+.queueMeter {
+  height: 3px;
+  border-radius: 10px;
+  background: #ffffff1a;
+  overflow: hidden;
+  margin-top: 5px;
+  max-width: 180px;
+}
+.queueMeter i {
+  height: 100%;
+  display: block;
+  background: var(--accent);
+  transition: width 1.2s linear;
+}
+.linkResult {
+  margin-top: 20px;
+}
+@media (max-width: 580px) {
+  .requestEntry.preparing {
+    padding: 10px 12px;
+  }
+  .preparing .thumb {
+    width: 40px;
+    height: 40px;
+  }
+  .prepHeader strong,
+  .prepHeader span {
+    font-size: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .prepLine [role='progressbar'] > div,
+  .queueMeter i {
+    transition: none;
+  }
+}
+
+.requestTabs {
+  display: flex;
+  gap: clamp(14px, 3vw, 32px);
+  border-bottom: 1px solid var(--border);
+  margin: 14px 0 8px;
+}
+.requestTabs a,
+.repairState {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 720;
+}
+.requestTabs a {
+  justify-content: center;
+  padding: 12px 2px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+}
+.requestTabs a:hover {
+  color: white;
+}
+.requestTabs a[aria-current] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.requestTabs span {
+  border-radius: 12px;
+  padding: 2px 7px;
+  background: #ffffff10;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.requestTabs a[aria-current] span {
+  background: #c6fa7014;
+}
+.preparing .repairEntry {
+  padding: 0;
+  border: none;
+}
+.repairInfo {
+  flex: 0 0 35%;
+  min-width: 0;
+}
+.repairInfo small {
+  display: block;
+  line-height: 1.5;
+  margin-top: 3px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.repairState {
+  color: #e4e6eb;
+}
+.repairState.applied,
+.repairState.processing {
+  color: var(--accent);
+}
+.repairState.failed {
+  color: #ffaba2;
+}
+.repairState svg {
+  flex: none;
+}
+@media (max-width: 680px) {
+  .preparing .repairEntry {
+    row-gap: 6px;
+  }
+  .preparing .repairInfo {
+    display: flex;
+    gap: 2px 8px;
+    flex-wrap: wrap;
+  }
+  .preparing .repairInfo small,
+  .preparing .repairState {
+    margin: 0;
+    font-size: 11px;
+  }
+  .repairEntry {
+    flex-wrap: wrap;
+    row-gap: 12px;
+  }
+  .repairEntry .time {
+    display: none;
+  }
+  .repairEntry .rowTitle {
+    flex-basis: calc(100% - 155px);
+  }
+  .repairInfo,
+  .repairAction {
+    order: 1;
+  }
+  .repairInfo {
+    flex: 1 1 53%;
+  }
+  .repairEntry .repairAction {
+    flex: none;
+  }
+}
+@media (max-width: 360px) {
+  .requestTabs a {
+    font-size: 12px;
+    gap: 5px;
+  }
+}

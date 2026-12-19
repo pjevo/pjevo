@@ -1,0 +1,2165 @@
+import { AccountButton, AccountDock } from './AccountButton'
+import { account, accountHeaders, librarian } from './account'
+import {
+  activeTurn,
+  beginTurn,
+  finishTurn,
+  renewTurn,
+  startedAt,
+  stoppedAt,
+  checkpoint as creditCheckpoint,
+} from './creditPlay'
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
+import {
+  AlertCircle,
+  AudioLines,
+  ArrowRight,
+  ArrowLeftRight,
+  Captions,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock3,
+  Disc3,
+  FilePenLine,
+  Guitar,
+  Headphones,
+  Heart,
+  Library,
+  ListMusic,
+  BookmarkPlus,
+  BookmarkCheck,
+  Layers2,
+  LoaderCircle,
+  Maximize,
+  Mic2,
+  Minimize,
+  Minus,
+  Music2,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Speech,
+  ThumbsDown,
+  ThumbsUp,
+  UsersRound,
+  Volume1,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react'
+import type { Details, Line, Song } from './types'
+import './Player.css'
+import { AmbientCover, type useCoverTheme } from './CoverTheme'
+import { useMediaControls } from './useMediaControls'
+import { useIdleControls } from './useIdleControls'
+import { readPlayback, savePlayback, tryResume } from './playbackResume'
+import { listening } from './listening'
+import LeadParts, { PartLabel, partAt } from './LeadParts'
+import {
+  partLevel,
+  partRoute,
+  routesPart,
+  routeVocal,
+  type PartRoute,
+  type PartChoice,
+} from './partRouting'
+import { cueAt, lyricParts, partColor, partColors, type LyricPart } from './lyricParts'
+import { useVocalPitches } from './useVocalPitches'
+import {
+  loadPlayers,
+  resolvePlayers,
+  playerLabels,
+  reverseParts,
+  savePlayers,
+  type PlayerSetup,
+} from './players'
+import Feedback, { rateGood, repairVersion, type Repair } from './Feedback'
+import RecordingCredits, { CreditsDetails } from './RecordingCredits'
+import { DeviceAudio } from './DeviceAudio'
+import DeviceControls from './DeviceControls'
+import PlaylistPicker from './PlaylistPicker'
+import { usePlaylists } from './usePlaylists'
+
+export type Dock =
+  | 'mixer'
+  | 'devices'
+  | 'feedback'
+  | 'editor'
+  | 'credits'
+  | 'playlists'
+  | 'account'
+export type PlayerProps = {
+  theme: ReturnType<typeof useCoverTheme>
+  song: Song | null
+  expanded: boolean
+  dock: Dock | null
+  onDockChange: (dock: Dock | null) => void
+  onExpand: (expanded: boolean) => void
+  onNext: () => void
+  onPrev: () => void
+  hasNext: boolean
+  hasPrev: boolean
+  onLike: (song: Song) => void
+  onPlayed: (id: string) => void
+  onAssignments: (setup?: PlayerSetup) => void
+  onQueue: () => void
+  queuePanel?: ReactNode
+  queueCount?: number
+  queueVisible?: boolean
+  onCloseQueue?: () => void
+  astra?: boolean
+  repair?: Repair
+  repairPlay?: number
+  onTryFix: (song: Song) => void
+  onFeedbackUpdated?: () => void
+  playToken: number
+  onTimeChange?: (elapsed: number) => void
+  onStatusChange?: (isPlaying: boolean) => void
+  onLyricsSaved?: (details: Details) => void
+}
+// Keep the original three storage and audio channels stable. The optional
+// doubles stem is appended on the audio bus but shown next to backing vocals.
+type Mix = [lead: number, backing: number, instruments: number, doubles: number]
+const channels = [
+  { index: 0, name: 'Lead vocals', Icon: Mic2, color: 'var(--active)' },
+  { index: 1, name: 'Backing vocals', Icon: UsersRound, color: '#c3aeff' },
+  { index: 3, name: 'Doubled vocals', Icon: Layers2, color: '#79dce5' },
+  { index: 2, name: 'Instruments', Icon: Music2, color: '#ffb580' },
+]
+function StemFader({
+  channel: { index, name },
+  level,
+  onChange,
+}: {
+  channel: (typeof channels)[number]
+  level: number
+  onChange: (i: number, level: number) => void
+}) {
+  const caption = (
+    <>
+      <span>{name}</span>
+      <b>{level}%</b>
+    </>
+  )
+  return (
+    <div className="cp-fader" style={{ '--level': level / 100 } as CSSProperties}>
+      <span className="cp-fader-text" aria-hidden="true">
+        {caption}
+      </span>
+      {/* Darken the handle only where it crosses the name or percentage. */}
+      <span className="cp-fader-text cp-fader-ink" aria-hidden="true">
+        {caption}
+      </span>
+      <input
+        id={'cp-fader-' + index}
+        type="range"
+        min="0"
+        max="100"
+        aria-label={name}
+        aria-valuetext={level + '%'}
+        value={level}
+        onChange={(e) => onChange(index, +e.target.value)}
+      />
+    </div>
+  )
+}
+
+const presets: Record<string, { Icon: typeof Music2; levels: Mix }> = {
+  Original: { Icon: Disc3, levels: [100, 100, 100, 100] },
+  Guide: { Icon: Speech, levels: [25, 100, 100, 100] },
+  Karaoke: { Icon: Mic2, levels: [0, 100, 100, 100] },
+  Instrumental: { Icon: Guitar, levels: [0, 0, 100, 0] },
+}
+function savedMix(): Mix {
+  const level = (i: number, fallback = presets.Karaoke.levels[i]) =>
+    clamp(read('level.' + i, fallback), 0, 100)
+  const backing = level(1)
+  return [level(0), backing, level(2), level(3, backing)]
+}
+const number = (n: number) => String(n).padStart(2, '0')
+const clock = (s: number) => Math.floor(s / 60) + ':' + number(Math.floor(s % 60))
+const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
+const progress = (percent: number) =>
+  ({ '--progress': clamp(percent, 0, 100) + '%' }) as CSSProperties
+function read(key: string, fallback: number) {
+  try {
+    const value = Number(localStorage.getItem('pjevo.' + key) ?? fallback)
+    return Number.isFinite(value) ? value : fallback
+  } catch {
+    return fallback
+  }
+}
+function write(key: string, value: number) {
+  try {
+    localStorage.setItem('pjevo.' + key, String(value))
+  } catch {
+    /* Private browsing */
+  }
+}
+
+// All stems share one sample clock. Recreate the scheduled sources only on play/seek,
+// never when a fader changes. The end handler belongs to the first source only.
+class Transport {
+  devices = new DeviceAudio()
+  ctx: AudioContext | null = null
+  buffers: AudioBuffer[] = []
+  bus: GainNode | null = null
+  players: AudioBufferSourceNode[] = []
+  faders: GainNode[] = []
+  duration = 0
+  offset = 0
+  started = 0
+  onEnd = () => {}
+  mix: Mix = [...presets.Karaoke.levels]
+  route: PartRoute | null = null
+  volume = 0.8
+  wanted = false
+  played = false
+  recording = ''
+  listenedMs?: number
+  recovery = readPlayback()
+  forgetPlayback() {
+    this.recovery = null
+    savePlayback(null)
+  }
+  remember(flush = false) {
+    // Keep the previous checkpoint throughout fetching and decoding, even if
+    // a second reload interrupts the first one.
+    if (!this.recording || !this.duration) return
+    const time = this.position()
+    creditCheckpoint(time, flush)
+    listening.checkpoint(time, flush)
+    savePlayback({
+      id: this.recording,
+      duration: this.duration,
+      time,
+      playing: !!this.players.length,
+      played: this.played,
+    })
+  }
+  context() {
+    if (!this.ctx) {
+      this.ctx = new AudioContext({ latencyHint: 'interactive' })
+      this.devices.setup(this.ctx)
+    }
+    return this.ctx
+  }
+  unlock() {
+    const ctx = this.context()
+    if (ctx.state !== 'running') void ctx.resume().catch(() => {})
+  }
+  position() {
+    if (!this.players.length || !this.ctx) return this.offset
+    return Math.min(
+      this.duration,
+      this.offset + Math.max(0, this.ctx.currentTime - this.started),
+    )
+  }
+  stop(flush = true) {
+    this.offset = this.position()
+    stoppedAt(this.offset, flush)
+    listening.stop(this.offset, flush)
+    const t = this.ctx?.currentTime ?? 0
+    if (this.bus) {
+      this.bus.gain.cancelScheduledValues(t)
+      this.bus.gain.setTargetAtTime(0, t, 0.002)
+    }
+    for (const src of this.players) {
+      src.onended = null
+      src.stop(t + 0.015)
+    }
+    this.players = []
+    this.faders = []
+    this.bus = null
+  }
+  unload() {
+    this.stop()
+    this.recording = ''
+    this.listenedMs = undefined
+    this.buffers = []
+    this.wanted = this.played = false
+    this.offset = this.duration = 0
+  }
+  setLevels(mix: Mix, volume: number, route: PartRoute | null) {
+    this.route = route
+    this.volume = volume
+    this.mix = mix
+    const t = this.ctx?.currentTime ?? 0
+    this.bus?.gain.setTargetAtTime(volume, t, 0.008)
+    this.faders.forEach((g, i) => {
+      if (route && this.faders.length > 1 && routesPart(route, i)) {
+        routeVocal(g.gain, route, Math.max(this.started, t), this.position(), mix[i])
+      } else {
+        g.gain.cancelScheduledValues(t)
+        g.gain.setTargetAtTime(this.faders.length === 1 ? 1 : mix[i] / 100, t, 0.008)
+      }
+    })
+  }
+  start() {
+    if (!this.buffers.length) return
+    this.stop()
+    if (this.offset >= this.duration - 0.01) this.offset = 0
+    const ctx = this.context()
+    this.bus = ctx.createGain()
+    this.bus.connect(this.devices.destination)
+    this.players = this.buffers.map((buf, i) => {
+      const source = ctx.createBufferSource(),
+        gain = ctx.createGain()
+      source.buffer = buf
+      gain.gain.value = this.buffers.length === 1 ? 1 : this.mix[i] / 100
+      source.connect(gain).connect(this.bus!)
+      this.faders.push(gain)
+      return source
+    })
+    this.started = ctx.currentTime + 0.019
+    const route = this.route
+    if (route && this.faders.length > 1)
+      this.faders.forEach((g, i) => {
+        if (routesPart(route, i))
+          routeVocal(g.gain, route, this.started, this.offset, this.mix[i])
+      })
+    this.bus.gain.setValueAtTime(0, this.started)
+    this.bus.gain.linearRampToValueAtTime(this.volume, this.started + 0.008)
+    for (const src of this.players) src.start(this.started, this.offset)
+    this.players[0].onended = () => this.onEnd()
+    startedAt(this.offset)
+    listening.start(this.recording, this.offset, this.listenedMs)
+  }
+}
+
+function lrc(lines: Line[]) {
+  return lines
+    .map((l) => {
+      const n = Math.round(l.start * 100)
+      return (
+        '[' +
+        number(Math.floor(n / 6000)) +
+        ':' +
+        number(Math.floor(n / 100) % 60) +
+        '.' +
+        number(n % 100) +
+        '] ' +
+        l.text
+      )
+    })
+    .join('\n')
+}
+function parseLrc(src: string, duration: number) {
+  const offset = Number(src.match(/\[offset:([+-]?\d+)\]/i)?.[1] ?? 0) / 1000
+  const lines: Line[] = []
+  for (const raw of src.split(/\r?\n/)) {
+    const tags = /\[(\d{1,3}):([0-5]?\d)(?:[.:](\d{1,3}))?\]/g
+    const text = raw
+      .replace(tags, '')
+      .replace(/<\d+:\d+(?:\.\d+)?>/g, '')
+      .trim()
+    if (!text) continue
+    for (const [, m, s, f] of raw.matchAll(tags)) {
+      const start = Math.max(0, Number(m) * 60 + Number(s) + Number('0.' + (f ?? 0)) - offset)
+      if (start < duration) lines.push({ text, start, end: 0 })
+    }
+  }
+  lines.sort((a, b) => a.start - b.start)
+  lines.forEach(
+    (l, i) =>
+      (l.end = Math.min(duration, Math.max(l.start + 0.1, lines[i + 1]?.start ?? duration))),
+  )
+  return lines
+}
+
+function Editor({
+  song,
+  drafts,
+  onClose,
+  onSave,
+}: {
+  song: Details
+  drafts: Map<string, string>
+  onClose: () => void
+  onSave: (d: Details) => void
+}) {
+  const [src, updateSrc] = useState(() => drafts.get(song.id) ?? lrc(song.lyrics))
+  function setSrc(value: string) {
+    drafts.set(song.id, value)
+    updateSrc(value)
+  }
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const parsed = parseLrc(src, song.duration)
+  async function save() {
+    setBusy(true)
+    try {
+      const existing = new Map(
+        song.lyrics.map((l) => [l.text + ':' + Math.round(l.start * 100), l]),
+      )
+      const lyrics = parsed.map(
+        (l) => existing.get(l.text + ':' + Math.round(l.start * 100)) ?? l,
+      )
+      const r = await fetch('/api/songs/' + encodeURIComponent(song.id), {
+        method: 'PATCH',
+        headers: accountHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ lyrics }),
+      })
+      const data = await r.json()
+      if (!r.ok) throw new Error(data.error || 'Unable to save lyrics')
+      if (drafts.get(song.id) === src) drafts.delete(song.id)
+      onSave(data)
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <aside className="cp-mix cp-dock-top cp-editor" aria-label="Timed lyrics">
+      <div className="cp-between">
+        <h3>
+          <FilePenLine size={17} /> Timed lyrics
+        </h3>
+        <button
+          className="cp-icon"
+          onClick={() => {
+            drafts.delete(song.id)
+            onClose()
+          }}
+          disabled={busy}
+          aria-label="Close lyrics editor"
+        >
+          <X />
+        </button>
+      </div>
+      <p>
+        Paste LRC text or choose a .lrc file. Start each line with a timestamp like [00:12.50].
+        Edited lines use line-level timing.
+      </p>
+      <textarea
+        aria-label="LRC text"
+        autoFocus={matchMedia('(pointer: fine)').matches}
+        value={src}
+        maxLength={250000}
+        disabled={busy}
+        onChange={(e) => {
+          setSrc(e.target.value)
+          setError('')
+        }}
+        placeholder={'[00:04.25] First line\n[00:08.90] Second line'}
+      />
+      <div className="cp-between">
+        <label className="cp-file">
+          Choose file
+          <input
+            type="file"
+            accept=".lrc,.txt"
+            disabled={busy}
+            onChange={async (e) => {
+              const file = e.target.files?.[0]
+              if (!file) return
+              if (file.size > 250000) return setError('Choose a file smaller than 250 KB.')
+              try {
+                setSrc(await file.text())
+                setError('')
+              } catch {
+                setError('Could not read this file.')
+              }
+            }}
+          />
+        </label>
+        <small>{parsed.length} timed lines</small>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      <button className="cp-save" disabled={busy || !parsed.length} onClick={save}>
+        {busy ? 'Saving…' : 'Save lyrics'}
+      </button>
+    </aside>
+  )
+}
+
+function SwapParts({ onSwap }: { onSwap: () => void }) {
+  const [swapped, setSwapped] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  return (
+    <button
+      type="button"
+      className="cp-swap-parts"
+      aria-label="Swap parts"
+      title="Swap parts for this song"
+      onClick={() => {
+        onSwap()
+        setSwapped(true)
+        window.clearTimeout(timer.current)
+        timer.current = window.setTimeout(() => setSwapped(false), 1200)
+      }}
+    >
+      {swapped ? (
+        <Check size={15} aria-hidden="true" />
+      ) : (
+        <ArrowLeftRight size={15} aria-hidden="true" />
+      )}
+      <span role="status">{swapped ? 'Swapped' : 'Swap parts'}</span>
+    </button>
+  )
+}
+
+const TURN_PREVIEW_SECONDS = 5
+const MIN_COUNT_IN = 2
+
+function TurnCue({
+  cue,
+  singing,
+  players,
+  elapsed,
+  line,
+}: {
+  cue: LyricPart
+  singing?: number
+  players?: string[]
+  elapsed: number
+  line: Line
+}) {
+  const { singer, next } = cue
+  const waiting = line.start > elapsed
+  const soon =
+    next && next.start > elapsed && next.start - elapsed <= TURN_PREVIEW_SECONDS && !waiting
+  if (!singer && !soon) return null
+  return (
+    <span className="cp-turn">
+      {singer && (
+        <span className="cp-turn-label">
+          {singing === singer && <Mic2 size={14} aria-hidden="true" />}
+          <span>{players?.[singer - 1] ?? 'Part ' + singer}</span>
+          {!waiting && singing === singer && elapsed < line.end ? ' · Your turn' : ''}
+        </span>
+      )}
+      {soon && (
+        <Countdown
+          nextSinger={next.singer}
+          title={
+            players?.[next.singer - 1] ??
+            (next.singer === singing ? 'Your turn' : 'Part ' + next.singer)
+          }
+          duration={TURN_PREVIEW_SECONDS}
+          remaining={next.start - elapsed}
+        />
+      )}
+    </span>
+  )
+}
+
+function Countdown({
+  title,
+  duration,
+  remaining,
+  nextSinger,
+}: {
+  title: string
+  duration: number
+  remaining: number
+  nextSinger?: number
+}) {
+  const seconds = Math.ceil(remaining)
+  const label = title + ' in ' + seconds + 's'
+  // Use the audio clock so seeking, pausing and lyric delay also move the pulse.
+  // Each tick rises and settles in the first half of the displayed second.
+  const pulse =
+    !nextSinger && duration > 5 && remaining <= 3 && remaining > 0
+      ? Math.sin(Math.PI * Math.min(1, (seconds - remaining) * 2)) ** 2
+      : undefined
+  // Keep the pill width stable when the remaining time loses a digit.
+  const space = (String(Math.ceil(duration)).length - String(seconds).length) / 2
+  const icon = nextSinger ? (
+    <ArrowRight size={15} aria-hidden="true" />
+  ) : (
+    <AudioLines size={16} aria-hidden="true" />
+  )
+  const style = {
+    ...progress((100 * (duration - remaining)) / duration),
+    '--pulse': pulse,
+    '--cue-color': nextSinger ? partColor(nextSinger) : undefined,
+  } as CSSProperties
+  return (
+    <span
+      className={nextSinger ? 'cp-turn-next' : 'cp-count'}
+      data-pulse={pulse != null || undefined}
+      style={style}
+    >
+      <span className="cp-count-label" style={{ marginInline: space + 'ch' }}>
+        {icon}
+        <span>{label}</span>
+      </span>
+      <span className="cp-count-fill" aria-hidden="true" data-label={label}>
+        {icon}
+      </span>
+    </span>
+  )
+}
+
+const LyricRow = memo(function LyricRow({
+  line,
+  afterBreak,
+  active,
+  elapsed,
+  onSeek,
+  cue,
+  singing,
+  players,
+  countIn,
+}: {
+  line: Line
+  afterBreak: boolean
+  active: boolean
+  elapsed: number
+  onSeek: (t: number) => void
+  cue?: LyricPart
+  singing?: number
+  players?: string[]
+  countIn: number
+}) {
+  cue = cueAt(cue, elapsed)
+  const singer = cue?.singer
+  const label = singer && (players?.[singer - 1] ?? 'Part ' + singer)
+  return (
+    <button
+      type="button"
+      className={'cp-lyric' + (active ? ' cp-current' : '')}
+      data-part={singer}
+      data-after-break={afterBreak || undefined}
+      style={singer ? ({ '--part': partColor(singer) } as CSSProperties) : undefined}
+      aria-current={active ? 'true' : undefined}
+      aria-label={!active && label ? label + ' · ' + line.text : undefined}
+      tabIndex={active ? 0 : -1}
+      onClick={() => onSeek(line.start)}
+    >
+      {active &&
+        (countIn >= MIN_COUNT_IN && line.start > elapsed ? (
+          <Countdown
+            title={label ? label + ' · Vocals' : 'Vocals'}
+            duration={countIn}
+            remaining={line.start - elapsed}
+          />
+        ) : (
+          cue && (
+            <TurnCue
+              cue={cue}
+              singing={singing}
+              players={players}
+              elapsed={elapsed}
+              line={line}
+            />
+          )
+        ))}
+      {active && line.words?.length
+        ? line.words.map((word, i) => {
+            const fill = (100 * (elapsed - word.start)) / Math.max(0.05, word.end - word.start)
+            return (
+              <span key={i}>
+                <span className="cp-word" style={progress(fill)}>
+                  {word.text}
+                </span>
+                {i < line.words!.length - 1 ? ' ' : ''}
+              </span>
+            )
+          })
+        : line.text}
+    </button>
+  )
+})
+function lyricIndex(lines: Line[], time: number, cues?: LyricPart[]) {
+  let lo = 0,
+    hi = lines.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (lines[mid].start <= time) lo = mid + 1
+    else hi = mid
+  }
+  let index = Math.max(0, lo - 1)
+  if (lo > 0 && lo < lines.length) {
+    // Start the meter at the end of the last phrase. Keep the usual short
+    // hold between sung lines when there is no countdown.
+    const end = lines[index].end
+    const gap = lines[lo].start - end
+    // Keep an imminent handoff visible through short rests, right up to the
+    // next lyric. Longer breaks have their own vocal countdown.
+    const next = cues?.[index]?.next
+    if (gap < MIN_COUNT_IN && next && next.start - lines[lo].start <= TURN_PREVIEW_SECONDS)
+      return index
+    const hold = gap >= MIN_COUNT_IN ? 0 : 0.4
+    if (time >= end + hold) index = lo
+  }
+  return index
+}
+
+function Lyrics({
+  lines,
+  intro,
+  time,
+  delay,
+  onSeek,
+  cues,
+  index,
+  singing,
+  players,
+}: {
+  lines: Line[]
+  intro?: ReactNode
+  time: number
+  delay: number
+  onSeek: (t: number) => void
+  cues?: LyricPart[]
+  index: number
+  singing?: number
+  players?: string[]
+}) {
+  const list = useRef<HTMLDivElement>(null)
+  const start = lines[index].start
+  const gap = start - Math.max(-delay, lines[index - 1]?.end ?? -delay)
+  // When "Vocals in" takes over an existing singer countdown, continue its
+  // fill instead of restarting at the beginning of a two-to-five-second rest.
+  const countIn =
+    gap >= MIN_COUNT_IN && cues?.[index - 1]?.next?.start === start
+      ? Math.max(gap, TURN_PREVIEW_SECONDS)
+      : gap
+  const seekRef = useRef(onSeek)
+  seekRef.current = onSeek
+  const [seek] = useState(() => (t: number) => seekRef.current(t))
+  useLayoutEffect(() => {
+    const track = list.current!
+    const active = track.children[index] as HTMLElement
+    const offset = () => {
+      const half = active.offsetHeight / 2
+      if (index === 0) track.style.setProperty('--first-half', half + 'px')
+      return -active.offsetTop - half
+    }
+    let y = offset()
+    track.style.transform = 'translate3d(0,' + y + 'px,0)'
+    const observer = new ResizeObserver(() => {
+      const next = offset()
+      if (next === y) return
+      // Reflow can move the active line by many screens late in a song.
+      // Snap to its new position, but keep the transition for line changes.
+      y = next
+      track.style.transition = 'none'
+      track.style.transform = 'translate3d(0,' + y + 'px,0)'
+      void track.offsetHeight
+      track.style.transition = ''
+    })
+    observer.observe(track)
+    return () => observer.disconnect()
+  }, [index, lines, cues])
+  return (
+    <div className={cues ? 'cp-lyrics cp-by-part' : 'cp-lyrics'} data-players={players?.length}>
+      <div className="cp-lines" ref={list}>
+        {lines.map((l, i) => (
+          <LyricRow
+            key={i}
+            line={l}
+            afterBreak={i > 0 && l.start - lines[i - 1].end >= MIN_COUNT_IN}
+            cue={i < index && cues?.[i].handoff ? cueAt(cues[i], l.end) : cues?.[i]}
+            singing={singing}
+            players={players}
+            countIn={i === index ? countIn : 0}
+            active={i === index}
+            elapsed={i === index ? time : 0}
+            onSeek={seek}
+          />
+        ))}
+        {index === 0 && intro}
+      </div>
+    </div>
+  )
+}
+
+export default function Player(props: PlayerProps) {
+  const { song, expanded, playToken, onExpand, onQueue, onLike, hasNext, hasPrev, onNext } =
+    props
+  const id = song?.id
+  const { enabled: canSave, savedIds } = usePlaylists()
+  const inPlaylist = !!id && savedIds.has(id)
+  const [engine] = useState(() => new Transport())
+  const [details, setDetails] = useState<Details | null>(null)
+  const [introSong, setIntroSong] = useState<string>()
+  const pendingLyrics = useRef<AbortController | null>(null)
+  const revision = repairVersion(props.repair)
+  const revisedParts = props.repair?.previewParts
+  const loadedRepair = useRef('')
+  const [pendingAudio, setPendingAudio] = useState('')
+  const drafts = useRef(new Map<string, string>())
+  const [playing, setPlaying] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [failure, setFailure] = useState('')
+  const [warning, setWarning] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [catalogPreview, setCatalogPreview] = useState(false)
+  const [time, setTime] = useState(0)
+  const [mix, setMix] = useState<Mix>(savedMix)
+  const [solo, setSolo] = useState(-1)
+  const [part, setPart] = useState<PartChoice>(null)
+  const [volume, setVolume] = useState(() => clamp(read('volume', 80), 0, 100))
+  const lastVolume = useRef(volume || 80)
+  const [delay, setDelay] = useState(0)
+  const { dock, onDockChange } = props
+  const [feedbackReceipt, setFeedbackReceipt] = useState('')
+  const [ratingSong, setRatingSong] = useState('')
+  useEffect(() => {
+    if (!feedbackReceipt) return
+    const timer = window.setTimeout(() => setFeedbackReceipt(''), 3200)
+    return () => clearTimeout(timer)
+  }, [feedbackReceipt])
+  const [deviceOutlet, setDeviceOutlet] = useState<HTMLElement | null>(null)
+  const active = props.queuePanel ? 'queue' : dock
+  const queueOpen = !!props.queuePanel
+  const queueButton = useRef<HTMLButtonElement>(null)
+  const queueTray = useRef<HTMLElement>(null)
+  const lastQueueOpen = useRef(false)
+  useEffect(() => {
+    if (queueOpen) {
+      if (queueButton.current?.matches(':focus-visible')) {
+        queueTray.current?.focus({ preventScroll: true })
+      }
+    } else if (lastQueueOpen.current && expanded && document.activeElement === document.body) {
+      queueButton.current?.focus({ preventScroll: true })
+    }
+    lastQueueOpen.current = queueOpen
+  }, [queueOpen, expanded])
+  const editorReturn = useRef<'feedback' | 'mixer'>('feedback')
+  function openDock(next: Dock | null) {
+    if (next === 'editor') editorReturn.current = active === 'feedback' ? 'feedback' : 'mixer'
+    setFeedbackReceipt('')
+    onDockChange(active === next ? null : next)
+  }
+  const restore = useRef<{ id: string; time: number; wanted: boolean; played: boolean } | null>(
+    null,
+  )
+  const [fullscreen, setFullscreen] = useState(false)
+  const area = useRef<HTMLDivElement>(null)
+  const hideControls = useIdleControls(area, expanded && playing && !!id)
+  const lastPlayToken = useRef(0)
+  const lastRetry = useRef(0)
+  const propsRef = useRef(props)
+  propsRef.current = props
+
+  async function goodFeedback() {
+    if (!id || ratingSong === id) return
+    setRatingSong(id)
+    setFeedbackReceipt('')
+    try {
+      await rateGood(id)
+      if (propsRef.current.song?.id === id && propsRef.current.expanded)
+        setFeedbackReceipt('Rating saved')
+      propsRef.current.onFeedbackUpdated?.()
+    } catch {
+      if (propsRef.current.song?.id === id && propsRef.current.expanded)
+        setFeedbackReceipt('Could not save rating')
+    } finally {
+      setRatingSong((pending) => (pending === id ? '' : pending))
+    }
+  }
+
+  function play() {
+    window.dispatchEvent(new Event('pjevo:player-start'))
+    engine.wanted = true
+    engine.unlock()
+    if (!engine.buffers.length || (account() && !activeTurn())) {
+      if (account() && !loading) setRetry((n) => n + 1)
+      return
+    }
+    const lease = renewTurn()
+    if (lease) {
+      const ready = engine.buffers
+      void lease
+        .then(() => {
+          if (engine.buffers === ready && engine.wanted && !engine.players.length) play()
+        })
+        .catch((e) => {
+          if (engine.buffers !== ready) return
+          engine.unload()
+          void finishTurn(false)
+          setFailure((e as Error).message)
+          setPlaying(false)
+        })
+      return
+    }
+    if (engine.ctx?.state === 'suspended') {
+      const ctx = engine.ctx
+      const ready = engine.buffers
+      ctx
+        .resume()
+        .then(() => {
+          if (engine.buffers !== ready || !engine.wanted || engine.players.length) return
+          if (ctx.state === 'running') play()
+          else {
+            setWarning('Press play to start audio.')
+            engine.wanted = false
+            setPlaying(false)
+          }
+        })
+        .catch(() => {
+          if (engine.buffers !== ready || !engine.wanted || engine.players.length) return
+          engine.wanted = false
+          setWarning('Press play to start audio.')
+          setPlaying(false)
+        })
+      return
+    }
+    engine.start()
+    setPlaying(true)
+    if (!engine.played) {
+      engine.played = true
+      if (id) propsRef.current.onPlayed(id)
+    }
+    engine.remember()
+  }
+  function pause(rewind = false) {
+    engine.wanted = false
+    engine.stop()
+    if (rewind) engine.offset = 0
+    if (engine.recovery) {
+      engine.recovery = { ...engine.recovery, time: engine.offset, playing: false }
+      savePlayback(engine.recovery)
+    }
+    engine.remember()
+    setTime(engine.position())
+    setPlaying(false)
+  }
+  function toggle() {
+    if (failure) {
+      setRetry((n) => n + 1)
+      return
+    }
+    if (engine.wanted) pause()
+    else {
+      if (warning === 'Press play to start audio.') setWarning('')
+      play()
+    }
+  }
+  function seek(t: number) {
+    if (!engine.duration) return
+    setIntroSong(undefined)
+    const restart = engine.players.length > 0
+    engine.stop(false) // Close the segment without sending a request per scrub event.
+    engine.offset = clamp(t, 0, Math.max(0, engine.duration - 0.02))
+    setTime(engine.offset)
+    if (restart) engine.start()
+    engine.remember()
+  }
+  function previous() {
+    if (engine.position() > 3 || !hasPrev) seek(0)
+    else propsRef.current.onPrev()
+  }
+  function adjustVolume(n: number) {
+    const value = clamp(n, 0, 100)
+    if (value > 0) lastVolume.current = value
+    setVolume(value)
+    write('volume', value)
+  }
+  function adjustLevels(levels: Mix) {
+    setPart(null)
+    setSolo(-1)
+    setMix(levels)
+    levels.forEach((v, i) => write('level.' + i, v))
+  }
+  function setLevel(index: number, value: number) {
+    if (route && (routesPart(route, index) || route.choice.mode === 'solo')) setPart(null)
+    const next: Mix = [...mix]
+    next[index] = value
+    // A listener without an independent preference keeps their legacy balance.
+    if (index === 1 && engine.buffers.length === 3 && !Number.isFinite(read('level.3', NaN)))
+      next[3] = value
+    setSolo(-1)
+    setMix(next)
+    write('level.' + index, value)
+    if (index === 1 && engine.buffers.length === 4) write('level.3', next[3])
+  }
+  function adjustDelay(n: number) {
+    const value = clamp(Math.round(n * 10) / 10, -20, 20)
+    setDelay(value)
+    write('latency.' + id, value)
+  }
+  function shrink() {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
+    onExpand(false)
+  }
+  useEffect(() => {
+    // Unlock the context during the initial user gesture, before asynchronous
+    // metadata fetches and audio decoding can outlive that activation.
+    function unlock() {
+      if (engine.ctx?.state === 'running') return
+      try {
+        engine.unlock()
+      } catch {
+        /* show any context error on play */
+      }
+    }
+    document.addEventListener('pointerdown', unlock, true)
+    document.addEventListener('keydown', unlock, true)
+    function lost() {
+      engine.unload()
+      setPlaying(false)
+      setFailure('Playback interrupted. Check your connection and try again.')
+    }
+    window.addEventListener('pjevo:leaseLost', lost)
+    const pauseForReview = () => {
+      if (engine.wanted || engine.players.length) pause()
+    }
+    window.addEventListener('pjevo:review-start', pauseForReview)
+    const checkpoint = () => {
+      engine.remember(true)
+      listening.retry()
+    }
+    window.addEventListener('online', listening.retry)
+    window.addEventListener('pagehide', checkpoint)
+    document.addEventListener('visibilitychange', checkpoint)
+    const update = () => setFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', update)
+    return () => {
+      document.removeEventListener('pointerdown', unlock, true)
+      document.removeEventListener('keydown', unlock, true)
+      window.removeEventListener('pjevo:leaseLost', lost)
+      window.removeEventListener('pjevo:review-start', pauseForReview)
+      window.removeEventListener('online', listening.retry)
+      window.removeEventListener('pagehide', checkpoint)
+      document.removeEventListener('visibilitychange', checkpoint)
+      document.removeEventListener('fullscreenchange', update)
+      engine.unload()
+      engine.devices.close()
+      void engine.ctx?.close().catch(() => {})
+      engine.ctx = null
+    }
+  }, [engine])
+  const parts = details?.id === id ? details?.singers : undefined
+  const route = useMemo(() => partRoute(parts, part), [parts, part])
+  useEffect(() => {
+    const next: Mix =
+      route?.choice.mode === 'solo'
+        ? [0, 0, 0, 0]
+        : solo < 0
+          ? mix
+          : (mix.map((_, i) => (i === solo ? 100 : 0)) as Mix)
+    engine.setLevels(next, volume / 100, route)
+  }, [engine, mix, solo, volume, route])
+  useEffect(() => {
+    propsRef.current.onTimeChange?.(Math.floor(time))
+  }, [Math.floor(time), id])
+  useEffect(() => {
+    propsRef.current.onStatusChange?.(playing)
+  }, [playing])
+  // Word alignment and part assignments can change without replacing any audio.
+  // Never publish stale work over another track, a newer pass or a manual edit.
+  function refreshTimeline(trackId: string, version?: string, fix?: string) {
+    pendingLyrics.current?.abort()
+    const request = new AbortController()
+    pendingLyrics.current = request
+    const { signal } = request
+    void fetch('/api/songs/' + encodeURIComponent(trackId), { signal, cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error()
+        const updated: Details = await response.json()
+        const current = propsRef.current.song
+        if (signal.aborted || current?.id !== trackId || updated.id !== trackId) return
+        if (
+          version &&
+          (current.alignmentVersion !== version || updated.alignmentVersion !== version)
+        )
+          return
+        if (fix) {
+          if (repairVersion(propsRef.current.repair) !== fix) return
+          loadedRepair.current = fix
+        }
+        const changeParts = fix && revisedParts
+        const changeLyrics = !fix || props.repair?.previewLyrics !== false
+        if (changeParts) {
+          // Undoing a newly discovered singer also removes part controls.
+          // Don't leave part 1 soloed or muted on the single-singer track.
+          const parts = updated.singers
+          setPart((choice) =>
+            parts && parts.count > 1 && parts.segments.some((s) => s.singer === choice?.singer)
+              ? choice
+              : null,
+          )
+        }
+        const {
+          lyrics,
+          catalogLyrics,
+          alignmentVersion,
+          alignmentModel,
+          transcriptionModel,
+          repairCredit,
+          lyricsDraft,
+          lyricsStage,
+          hasLyrics,
+          credit,
+        } = updated
+        setDetails((prev) =>
+          prev?.id === trackId
+            ? {
+                ...prev,
+                repairCredit,
+                ...(changeParts && {
+                  singers: updated.singers,
+                  vocalVersion: updated.vocalVersion,
+                }),
+                ...(changeLyrics && {
+                  lyrics,
+                  catalogLyrics,
+                  alignmentVersion,
+                  alignmentModel,
+                  transcriptionModel,
+                  lyricsDraft,
+                  lyricsStage,
+                  hasLyrics,
+                  credit,
+                }),
+              }
+            : prev,
+        )
+        if (changeLyrics && (!version || !catalogLyrics?.length)) setCatalogPreview(false)
+      })
+      .catch(() => {
+        if (!signal.aborted && !version)
+          setWarning('Song changed. Reopen this song to refresh.')
+      })
+    return request
+  }
+  const editing = dock === 'editor'
+  useEffect(() => {
+    const version = song?.alignmentVersion
+    if (!id || editing || details?.id !== id) return
+    const repaired = revision && revision !== loadedRepair.current
+    if (repaired && props.repair?.previewAudio) setPendingAudio(id)
+    if (repaired && (revisedParts || props.repair?.previewLyrics !== false)) {
+      const request = refreshTimeline(id, undefined, revision)
+      return () => request.abort()
+    }
+    if (repaired) loadedRepair.current = revision
+    if (!version || details.alignmentVersion === version) return
+    const request = refreshTimeline(id, version)
+    return () => request.abort()
+  }, [id, revision, song?.alignmentVersion, details?.id, details?.alignmentVersion, editing])
+  useEffect(() => {
+    if (!id) return
+    function changed(ev: Event) {
+      const updated = (ev as CustomEvent<Details>).detail
+      if (updated?.id === id) {
+        pendingLyrics.current?.abort()
+        setDetails(updated)
+        setCatalogPreview(false)
+      }
+    }
+    window.addEventListener('pjevo:lyrics', changed)
+    return () => {
+      pendingLyrics.current?.abort()
+      window.removeEventListener('pjevo:lyrics', changed)
+    }
+  }, [id])
+  useEffect(() => {
+    pendingLyrics.current?.abort()
+    loadedRepair.current = revision
+    setPendingAudio('')
+    setDetails(null)
+    setCatalogPreview(false)
+    setFeedbackReceipt('')
+    setFailure('')
+    setWarning('')
+    const explicit = playToken > 0 && lastPlayToken.current !== playToken
+    const showCover =
+      explicit &&
+      expanded &&
+      song?.cover &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    setIntroSong(showCover ? id : undefined)
+    const retrying = lastRetry.current !== retry
+    lastRetry.current = retry
+    const previous = !explicit && restore.current?.id === id ? restore.current : null
+    restore.current = null
+    setSolo(-1)
+    setPart(null)
+    setPlaying(false)
+    setLoading(!!id)
+    lastPlayToken.current = playToken
+    if (!id) {
+      setTime(0)
+      return
+    }
+    setDelay(clamp(read('latency.' + id, 0), -20, 20))
+    engine.recording = id
+    if (!previous && (explicit || engine.recovery?.id !== id)) engine.forgetPlayback()
+    engine.wanted = previous?.wanted ?? (explicit || retrying || !!engine.recovery?.playing)
+    engine.played = previous?.played ?? engine.recovery?.played ?? false
+    engine.offset = previous?.time ?? engine.recovery?.time ?? 0
+    setTime(engine.offset)
+    const controller = new AbortController()
+    const { signal } = controller
+    engine.onEnd = () => {
+      engine.stop()
+      engine.offset = 0
+      setTime(0)
+      engine.wanted = false
+      engine.played = false
+      engine.forgetPlayback()
+      setPlaying(false)
+      if (account()) {
+        void finishTurn(true).then(() => {
+          if (engine.recording === id && !engine.wanted && propsRef.current.hasNext)
+            propsRef.current.onNext()
+        })
+      } else if (propsRef.current.hasNext) propsRef.current.onNext()
+    }
+    async function prepare(trackId: string) {
+      const response = await fetch('/api/songs/' + encodeURIComponent(trackId), {
+        signal,
+        cache: 'no-store',
+      })
+      if (!response.ok) throw new Error('Song details unavailable')
+      const data: Details = await response.json()
+      signal.throwIfAborted()
+      setDetails(data)
+      if (account() && !engine.wanted) {
+        setLoading(false)
+        return
+      }
+      const ticket = await beginTurn(
+        trackId,
+        !explicit && !!(engine.recovery || previous || activeTurn()),
+        signal,
+      )
+      signal.throwIfAborted()
+      const ctx = engine.context()
+      if (engine.wanted && !engine.recovery) engine.unlock()
+      async function decode(url: string) {
+        if (!url || new URL(url, location.href).origin !== location.origin)
+          throw new Error('No local audio file')
+        const r = await fetch(url, {
+          signal,
+          cache: 'no-store',
+          headers: ticket ? { 'X-Pjevo-Play': ticket } : undefined,
+        })
+        if (!r.ok) throw new Error('Audio unavailable')
+        const bytes = await r.arrayBuffer()
+        signal.throwIfAborted()
+        return ctx.decodeAudioData(bytes)
+      }
+      const { original, lead, backing, instrumental } = data.audio
+      const split = data.vocalSplit
+      let buffers: AudioBuffer[] = []
+      if (lead && instrumental && (backing || split)) {
+        // Reuse the lead and instrument decodes if the optional pair fails.
+        // Never mix the legacy combined backing with either of its components.
+        const vocals = decode(lead),
+          band = decode(instrumental)
+        async function synchronized(parts: Promise<AudioBuffer>[]) {
+          const loaded = await Promise.all(parts)
+          const durations = loaded.map((b) => b.duration)
+          if (Math.max(...durations) - Math.min(...durations) > 0.2)
+            throw new Error('Stems out of sync')
+          return loaded
+        }
+        if (
+          split?.backing &&
+          split.doubles &&
+          split.backing !== backing &&
+          split.doubles !== backing &&
+          split.backing !== split.doubles
+        ) {
+          try {
+            buffers = await synchronized([
+              vocals,
+              decode(split.backing),
+              band,
+              decode(split.doubles),
+            ])
+          } catch {
+            signal.throwIfAborted()
+            setWarning('Doubled vocals unavailable. Using combined backing vocals.')
+          }
+        }
+        if (!buffers.length) {
+          try {
+            buffers = await synchronized([vocals, decode(backing ?? ''), band])
+          } catch {
+            signal.throwIfAborted()
+            setWarning('Vocal tracks unavailable. Playing the original.')
+          }
+        }
+      }
+      if (!buffers.length) buffers = [await decode(original)]
+      signal.throwIfAborted()
+      const saved = engine.recovery
+      const duration = buffers[0].duration
+      if (saved && Math.abs(saved.duration - duration) > 0.2) {
+        // A replaced recording no longer shares this timeline.
+        engine.offset = 0
+        engine.wanted = engine.played = false
+      } else if (saved && engine.wanted) {
+        const allowed = await tryResume(ctx)
+        signal.throwIfAborted()
+        if (!allowed && engine.recovery === saved && engine.wanted) {
+          engine.wanted = false
+          setWarning('Press play to start audio.')
+        }
+      }
+      engine.recovery = null
+      engine.listenedMs = data.listenedMs
+      engine.buffers = buffers
+      engine.duration = duration
+      engine.offset = clamp(engine.offset, 0, Math.max(0, duration - 0.02))
+      setTime(engine.offset)
+      setLoading(false)
+      if (engine.wanted) play()
+      else engine.remember()
+    }
+    prepare(id).catch((e) => {
+      if (signal.aborted) return
+      void finishTurn(false)
+      engine.unload()
+      setLoading(false)
+      setPlaying(false)
+      setFailure(
+        e instanceof Error && (account() || e.message === 'Song details unavailable')
+          ? e.message
+          : 'Couldn’t load this recording',
+      )
+    })
+    return () => {
+      controller.abort()
+      engine.unload()
+    }
+    // playToken handles explicit restarts in a separate effect, without refetching.
+  }, [id, retry, engine, props.repairPlay])
+  // Take up a completed background analysis only while paused. Never reload
+  // a playing song just because the server finished a new stem.
+  const triedVersion = useRef('')
+  useEffect(() => {
+    const version = song?.vocalVersion
+    if (!id || details?.id !== id || editing || loading || playing || engine.wanted) return
+    // Let a part-only repair update the existing transport, including while paused.
+    if (
+      revisedParts &&
+      revision &&
+      revision !== loadedRepair.current &&
+      !props.repair?.previewAudio
+    )
+      return
+    // Keep the current performance intact. Updated stems can replace decoded
+    // buffers on pause, or immediately when the singer chooses Try fixed song.
+    if (
+      pendingAudio !== id &&
+      (!version || version === details.vocalVersion || triedVersion.current === version)
+    )
+      return
+    triedVersion.current = version ?? ''
+    restore.current = { id, time: engine.position(), wanted: false, played: engine.played }
+    setRetry((n) => n + 1)
+  }, [song?.vocalVersion, pendingAudio, details, playing, loading, editing, id, engine])
+  useEffect(() => {
+    if (!id || lastPlayToken.current === playToken) return
+    lastPlayToken.current = playToken
+    if (!playToken) return
+    engine.forgetPlayback()
+    if (account() || failure || pendingAudio === id) {
+      if (account()) {
+        engine.stop()
+        void finishTurn(false)
+      }
+      setRetry((n) => n + 1)
+      return
+    }
+    engine.stop()
+    engine.offset = 0
+    engine.played = false
+    setTime(0)
+    play()
+  }, [playToken, id])
+  useEffect(() => {
+    if (!playing) return
+    const checkpoint = window.setInterval(() => engine.remember(), 1000)
+    let frame = 0,
+      last = 0
+    function tick(now: number) {
+      if (now - last > (expanded ? 25 : 150)) {
+        setTime(engine.position())
+        last = now
+      }
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => {
+      clearInterval(checkpoint)
+      cancelAnimationFrame(frame)
+    }
+  }, [playing, expanded, engine])
+  useEffect(() => {
+    if (!expanded || !id) {
+      setFeedbackReceipt('')
+      setIntroSong(undefined)
+      return
+    }
+    const before = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    area.current?.focus({ preventScroll: true })
+    return () => {
+      document.body.style.overflow = before
+    }
+  }, [expanded, id])
+  useMediaControls({
+    song: song ?? null,
+    hasNext,
+    playing,
+    time,
+    duration: engine.duration || song?.duration || 0,
+    position: () => engine.position(),
+    seek,
+    execute(action) {
+      switch (action) {
+        case 'play':
+          if (!engine.wanted) toggle()
+          break
+        case 'pause':
+          pause()
+          break
+        case 'toggle':
+          toggle()
+          break
+        case 'stop':
+          pause(true)
+          break
+        case 'previoustrack':
+          previous()
+          break
+        case 'nexttrack':
+          if (propsRef.current.hasNext) propsRef.current.onNext()
+          break
+      }
+    },
+  })
+  useEffect(() => {
+    if (!id) return
+    const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
+      const el = e.target instanceof Element ? e.target : document.body
+      const dialog = document.querySelector(
+        '[aria-modal=true]:not(.cp-stage):not(.cp-editor),dialog[open]',
+      )
+      if (dialog) return
+      if (e.key === 'Escape' && expanded) {
+        if (active) openDock(active === 'editor' ? editorReturn.current : null)
+        else if (!document.fullscreenElement) shrink()
+        e.stopPropagation()
+        return
+      }
+      if (el.closest('input,textarea,select,[contenteditable=true],.cp-mix,.cp-queue-tray'))
+        return
+      if (e.code === 'Space' && !el.closest('button,a') && !e.repeat) toggle()
+      else if (expanded && e.key === 'ArrowLeft') seek(engine.position() - 5)
+      else if (expanded && e.key === 'ArrowRight') seek(engine.position() + 5)
+      else if (expanded && e.key === 'ArrowUp') adjustVolume(volume + 5)
+      else if (expanded && e.key === 'ArrowDown') adjustVolume(volume - 5)
+      else return
+      e.preventDefault()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  })
+  const partCount = parts?.count ?? 0
+  const pitches = useVocalPitches(
+    details?.id === id ? details : null,
+    !loading && engine.buffers.length >= 3 ? engine.buffers[0] : undefined,
+    !loading && engine.buffers.length >= 3 ? engine.buffers[1] : undefined,
+  )
+  const [savedSetup, setSetup] = useState<PlayerSetup>()
+  const setup = useMemo(
+    () => savedSetup && resolvePlayers(savedSetup, pitches),
+    [savedSetup, pitches],
+  )
+  const { onAssignments } = props
+  useLayoutEffect(() => {
+    onAssignments(partCount > 1 ? setup : undefined)
+  }, [setup, partCount, onAssignments])
+  useLayoutEffect(() => {
+    setSetup(id && partCount > 1 ? loadPlayers(id, partCount) : undefined)
+  }, [id, partCount])
+  function updatePlayers(value: PlayerSetup) {
+    setSetup(value)
+    if (id) savePlayers(id, value)
+  }
+  const owners = setup?.enabled ? setup.owners : undefined
+  const players = useMemo(
+    () => (setup?.enabled ? playerLabels(setup.names) : undefined),
+    [setup],
+  )
+  const palette = useMemo(
+    () =>
+      setup?.enabled
+        ? (Object.fromEntries(
+            setup.colors.map((c, i) => ['--player-' + (i + 1), partColors[c]]),
+          ) as CSSProperties)
+        : undefined,
+    [setup],
+  )
+  const catalog = details?.catalogLyrics?.length ? details.catalogLyrics : undefined
+  const sheet = (catalogPreview ? catalog : undefined) ?? details?.lyrics
+  // Catalog music notes mark rests. Keep them intact in the editor and
+  // compute count-ins between the surrounding sung lines on either sheet.
+  const lines = useMemo(
+    () =>
+      sheet?.filter(
+        ({ text }) =>
+          !/^(?:[♩♪♫♬🎵🎶🎼\u{1D100}-\u{1D1FF}][\uFE0E\uFE0F]?\s*)+$/u.test(text.trim()),
+      ),
+    [sheet],
+  )
+  const cues = useMemo(() => lines && lyricParts(lines, parts, owners), [lines, parts, owners])
+  if (!song) return null
+  const lyrics = lines ?? []
+  const index = lyricIndex(lyrics, time - delay, cues)
+  const duration = engine.duration || song.duration || 0
+  const retryMessage = failure ? 'Retry' : playing ? 'Pause' : 'Play'
+  const controls = (
+    <div className="cp-controls">
+      <button
+        className="cp-icon cp-prev"
+        title="Previous or restart"
+        aria-label="Previous or restart"
+        onClick={previous}
+      >
+        <SkipBack fill="currentColor" />
+      </button>
+      <button
+        type="button"
+        className="cp-play"
+        title={retryMessage}
+        aria-label={loading ? 'Loading audio' : retryMessage}
+        onClick={toggle}
+        disabled={loading}
+      >
+        {loading ? (
+          <LoaderCircle className="cp-spin" />
+        ) : failure ? (
+          <RotateCcw />
+        ) : playing ? (
+          <Pause fill="currentColor" />
+        ) : (
+          <Play fill="currentColor" />
+        )}
+      </button>
+      <button
+        className="cp-icon"
+        title="Next song"
+        aria-label="Next song"
+        onClick={onNext}
+        disabled={!hasNext}
+      >
+        <SkipForward fill="currentColor" />
+      </button>
+    </div>
+  )
+  const seekBar = (
+    <input
+      className="cp-range cp-seek"
+      type="range"
+      min={0}
+      step={0.01}
+      max={duration || 1}
+      value={time}
+      aria-label="Seek"
+      aria-valuetext={clock(time) + ' of ' + clock(duration)}
+      disabled={!engine.duration}
+      onChange={(e) => seek(+e.target.value)}
+      style={progress((time / (duration || 1)) * 100)}
+    />
+  )
+  const volumeControl = (
+    <div className="cp-volume">
+      <button
+        className="cp-icon"
+        onClick={() => adjustVolume(volume ? 0 : lastVolume.current)}
+        title={volume ? 'Mute' : 'Unmute'}
+        aria-label={volume ? 'Mute' : 'Unmute'}
+      >
+        {volume === 0 ? <VolumeX /> : volume < 50 ? <Volume1 /> : <Volume2 />}
+      </button>
+      <input
+        className="cp-range"
+        type="range"
+        aria-label="Volume"
+        value={volume}
+        min={0}
+        max={100}
+        onChange={(e) => adjustVolume(+e.target.value)}
+        style={progress(volume)}
+      />
+    </div>
+  )
+  const currentPart = parts && parts.count > 1 ? partAt(parts, time) : undefined
+  // The heading and the lyric follow the same cue, including the lyric delay.
+  // Mixer automation always uses the raw audio clock.
+  const labelPart = cues?.length
+    ? cueAt(cues[index], time - delay)?.singer
+    : currentPart && (owners?.[currentPart - 1] ?? currentPart)
+  const artwork = props.theme.image ? (
+    <img
+      key={props.theme.image.src}
+      className="cp-art"
+      {...props.theme.image}
+      alt=""
+      draggable={false}
+    />
+  ) : (
+    <span className="cp-art">
+      <Music2 />
+    </span>
+  )
+  const identity = (
+    <>
+      {artwork}
+      <span className="cp-meta">
+        <strong>{song.title}</strong>
+        <span>
+          {expanded && <PartLabel part={labelPart} players={players} />}
+          {expanded && (
+            <span role="status" className="cp-feedback-receipt">
+              {feedbackReceipt}
+            </span>
+          )}
+          {!feedbackReceipt &&
+            (failure
+              ? failure + ' · Retry'
+              : loading
+                ? 'Loading audio…'
+                : warning || song.artist)}
+        </span>
+      </span>
+    </>
+  )
+  const like = (
+    <button
+      className="cp-icon cp-like"
+      aria-label={song.liked ? 'Unlike song' : 'Like song'}
+      title={song.liked ? 'Unlike' : 'Like'}
+      aria-pressed={song.liked}
+      onClick={() => onLike(song)}
+    >
+      <Heart fill={song.liked ? 'currentColor' : 'none'} />
+    </button>
+  )
+  const queue = (
+    <button
+      className={expanded ? 'cp-icon cp-queue cp-toggle' : 'cp-icon cp-queue'}
+      ref={queueButton}
+      onClick={queueOpen ? props.onCloseQueue : onQueue}
+      aria-expanded={props.queueVisible ?? queueOpen}
+      aria-controls={queueOpen ? 'cp-queue-tray' : undefined}
+      aria-label="Play queue"
+      title="Play queue"
+    >
+      <ListMusic />
+      {expanded && <span>Queue</span>}
+      {!!props.queueCount && (
+        <b aria-hidden="true" className="cp-queue-count">
+          {props.queueCount}
+        </b>
+      )}
+    </button>
+  )
+  const songInfo = (
+    <span className="cp-clock">
+      {clock(time)} <i>/</i> {clock(duration)}
+    </span>
+  )
+  if (!expanded)
+    return (
+      <div className="cp-root cp-mini" role="region" aria-label="Now playing">
+        {seekBar}
+        <div className="cp-track">
+          <button
+            className="cp-info"
+            onClick={() => onExpand(true)}
+            title="Open karaoke player"
+          >
+            {identity}
+          </button>
+          {like}
+        </div>
+        <div className="cp-mini-center">
+          {controls}
+          {songInfo}
+        </div>
+        <div className="cp-actions">
+          {volumeControl}
+          <DeviceControls
+            engine={engine}
+            stage={false}
+            open={dock === 'devices'}
+            onToggle={() => openDock('devices')}
+          />
+          {queue}
+          <button
+            className="cp-pop"
+            aria-label="Open karaoke player"
+            onClick={() => onExpand(true)}
+          >
+            <Mic2 />
+            <span>Sing</span>
+            <ChevronUp />
+          </button>
+        </div>
+      </div>
+    )
+  const canMix = engine.buffers.length >= 3
+  const editLyrics = librarian() && details?.id === song.id && (
+    <button type="button" className="cp-edit" onClick={() => openDock('editor')}>
+      <FilePenLine size={16} aria-hidden="true" />
+      {lyrics.length ? 'Edit lyrics' : 'Add timed lyrics'}
+    </button>
+  )
+  const visibleChannels = channels.filter(({ index }) => index < engine.buffers.length)
+  function displayLevel(i: number) {
+    if (route && routesPart(route, i))
+      return partLevel(route, currentPart === route.choice.singer, mix[i])
+    if (route?.choice.mode === 'solo') return 0
+    return solo === i ? 100 : solo >= 0 ? 0 : mix[i]
+  }
+  const mixerPanel = (
+    <aside className="cp-mix" aria-label="Vocal mix">
+      <div className="cp-between">
+        <h3>
+          <SlidersHorizontal size={17} /> Vocal mix
+        </h3>
+        <button className="cp-icon" aria-label="Close mixer" onClick={() => openDock(null)}>
+          <X />
+        </button>
+      </div>
+      {canMix ? (
+        <>
+          <div className="cp-presets" role="group" aria-label="Mix presets">
+            {Object.entries(presets).map(([name, { Icon, levels }]) => (
+              <button
+                key={name}
+                type="button"
+                aria-label={name}
+                title={name}
+                onClick={() => adjustLevels(levels)}
+                aria-pressed={
+                  !part &&
+                  solo < 0 &&
+                  visibleChannels.every(({ index }) => levels[index] === mix[index])
+                }
+              >
+                <Icon size={19} aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+          {part && (
+            <button className="cp-part-exit" onClick={() => setPart(null)}>
+              {part.mode === 'sing' ? 'Singing' : 'Solo'} part {part.singer} · Reset{' '}
+              <X size={13} />
+            </button>
+          )}
+          {visibleChannels.map((channel) => {
+            const { index: i, name, color, Icon } = channel
+            return (
+              <div
+                className={'cp-stem' + (solo >= 0 && solo !== i ? ' cp-dim' : '')}
+                key={name}
+                style={{ '--stem': color } as CSSProperties}
+              >
+                <button
+                  type="button"
+                  className="cp-isolate"
+                  title={solo === i ? 'Exit solo' : 'Solo ' + name.toLowerCase()}
+                  aria-pressed={solo === i}
+                  aria-label={'Solo ' + name.toLowerCase()}
+                  onClick={() => {
+                    setPart(null)
+                    setSolo(solo === i ? -1 : i)
+                  }}
+                >
+                  {solo === i ? <Headphones size={17} /> : <Icon size={17} />}
+                </button>
+                <StemFader channel={channel} level={displayLevel(i)} onChange={setLevel} />
+              </div>
+            )
+          })}
+        </>
+      ) : (
+        <p className="cp-message">
+          {loading
+            ? 'Preparing audio…'
+            : failure || 'This song has one audio track. Vocal controls need separated audio.'}
+        </p>
+      )}
+      {parts && (
+        <LeadParts
+          key={id}
+          parts={parts}
+          setup={setup}
+          pitches={pitches}
+          players={players}
+          updatePlayers={updatePlayers}
+          time={time}
+          duration={duration}
+          canMix={canMix}
+          choice={part}
+          choose={(value) => {
+            setSolo(-1)
+            setPart(value)
+          }}
+          jump={(t) => seek(Math.max(0, t - 0.2))}
+        />
+      )}
+      {(catalog || !!lyrics.length) && (
+        <div className="cp-lyrics-tools">
+          {catalog && (
+            <div className="cp-between cp-timing">
+              <span className="cp-tool-label">
+                <Captions size={16} aria-hidden="true" />
+                Lyric timing
+              </span>
+              <div className="cp-compare" role="group" aria-label="Compare lyric timing">
+                <button aria-pressed={!catalogPreview} onClick={() => setCatalogPreview(false)}>
+                  <AudioLines size={15} aria-hidden="true" />
+                  Aligned
+                </button>
+                <button aria-pressed={catalogPreview} onClick={() => setCatalogPreview(true)}>
+                  <Library size={15} aria-hidden="true" />
+                  Catalog
+                </button>
+              </div>
+            </div>
+          )}
+          {details?.lyricsDraft && (
+            <span style={{ color: 'var(--active)' }}>
+              Draft lyrics · Check timing and words
+            </span>
+          )}
+          {!!lyrics.length && (
+            <div className="cp-between">
+              <span className="cp-tool-label">
+                <Clock3 size={16} aria-hidden="true" />
+                Lyric delay
+              </span>
+              <div className="cp-stepper">
+                <button
+                  title="Earlier by 0.1s"
+                  aria-label="Show lyrics earlier"
+                  onClick={() => adjustDelay(delay - 0.1)}
+                >
+                  <Minus size={14} />
+                </button>
+                <button title="Reset delay" onClick={() => adjustDelay(0)}>
+                  {delay > 0 ? '+' : ''}
+                  {delay.toFixed(1)}s
+                </button>
+                <button
+                  title="Later by 0.1s"
+                  aria-label="Show lyrics later"
+                  onClick={() => adjustDelay(delay + 0.1)}
+                >
+                  <Plus size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  )
+  return (
+    <div
+      className="cp-root cp-stage"
+      style={palette}
+      role="dialog"
+      aria-modal="true"
+      tabIndex={-1}
+      aria-label="Karaoke player"
+      ref={area}
+    >
+      <AmbientCover src={props.theme.background} />
+      <div className="cp-top">
+        <div className="cp-track">
+          <button
+            className="cp-icon cp-close"
+            aria-label="Minimize player"
+            title="Minimize player"
+            onClick={shrink}
+          >
+            <ChevronDown />
+          </button>
+          <div className="cp-info">{identity}</div>
+          {like}
+          {canSave && (
+            <button
+              className="cp-icon cp-playlist"
+              title="Save to playlist"
+              aria-label="Save to playlist"
+              aria-expanded={active === 'playlists'}
+              aria-controls={active === 'playlists' ? 'cp-playlist-dock' : undefined}
+              onClick={() => openDock('playlists')}
+            >
+              {inPlaylist ? <BookmarkCheck /> : <BookmarkPlus />}
+              <span>{inPlaylist ? 'Saved' : 'Save'}</span>
+            </button>
+          )}
+        </div>
+        <div className="cp-actions">
+          <button
+            className="cp-icon cp-good"
+            title={feedbackReceipt === 'Rating saved' ? feedbackReceipt : 'Good'}
+            aria-label="Good"
+            aria-busy={ratingSong === id}
+            disabled={ratingSong === id || feedbackReceipt === 'Rating saved'}
+            onClick={goodFeedback}
+          >
+            {ratingSong === id ? (
+              <LoaderCircle className="cp-spin" />
+            ) : feedbackReceipt === 'Rating saved' ? (
+              <Check />
+            ) : (
+              <ThumbsUp />
+            )}
+          </button>
+          <button
+            className="cp-icon cp-feedback"
+            title="Report a problem"
+            aria-label="Report a problem"
+            aria-expanded={active === 'feedback'}
+            onClick={() => openDock('feedback')}
+          >
+            {feedbackReceipt === 'Report sent' ? <Check /> : <ThumbsDown />}
+          </button>
+          <DeviceControls
+            engine={engine}
+            stage
+            outlet={deviceOutlet}
+            onToggle={() => openDock('devices')}
+          />
+          {document.fullscreenEnabled && (
+            <button
+              className="cp-icon cp-fs"
+              aria-label="Fullscreen"
+              title="Fullscreen"
+              onClick={() =>
+                void (
+                  fullscreen
+                    ? document.exitFullscreen()
+                    : document.documentElement.requestFullscreen()
+                ).catch(() => {})
+              }
+            >
+              {fullscreen ? <Minimize /> : <Maximize />}
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="cp-body">
+        {failure ? (
+          <div className="cp-empty">
+            <AlertCircle size={34} />
+            <h3>{failure}</h3>
+            <button className="cp-edit" onClick={toggle}>
+              <RotateCcw size={16} />
+              Retry
+            </button>
+          </div>
+        ) : details?.id !== song.id ? (
+          <div className="cp-empty" aria-busy="true" />
+        ) : lyrics.length ? (
+          <Lyrics
+            lines={lyrics}
+            intro={
+              introSong === song.id &&
+              time < 3 &&
+              song.cover &&
+              props.theme.background === song.cover && (
+                <img
+                  className="cp-cover-intro"
+                  src={song.cover}
+                  alt=""
+                  draggable={false}
+                  onAnimationEnd={() => setIntroSong(undefined)}
+                />
+              )
+            }
+            time={time - delay}
+            delay={delay}
+            cues={cues}
+            index={index}
+            singing={!players && part?.mode === 'sing' ? part.singer : undefined}
+            players={players}
+            onSeek={(t) => seek(Math.max(0, t + delay - 0.65))}
+          />
+        ) : (
+          <div className="cp-empty">
+            {artwork}
+            <h3>{song.title}</h3>
+            <p>{song.artist}</p>
+            {active !== 'feedback' && active !== 'editor' && editLyrics}
+          </div>
+        )}
+        {active === 'account' && <AccountDock close={() => openDock(null)} />}
+        {active === 'mixer' && mixerPanel}
+        {active === 'playlists' && (
+          <aside
+            id="cp-playlist-dock"
+            className="cp-mix cp-dock-top cp-playlist-dock"
+            aria-label="Save to playlist"
+          >
+            <div className="cp-between">
+              <h3>
+                <BookmarkPlus size={17} /> Save to playlist
+              </h3>
+              <button
+                className="cp-icon"
+                aria-label="Close playlist picker"
+                onClick={() => openDock(null)}
+              >
+                <X />
+              </button>
+            </div>
+            <PlaylistPicker song={song} />
+          </aside>
+        )}
+        {active === 'devices' && (
+          <aside
+            className="cp-mix cp-dock-top cp-device-dock"
+            ref={setDeviceOutlet}
+            aria-label="Audio devices"
+          />
+        )}
+        {active === 'queue' && (
+          <aside
+            ref={queueTray}
+            tabIndex={-1}
+            className="cp-queue-tray"
+            id="cp-queue-tray"
+            aria-label="Play queue"
+          >
+            {props.queuePanel}
+          </aside>
+        )}
+        {active === 'feedback' && (
+          <aside className="cp-mix cp-dock-top cp-feedback-dock" aria-label="Song feedback">
+            <div className="cp-between">
+              <h3>
+                <ThumbsDown size={17} />
+                Feedback
+              </h3>
+              {editLyrics}
+              <button
+                className="cp-icon"
+                aria-label="Close feedback"
+                onClick={() => openDock(null)}
+              >
+                <X />
+              </button>
+            </div>
+            <Feedback
+              astra={props.astra}
+              key={song.id}
+              song={song}
+              getPosition={() => {
+                const seconds =
+                  engine.recording === song.id
+                    ? engine.position()
+                    : engine.recovery?.id === song.id
+                      ? engine.recovery.time
+                      : 0
+                return Math.min(song.duration, Math.round(seconds * 100) / 100)
+              }}
+              embedded
+              onSubmitted={(receipt) => {
+                onDockChange(null)
+                setFeedbackReceipt(receipt)
+                area.current?.focus({ preventScroll: true })
+                props.onFeedbackUpdated?.()
+              }}
+              repair={props.repair}
+              onTryFix={() => {
+                props.onTryFix(song)
+                // Starting the same song restores its current panel in the URL.
+                onDockChange(null)
+              }}
+              onUpdated={props.onFeedbackUpdated}
+            />
+          </aside>
+        )}
+        {active === 'credits' && details && (
+          <CreditsDetails key={details.id} details={details} close={() => openDock(null)} />
+        )}
+        {active === 'editor' && details && (
+          <Editor
+            key={details.id}
+            song={details}
+            drafts={drafts.current}
+            onClose={() => openDock(editorReturn.current)}
+            onSave={(d) => {
+              if (d.id === propsRef.current.song?.id) {
+                pendingLyrics.current?.abort()
+                setDetails(d)
+                setCatalogPreview(false)
+                if (propsRef.current.dock === 'editor')
+                  propsRef.current.onDockChange(editorReturn.current)
+              }
+              props.onLyricsSaved?.(d)
+            }}
+          />
+        )}
+      </div>
+      <div className="cp-attribution">
+        {players && setup && partCount > 1 && (
+          <SwapParts key={song.id} onSwap={() => updatePlayers(reverseParts(setup))} />
+        )}
+        {details && (
+          <RecordingCredits
+            details={details}
+            expanded={active === 'credits'}
+            onOpen={() => openDock('credits')}
+          />
+        )}
+      </div>
+      <div className="cp-bottom" data-idle={hideControls || undefined}>
+        <div className="cp-timeline">
+          <span>{clock(time)}</span>
+          {seekBar}
+          <span>{clock(duration)}</span>
+        </div>
+        <div className="cp-toolbar">
+          <div className="cp-play-options">
+            {volumeControl}
+            <AccountButton
+              stage
+              expanded={active === 'account'}
+              onToggle={() => openDock('account')}
+            />
+          </div>
+          {controls}
+          <div className="cp-audio-options">
+            {queue}
+            <button
+              className="cp-icon cp-toggle"
+              title="Vocal mixer"
+              aria-label="Vocal mixer"
+              aria-pressed={active === 'mixer'}
+              onClick={() => openDock('mixer')}
+            >
+              <SlidersHorizontal />
+              <span>Mix</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

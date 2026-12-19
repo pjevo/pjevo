@@ -1,0 +1,66 @@
+.cp-voice-check {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px;
+  align-items: center;
+  gap: 5px 6px;
+  margin: 8px 0 12px;
+}
+.cp-voice-choice {
+  min-width: 0;
+  position: relative;
+}
+.cp-voice-choice select,
+.cp-root .cp-voice-check button {
+  min-height: 34px;
+  border: 0;
+  background: var(--wash);
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 690;
+  cursor: pointer;
+}
+.cp-voice-choice select {
+  display: block;
+  appearance: none;
+  width: 100%;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  padding: 0 24px 0 9px;
+  text-overflow: ellipsis;
+}
+.cp-voice-choice select:disabled {
+  cursor: default;
+}
+.cp-voice-choice option {
+  background: #1c1d20;
+  color: var(--white);
+}
+.cp-voice-choice svg {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.cp-root .cp-voice-check button {
+  gap: 6px;
+  border: 1px solid var(--hair);
+  color: var(--active);
+}
+.cp-root .cp-voice-check button:hover {
+  background: #ffffff19;
+}
+.cp-root .cp-voice-check button[data-listening] {
+  color: #ffb09f;
+  border-color: #ffb09f66;
+}
+.cp-voice-status {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--gray);
+  overflow-wrap: anywhere;
+}
+.cp-voice-status[role='alert'] {
+  color: #ffb09f;
+}

@@ -1,0 +1,370 @@
+use super::*;
+use crate::{
+    Upload,
+    library::{Details, Library, save},
+};
+
+fn setup() -> (Upload, App, Details) {
+    let temp = Upload(std::env::temp_dir().join(uid()));
+    let app = Library::open(&temp.0).unwrap();
+    let mut d = Details::fresh();
+    d.song.duration = 200.;
+    d.ready();
+    save(&app.conn.lock().unwrap(), &mut d).unwrap();
+    (temp, app, d)
+}
+fn create(c: &Connection, registered: bool) -> User {
+    create_with_id(c, registered, uid())
+}
+fn create_with_id(c: &Connection, registered: bool, id: String) -> User {
+    let mut me = User {
+        id,
+        session: String::new(),
+        registered,
+        verified: 0,
+        origin: "http://localhost:4787".into(),
+        ip: "local".into(),
+        device: "test".into(),
+    };
+    c.execute(
+        "INSERT INTO accounts(id,created,registered) VALUES(?,?,?)",
+        params![me.id, now(), registered],
+    )
+    .unwrap();
+    rotate(c, &mut me, registered).unwrap();
+    me
+}
+fn balance(c: &Connection, me: &User) -> Value {
+    ledger::balance(c, &me.id, now()).unwrap()
+}
+fn play(
+    c: &Connection,
+    me: &User,
+    song: &str,
+    id: &str,
+    action: &str,
+    elapsed: i64,
+) -> Result<Value> {
+    let p = serde_json::from_value(json!({"id":id,"song":song,"action":action,"elapsed":elapsed}))?;
+    let tx = c.unchecked_transaction()?;
+    let b = ledger::event(&tx, me, p)?;
+    tx.commit()?;
+    Ok(b)
+}
+#[test]
+fn grace_skip_replay_and_concurrent_devices() {
+    let (_temp, app, d) = setup();
+    let c = app.conn.lock().unwrap();
+    let user = create(&c, false);
+    let mut second = user.clone();
+    second.session = uid();
+    let act = |who: &User, id: &str, action: &str, t| play(&c, who, &d.song.id, id, action, t);
+    let a = uid();
+    let b = uid();
+    assert_eq!(act(&user, &a, "start", 0).unwrap()["available"], 4);
+    assert_eq!(
+        act(&second, &b, "start", 0).unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    assert!(act(&second, &a, "progress", 5000).is_err());
+    assert_eq!(act(&user, &a, "progress", 9999).unwrap()["reserved"], 1);
+    assert_eq!(act(&user, &a, "cancel", 9999).unwrap()["available"], 5);
+    assert!(act(&user, &a, "start", 0).is_err());
+    act(&user, &b, "start", 0).unwrap();
+    for action in ["progress", "start", "progress", "end"] {
+        let wallet = act(&user, &b, action, 10000).unwrap();
+        assert_eq!(wallet["available"], 4);
+        assert_eq!(wallet["reserved"], 0);
+    }
+    act(&user, &b, "end", 10000).unwrap();
+    for _ in 0..4 {
+        let id = uid();
+        act(&user, &id, "start", 0).unwrap();
+        act(&user, &id, "end", 11000).unwrap();
+    }
+    assert_eq!(
+        act(&user, &uid(), "start", 0).unwrap_err().0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        c.query_row(
+            "SELECT plays FROM personal_songs WHERE owner=?",
+            [user.id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn request_settles_once_survives_delay_and_refunds_on_failure() {
+    let (_temp, app, mut d) = setup();
+    let c = app.conn.lock().unwrap();
+    let user = create(&c, true);
+    let other = create(&c, true);
+    let guest = create(&c, false);
+    let song = d.song.id.clone();
+    let charge = |who: User| {
+        let tx = c.unchecked_transaction().unwrap();
+        PRINCIPAL.sync_scope(who, || request(&tx, &song))?;
+        tx.commit()?;
+        Ok::<_, ApiError>(())
+    };
+    assert_eq!(charge(guest).unwrap_err().0, StatusCode::PAYMENT_REQUIRED);
+    d.queue();
+    save(&c, &mut d).unwrap();
+    charge(user.clone()).unwrap();
+    assert!(charge(other.clone()).is_err());
+    assert_eq!(balance(&c, &other)["available"], 100);
+    d.song.stage = "Retry later".into();
+    save(&c, &mut d).unwrap();
+    assert_eq!(balance(&c, &user)["reserved"], 10);
+    d.song.status = "failed".into();
+    save(&c, &mut d).unwrap();
+    assert_eq!(balance(&c, &user)["available"], 100);
+    d.queue();
+    save(&c, &mut d).unwrap();
+    charge(user.clone()).unwrap();
+    d.ready();
+    for _ in 0..2 {
+        save(&c, &mut d).unwrap();
+    }
+    assert_eq!(balance(&c, &user)["available"], 90);
+    assert_eq!(balance(&c, &user)["reserved"], 0);
+    assert!(
+        c.execute("UPDATE credit_ledger SET monthly=999", [])
+            .is_err()
+    );
+}
+
+#[test]
+fn calendar_and_mixed_funding_release_after_guest_upgrade() {
+    let (_temp, app, d) = setup();
+    let c = app.conn.lock().unwrap();
+    let user = create(&c, false);
+    c.execute(
+        "INSERT INTO credit_ledger(id,owner,at,period,reason,monthly,earned,purchased)
+        VALUES('extra',?,0,'','Test',0,4,3)",
+        [&user.id],
+    )
+    .unwrap();
+    PRINCIPAL
+        .sync_scope(user.clone(), || request(&c, &d.song.id))
+        .unwrap();
+    let b = balance(&c, &user);
+    assert_eq!(
+        (
+            b["monthly"].as_i64(),
+            b["earned"].as_i64(),
+            b["purchased"].as_i64()
+        ),
+        (Some(0), Some(0), Some(2))
+    );
+    c.execute("UPDATE accounts SET registered=1 WHERE id=?", [&user.id])
+        .unwrap();
+    c.execute("DELETE FROM songs WHERE id=?", [&d.song.id])
+        .unwrap();
+    let b = balance(&c, &user);
+    assert_eq!(b["available"], 107);
+    let next = b["reset"].as_i64().unwrap();
+    for at in [next - 1, next, next + 1] {
+        let value = ledger::balance(&c, &user.id, at).unwrap();
+        assert_eq!(value["available"], 107);
+        assert_eq!(value["reset"] == next, at < next);
+    }
+}
+
+#[test]
+fn issue_verification_is_distinct_from_repair_and_duplicates_pay_once() {
+    let (_temp, app, d) = setup();
+    let c = app.conn.lock().unwrap();
+    let a = create(&c, false);
+    let b = create(&c, true);
+    let submit = |me: User, version: &str| {
+        PRINCIPAL.sync_scope(me, || {
+            report(
+                &c,
+                &d,
+                "job",
+                version,
+                &["missing_lyrics".into(), "wrong_part".into()],
+                Some(35.),
+                "test",
+            )
+            .unwrap()
+        })
+    };
+    submit(a.clone(), "v1");
+    submit(a.clone(), "v1");
+    submit(b.clone(), "v1");
+    assert_eq!(balance(&c, &a)["earned"], 0);
+    for _ in 0..2 {
+        verified(&c, "job").unwrap();
+    }
+    assert_eq!(balance(&c, &a)["earned"], 2);
+    assert_eq!(balance(&c, &b)["earned"], 0);
+    let pending = |me: &User| {
+        c.query_row(
+            "SELECT id FROM issue_reports WHERE owner=? AND status='pending'",
+            [&me.id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let first = pending(&a);
+    let second = pending(&b);
+    assert!(reports::decide(&c, &second, "admin", true).is_err());
+    assert!(reports::decide(&c, &first, &a.id, true).is_err());
+    reports::decide(&c, &first, "admin", false).unwrap();
+    for _ in 0..2 {
+        reports::decide(&c, &second, "admin", true).unwrap();
+    }
+    assert_eq!(balance(&c, &b)["earned"], 2);
+    submit(a.clone(), "v2");
+    assert!(!pending(&a).is_empty());
+    assert_eq!(balance(&c, &a)["earned"], 2);
+}
+
+#[test]
+fn reviewer_has_zero_cost_plays_and_requests_even_with_an_empty_wallet() {
+    let Ok(id) = std::env::var("PJEVO_UNLIMITED_TEST") else {
+        let id = uid();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("PJEVO_UNLIMITED_TEST", &id)
+            .env("PJEVO_REVIEWER_ID", &id)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let (_temp, app, mut d) = setup();
+    let c = app.conn.lock().unwrap();
+    let me = create_with_id(&c, true, id);
+    let other = create(&c, true);
+    let b = balance(&c, &me);
+    assert_eq!(b["unlimited"], true);
+    assert_eq!(balance(&c, &other)["unlimited"], false);
+    c.execute(
+        "INSERT INTO credit_ledger(id,owner,at,period,reason,monthly,earned)
+        VALUES('used',?,0,?,'Test',-100,0)",
+        params![me.id, b["period"].as_str()],
+    )
+    .unwrap();
+    let id = uid();
+    let song = d.song.id.clone();
+    let first = play(&c, &me, &song, &id, "start", 0).unwrap();
+    assert_eq!(first["reserved"], 0);
+    assert_eq!(first["available"], 0);
+    PRINCIPAL.sync_scope(me.clone(), || {
+        assert!(authorize(&c, &song, None).is_err());
+        authorize(&c, &song, Some(&id)).unwrap();
+    });
+    play(&c, &me, &song, &id, "end", 12_000).unwrap();
+    assert_eq!(
+        c.query_row(
+            "SELECT plays FROM personal_songs WHERE owner=?",
+            [&me.id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    d.queue();
+    save(&c, &mut d).unwrap();
+    PRINCIPAL
+        .sync_scope(me.clone(), || request(&c, &song))
+        .unwrap();
+    assert_eq!(balance(&c, &me)["reserved"], 0);
+    d.ready();
+    save(&c, &mut d).unwrap();
+    assert_eq!(balance(&c, &me)["available"], 0);
+    assert_eq!(
+        c.query_row(
+            "SELECT COUNT(*) FROM credit_ledger WHERE owner=?",
+            [&me.id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    assert_eq!(
+        play(&c, &other, &song, &uid(), "start", 0).unwrap()["available"],
+        99
+    );
+}
+
+#[test]
+fn self_review_requires_a_local_opt_in_and_rewards_once() {
+    // Keep deployment flags isolated from concurrent tests.
+    let Ok(mode) = std::env::var("PJEVO_SELF_REVIEW_TEST") else {
+        for mode in ["default", "local", "hosted"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("PJEVO_SELF_REVIEW_TEST", mode)
+                .env("PJEVO_ACCOUNTS", "1")
+                .env("PJEVO_REVIEWER_ID", uid())
+                .env_remove("PJEVO_ALLOW_SELF_REVIEW")
+                .env_remove("PJEVO_PUBLIC_ORIGIN");
+            if mode != "default" {
+                child.env("PJEVO_ALLOW_SELF_REVIEW", "1");
+            }
+            if mode == "hosted" {
+                child.env("PJEVO_PUBLIC_ORIGIN", "https://pjevo.test");
+            }
+            assert!(child.status().unwrap().success(), "{mode}");
+        }
+        return;
+    };
+    let (_temp, app, d) = setup();
+    let c = app.conn.lock().unwrap();
+    let me = create_with_id(&c, true, std::env::var("PJEVO_REVIEWER_ID").unwrap());
+    let allowed = mode == "local";
+    PRINCIPAL.sync_scope(me.clone(), || {
+        report(&c, &d, "repair", "v1", &["other".into()], Some(5.), "").unwrap();
+        let own = reports::list(&c, &me.id, false).unwrap();
+        let id = own[0]["id"].as_str().unwrap();
+        let inbox = reports::list(&c, &me.id, true).unwrap();
+        assert_eq!(inbox.as_array().unwrap().len(), usize::from(allowed));
+        for _ in 0..2 {
+            assert_eq!(reports::decide(&c, id, &me.id, true).is_ok(), allowed);
+        }
+        assert_eq!(balance(&c, &me)["earned"], if allowed { 2 } else { 0 });
+        assert_eq!(balance(&c, &me)["monthly"], 100);
+        assert_eq!(reports::list(&c, &me.id, true).unwrap(), json!([]));
+    });
+}
+
+#[test]
+fn guest_merge_moves_rewards_and_pending_holds_without_monthly_topup() {
+    let (_temp, app, d) = setup();
+    let c = app.conn.lock().unwrap();
+    let guest = create(&c, false);
+    let member = create(&c, true);
+    let song = d.song.id.clone();
+    let id = uid();
+    play(&c, &member, &song, &id, "start", 0).unwrap();
+    play(&c, &member, &song, &id, "end", 12000).unwrap();
+    c.execute("INSERT INTO credit_ledger(id,owner,at,period,reason,monthly,earned) VALUES('reward',?,0,'','Test',0,8)",[&guest.id]).unwrap();
+    c.execute(
+        "INSERT INTO preferences VALUES(?,'queue','[\"one\"]'),(?,'queue','[\"two\"]')",
+        [&member.id, &guest.id],
+    )
+    .unwrap();
+    PRINCIPAL
+        .sync_scope(guest.clone(), || request(&c, &song))
+        .unwrap();
+    let tx = c.unchecked_transaction().unwrap();
+    profile::merge(&tx, &guest, &member.id).unwrap();
+    tx.commit().unwrap();
+    assert!(guest.live(&c).is_err());
+    assert_eq!(balance(&c, &member)["available"], 102);
+    assert_eq!(
+        profile::summary(&c, &member).unwrap()["preferences"]["queue"],
+        "[\"one\",\"two\"]"
+    );
+    c.execute("DELETE FROM songs WHERE id=?", [song]).unwrap();
+    assert_eq!(balance(&c, &member)["available"], 107);
+}

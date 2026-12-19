@@ -1,0 +1,304 @@
+.ac-trigger,
+.cp-root .ac-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  background: #ffffff0d;
+  border-radius: 28px;
+  padding: 5px 6px 5px 14px;
+  font-size: 14px;
+  font-weight: 780;
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+  color: var(--accent);
+  height: 42px;
+}
+.ac-trigger span {
+  font-size: 17px;
+  border-radius: 50%;
+  background: #ffffff17;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+}
+.ac-trigger.ac-low {
+  color: #ffd58b;
+}
+.ac-trigger.ac-unlimited,
+.cp-root .ac-trigger.ac-unlimited {
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 17%, transparent);
+}
+.ac-trigger.ac-unlimited svg {
+  filter: drop-shadow(0 0 7px color-mix(in srgb, currentColor 34%, transparent));
+}
+.ac-wallet .ac-infinity {
+  color: var(--accent);
+  font-size: 17px;
+  font-weight: 780;
+}
+.cp-root .ac-stage {
+  height: 34px;
+  padding: 0 12px;
+  color: var(--playing-accent);
+  margin-left: 6px;
+}
+.ac-panel[popover] {
+  position: fixed;
+  inset: 74px var(--gutter) auto auto;
+  margin: 0;
+  width: min(354px, calc(100vw - 24px));
+  max-height: calc(100dvh - 100px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: #1b1c20;
+  color: #fafaf9;
+  box-shadow: 0 18px 70px #0008;
+  border: 1px solid #ffffff15;
+  border-radius: 21px;
+  padding: 18px;
+}
+.ac-panel,
+.cp-root .ac-panel {
+  font:
+    600 14px/1.5 'Manrope Variable',
+    system-ui,
+    sans-serif;
+  letter-spacing: normal;
+}
+.cp-root .ac-panel.ac-singing {
+  color: #fafaf9;
+  --accent: var(--playing-accent);
+}
+.ac-panel :is(fieldset, form) {
+  border: 0;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.ac-panel .ac-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.ac-panel .ac-head {
+  font-size: 17px;
+  margin-bottom: 12px;
+}
+.ac-panel .ac-head strong {
+  flex: 1;
+}
+.ac-panel .ac-wallet {
+  background: #ffffff08;
+  padding: 14px 16px;
+  border-radius: 15px;
+  display: grid;
+  gap: 6px;
+}
+.ac-wallet strong {
+  font-size: 26px;
+  color: var(--accent);
+}
+.ac-wallet .ac-row:first-child {
+  justify-content: flex-start;
+}
+.ac-wallet progress {
+  width: 100%;
+  height: 7px;
+  accent-color: var(--accent);
+}
+.ac-panel p,
+.ac-panel small {
+  display: block;
+  color: #b9bbc3;
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ac-panel .ac-warning {
+  font-size: 12px;
+  color: #ffd58b;
+  text-align: center;
+  padding: 5px 0;
+}
+.ac-panel .ac-codes {
+  font-size: 12px;
+  user-select: all;
+  display: grid;
+  gap: 7px;
+}
+.ac-panel button,
+.cp-root .ac-panel button,
+.ac-panel a {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  border-radius: 11px;
+  padding: 6px 10px;
+  background: #ffffff0c;
+  font-size: 13px;
+  font-weight: 730;
+}
+.ac-panel button:hover,
+.cp-root .ac-panel button:hover,
+.ac-panel button[aria-pressed='true'] {
+  background: #ffffff20;
+}
+.ac-panel button.ac-main,
+.cp-root .ac-panel button.ac-main {
+  background: var(--accent);
+  color: #141615;
+}
+.ac-panel button.ac-nav {
+  justify-content: flex-start;
+  background: transparent;
+}
+.ac-panel button.ac-nav svg:last-child {
+  margin-left: auto;
+}
+.ac-panel button.ac-danger {
+  color: #ffaaa4;
+}
+.ac-panel input,
+.cp-root .ac-panel input {
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid #ffffff20;
+  background: #101112;
+  width: 100%;
+  color: white;
+  font-size: 14px;
+}
+.ac-issue {
+  background: #ffffff08;
+  padding: 12px;
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.ac-issue > p {
+  margin-top: 6px;
+  color: #efeff1;
+}
+.ac-panel .ac-listen,
+.cp-root .ac-panel .ac-listen {
+  width: 100%;
+  margin-top: 10px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.ac-listen small {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+}
+.ac-decide {
+  margin-top: 8px;
+}
+.ac-decide button {
+  flex: 1;
+}
+.ac-decide button:first-child svg {
+  color: #bcf69d;
+}
+.ac-decide button:last-child svg {
+  color: #ffaba5;
+}
+.ac-audition {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.ac-versions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  background: #0004;
+  padding: 3px;
+  border-radius: 12px;
+}
+.ac-versions button,
+.cp-root .ac-versions button {
+  background: transparent;
+  min-height: 31px;
+  border-radius: 9px;
+}
+.ac-versions button:disabled {
+  opacity: 0.4;
+}
+.ac-panel .ac-versions button[aria-pressed='true'],
+.cp-root .ac-panel .ac-versions button[aria-pressed='true'] {
+  background: var(--accent);
+  color: #151617;
+}
+.ac-audition select {
+  background: #ffffff0f;
+  color: inherit;
+  padding: 5px;
+  border: none;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+}
+.ac-line {
+  min-height: 3em;
+  font-weight: 750;
+  text-wrap: pretty;
+}
+.ac-sung {
+  color: var(--accent);
+}
+.ac-panel .ac-audition input[type='range'],
+.cp-root .ac-panel .ac-audition input[type='range'] {
+  accent-color: var(--accent);
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  cursor: pointer;
+  min-width: 0;
+}
+.ac-toast {
+  position: fixed;
+  bottom: 115px;
+  right: var(--gutter);
+  padding: 10px 16px;
+  border-radius: 22px;
+  background: #212225;
+  color: var(--accent);
+  font-size: 13px;
+  z-index: 60;
+}
+@media (max-width: 700px) {
+  .ac-trigger span {
+    display: none;
+  }
+  .ac-trigger,
+  .cp-root .ac-stage {
+    padding: 0 9px;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .cp-root .ac-stage {
+    margin: 0;
+    height: 30px;
+  }
+  .top:has(.ac-trigger) .search {
+    flex: 1;
+  }
+  .ac-panel[popover] {
+    inset: 65px 12px auto auto;
+    max-height: calc(100dvh - 145px);
+  }
+}

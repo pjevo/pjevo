@@ -1,0 +1,553 @@
+import { librarian, price } from './account'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  X,
+  ExternalLink,
+  LoaderCircle,
+  FileMusic,
+  Plus,
+  FolderUp,
+  Search,
+  Trash2,
+  Play,
+  Sparkles,
+  Check,
+} from 'lucide-react'
+import Feedback, { repairVersion, type Repair } from './Feedback'
+import { queueStatus } from './Preparation'
+import type { Song, Details, Line } from './types'
+import { api, canRetrySource, hasSyncedReplacement, send, videoLink, type Modal, type Page } from './api'
+type Props = {
+  repair?: Repair
+  tryFix: (song: Song) => void
+  astra: boolean
+  localOnly: boolean
+  canAcquire: boolean
+  hosted: boolean
+  modal: Modal
+  open: (m: Modal) => void
+  close: () => void
+  go: (page: Page) => void
+  refresh: () => Promise<void>
+  notify: (msg: string) => void
+  queueRequest: (song: Song) => void
+  play: (s: Song) => void
+  remove: (s: Song) => void
+}
+export default function Dialogs({
+  repair,
+  tryFix,
+  astra,
+  localOnly,
+  canAcquire,
+  hosted,
+  modal,
+  open,
+  close,
+  go,
+  refresh,
+  notify,
+  queueRequest,
+  play,
+  remove,
+}: Props) {
+  const song = 'song' in modal ? modal.song : undefined
+  const [error, setError] = useState(''),
+    [busy, setBusy] = useState(''),
+    [check, setCheck] = useState(false),
+    [name, setName] = useState('')
+  const [details, setDetails] = useState<Details>(),
+    [review, setReview] = useState<Line[]>(),
+    [confirm, setConfirm] = useState(false)
+  const [editingDetails, setEditingDetails] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const d = dialog.current!
+    d.showModal()
+    return () => d.close()
+  }, [])
+  const revision = repairVersion(repair)
+  const syncedReplacement = details && hasSyncedReplacement(details)
+  // Keep the original text for the manual review's stale-edit check.
+  const reviewing = !!review || busy === 'Reviewing'
+  useEffect(() => {
+    if (modal.type !== 'details' || reviewing) return
+    const request = new AbortController()
+    api<Details>('songs/' + modal.song.id, { cache: 'no-store', signal: request.signal })
+      .then((fresh) => {
+        if (!request.signal.aborted) setDetails(fresh)
+      })
+      .catch((e) => {
+        if (!request.signal.aborted) setError(e.message)
+      })
+    return () => request.abort()
+  }, [modal.type, song?.id, revision, reviewing])
+  function run(task: string, fn: () => Promise<void>) {
+    if (busy) return
+    setBusy(task)
+    setError('')
+    fn()
+      .catch((e) => setError(e.message))
+      .finally(() => setBusy(''))
+  }
+  const label =
+    modal.type === 'request'
+      ? 'Request a song'
+      : modal.type === 'import'
+        ? song
+          ? 'Attach audio'
+          : 'Import music'
+        : modal.type === 'details'
+          ? 'Song details'
+          : modal.type === 'acquire'
+            ? 'Process recording'
+            : hosted ? 'Hosted library' : 'Local library'
+  const save = async (msg: string) => {
+    await refresh()
+    close()
+    notify(msg)
+  }
+  const cloud = canAcquire && !!song?.externalId && !canRetrySource(song)
+  const source = song?.catalogSource === 'video' ? 'video catalog' : 'music catalog'
+  const fields = (
+    <>
+      <label>
+        Title
+        <input
+          maxLength={250}
+          name="title"
+          defaultValue={song?.title}
+          placeholder="Use the file title"
+        />
+      </label>
+      <label>
+        Artist
+        <input
+          maxLength={250}
+          name="artist"
+          defaultValue={song?.artist === 'Unknown artist' ? '' : song?.artist}
+          placeholder="Artist name"
+        />
+      </label>
+    </>
+  )
+  const rights = (
+    <label className="check">
+      <input type="checkbox" checked={check} onChange={(e) => setCheck(e.target.checked)} />
+      <span>
+        I have permission from the provider and rights holders to retrieve and process this
+        recording.
+      </span>
+    </label>
+  )
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const body = new FormData(e.currentTarget)
+    run('Saving', async () => {
+      if (modal.type === 'details' && song) {
+        await send(
+          'songs/' + song.id,
+          { title: body.get('title'), artist: body.get('artist') },
+          'PATCH',
+        )
+        await save('Song updated')
+        return
+      }
+      let item: Song
+      if (modal.type === 'request')
+        item = await send('requests', { url: body.get('url'), acquire: check })
+      else if (modal.type === 'acquire' && song)
+        item = await send('songs/' + song.id + '/retry', { acquire: cloud && check })
+      else {
+        if (song) body.set('requestId', song.id)
+        const lrc = body.get('lrc') as File
+        if (lrc?.size) body.set('lyrics', await lrc.text())
+        body.delete('lrc')
+        if (!(body.get('cover') as File)?.size) body.delete('cover')
+        item = await api('import', { method: 'POST', body })
+      }
+      await refresh()
+      if (item.status === 'ready') {
+        if (modal.type === 'import') go('Songs')
+        else close()
+        notify('Already in your library')
+        return
+      }
+      queueRequest(item)
+      if (modal.type === 'import') go('Requests')
+      else close()
+      notify(item.status === 'requested' ? 'Song requested' : hosted ? 'Queued for processing' : 'Processing on this device')
+    })
+  }
+  function submitBtn(text: string, disabled = false) {
+    return (
+      <button type="submit" className="btn primary full" disabled={!!busy || disabled}>
+        {busy === 'Saving' && <LoaderCircle className="spin" />}
+        {text}
+      </button>
+    )
+  }
+  function tryReview() {
+    run('Reviewing', async () => {
+      const r = await send<{ lyrics: Line[] }>('songs/' + song!.id + '/review')
+      setReview(r.lyrics)
+    })
+  }
+  function apply() {
+    run('Updating', async () => {
+      const fresh = await api<Details>('songs/' + song!.id)
+      if (JSON.stringify(fresh.lyrics) !== JSON.stringify(details?.lyrics))
+        throw Error('Lyrics have changed. Reopen this song and run a new review.')
+      const updated = await send<Details>('songs/' + song!.id, { lyrics: review }, 'PATCH')
+      window.dispatchEvent(new CustomEvent('pjevo:lyrics', { detail: updated }))
+      await save('Lyric edits saved')
+    })
+  }
+  const preview = review
+    ?.map((l, i) => ({ before: details?.lyrics[i]?.text, after: l.text }))
+    .filter((l) => l.before !== l.after)
+  function row(s: Song, actions?: ReactNode) {
+    return (
+      <div className="queueItem" key={s.id}>
+        <button
+          className="rowTitle grow"
+          onClick={() => (s.status === 'ready' ? play(s) : go('Requests'))}
+        >
+          {s.cover && <img className="art" alt="" src={s.cover} />}
+          <div className="info">
+            <strong>{s.title}</strong>
+            <small
+              className={
+                s.status === 'processing' ? 'pending' : s.status === 'failed' ? 'issue' : ''
+              }
+            >
+              {queueStatus(s)}
+            </small>
+            {s.status === 'processing' && (
+              <div className="queueMeter">
+                <i style={{ width: (s.progress ?? 0) + '%' }} />
+              </div>
+            )}
+          </div>
+        </button>
+        {actions}
+      </div>
+    )
+  }
+  const content = (
+    <div className="inside">
+      <div className="between">
+        <h2 id="modalHeading">{label}</h2>
+        <button className="icon" aria-label="Close dialog" onClick={close}>
+          <X />
+        </button>
+      </div>
+      {modal.type === 'request' && hosted && (
+        <button className="btn primary" onClick={() => open({ type: 'import' })}>
+          <FolderUp /> Import audio
+        </button>
+      )}
+      {modal.type === 'request' && !hosted && (
+        <>
+          <form onSubmit={submit}>
+            <label>
+              Song or video link
+              <input
+                autoFocus
+                type="url"
+                required
+                name="url"
+                placeholder="Paste a link from your catalog"
+                defaultValue={modal.url}
+              />
+            </label>
+            {localOnly ? (
+              <p>Save the song ID locally. You can attach your recording from Requests.</p>
+            ) : (
+              <p>
+                Save the request now and attach your own recording later. To start retrieval
+                immediately, confirm permission below.
+              </p>
+            )}
+            {canAcquire && rights}
+            {submitBtn(check ? price('Request and retrieve') : 'Request song')}
+          </form>
+          <div className="two">
+            {!localOnly && (
+              <button className="btn" onClick={() => go('Explore')}>
+                <Search />
+                Explore
+              </button>
+            )}
+            <button className="btn" onClick={() => open({ type: 'import' })}>
+              <FolderUp />
+              Import audio
+            </button>
+          </div>
+        </>
+      )}
+      {modal.type === 'import' && (
+        <form onSubmit={submit}>
+          <label className="file">
+            <FileMusic size={30} />
+            <span>{name || 'Choose an audio file'}</span>
+            <small>MP3, WAV, FLAC, M4A, Ogg or WebM · 150 MB · 20 min</small>
+            <input
+              type="file"
+              name="file"
+              aria-label="Audio file"
+              required
+              accept="audio/*,.webm,.m4a,.mp4"
+              onChange={(e) => setName(e.target.files?.[0]?.name || '')}
+            />
+          </label>
+          <div className="two">{fields}</div>
+          <label>
+            Timed lyrics <small>Optional .lrc</small>
+            <input type="file" name="lrc" accept=".lrc,.txt" />
+          </label>
+          <label>
+            Cover art <small>Optional</small>
+            <input type="file" name="cover" accept="image/jpeg,image/png,image/webp" />
+          </label>
+          <p>
+            Use audio you own or can process. Pjevo separates the vocals and can draft missing
+            lyrics.
+          </p>
+          {submitBtn(price('Create karaoke mix'))}
+        </form>
+      )}
+      {modal.type === 'acquire' && song && (
+        <form onSubmit={submit}>
+          <h3>{song.title}</h3>
+          {cloud ? (
+            <>
+              <p>
+                Pjevo will try to retrieve the track from the {source} and save the audio in your library.
+                If the source is unavailable, you can still attach a local audio file.
+              </p>
+              {rights}
+            </>
+          ) : (
+            <p>Retry processing with the existing audio file.</p>
+          )}
+          {submitBtn(
+            cloud ? price('Retrieve and process') : price('Retry processing'),
+            cloud && !check,
+          )}
+        </form>
+      )}
+      {modal.type === 'details' && song && (
+        <>
+          {song.status === 'ready' && (
+            <div className="detailsTrack">
+              {row(
+                song,
+                <button className="circle" aria-label="Play song" onClick={() => play(song)}>
+                  <Play size={16} />
+                </button>,
+              )}
+            </div>
+          )}
+          {song.status === 'ready' && (
+            <Feedback
+              astra={astra}
+              song={song}
+              repair={repair}
+              onTryFix={() => tryFix(song)}
+              onSubmitted={(receipt) => {
+                void refresh()
+                if (editingDetails || review || busy) return
+                close()
+                notify(receipt)
+              }}
+              onUpdated={() => void refresh()}
+            />
+          )}
+          {canAcquire && song.externalId && (
+            <a
+              className="out"
+              target="_blank"
+              rel="noreferrer"
+              href={videoLink(song.externalId, song.catalogSource)}
+            >
+              {song.requestedExternalId ? 'Open alternate recording in the' : 'Open in the'} {source}{' '}
+              <ExternalLink size={14} />
+            </a>
+          )}
+          {librarian() && (
+            <form onSubmit={submit} onChange={() => setEditingDetails(true)}>
+              <div className="two">{fields}</div>
+              <button className="btn compact" disabled={!!busy}>
+                Save details
+              </button>
+            </form>
+          )}
+          {librarian() && astra && details?.lyrics.length ? (
+            <div className="review">
+              <h3>
+                <Sparkles size={17} /> Review lyrics
+              </h3>
+              {details.lyricsDraft && (
+                <p>Local transcription draft. Check the words and timing in the player.</p>
+              )}
+              <p>
+                Send the lyric text to GPT-6.3 Astra using the Codex CLI signed in on this Mac.
+                Uses your Codex allowance. You can preview punctuation and capitalization edits
+                before saving.
+              </p>
+              {!review ? (
+                <button className="btn compact" disabled={!!busy} onClick={tryReview}>
+                  {busy === 'Reviewing' ? (
+                    <>
+                      <LoaderCircle className="spin" />
+                      Reviewing…
+                    </>
+                  ) : (
+                    'Review with Codex'
+                  )}
+                </button>
+              ) : preview?.length ? (
+                <>
+                  <p>{preview.length} proposed changes</p>
+                  <div className="changes">
+                    {preview.map((p, i) => (
+                      <div key={i}>
+                        <del>{p.before}</del>
+                        <span>{p.after}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex">
+                    <button disabled={!!busy} className="btn primary compact" onClick={apply}>
+                      <Check />
+                      Apply edits
+                    </button>
+                    <button className="btn compact" onClick={() => setReview(undefined)}>
+                      Discard
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p>No changes suggested.</p>
+              )}
+            </div>
+          ) : null}
+          {(details?.credit || details?.transcriptionModel || details?.repairCredit) && (
+            <details>
+              <summary>Recording credits</summary>
+              {!syncedReplacement && details.credit && <p>{details.credit}</p>}
+              {!syncedReplacement &&
+                details.transcriptionModel &&
+                !details.credit?.includes(details.transcriptionModel) && (
+                  <p>Local transcription · {details.transcriptionModel}</p>
+                )}
+              {details.repairCredit && <p>{details.repairCredit}</p>}
+            </details>
+          )}
+          {librarian() && song.status !== 'processing' && (
+            <div className="danger">
+              {confirm && (
+                <p>
+                  Delete this entry and all its local audio and lyrics? This cannot be undone.
+                </p>
+              )}
+              <button
+                className="btn compact"
+                disabled={!!busy}
+                onClick={() => {
+                  if (!confirm) {
+                    setConfirm(true)
+                    return
+                  }
+                  run('Remove', async () => {
+                    await api('songs/' + song.id, { method: 'DELETE' })
+                    remove(song)
+                    await save('Removed from library')
+                  })
+                }}
+              >
+                <Trash2 />
+                {confirm ? 'Confirm removal' : 'Remove from library'}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {modal.type === 'about' && (
+        <>
+          {hosted || (!canAcquire && !localOnly) ? (
+            <p>
+              {hosted && 'Your library and recordings are stored on the Pjevo server. '}
+              {!localOnly && 'Your browser sends searches to the configured catalog. '}
+              Import audio to prepare a karaoke mix.
+            </p>
+          ) : (
+            <>
+          <p>
+            Pjevo runs on this computer. Your songs, separated vocals, lyric timings and
+            request history stay in the local library. Queue choices help suggest what to sing
+            next for everyone using this library. This browser remembers your queue and mixer
+            preferences.
+          </p>
+          <h3>Local processing</h3>
+          <p>
+            Two MDX-Net models separate lead vocals, backing vocals and instruments. Whisper
+            large-v3 turbo can draft missing lyrics. Both run on this Mac.
+          </p>
+          {localOnly ? (
+            <p>
+              Offline mode is on. The catalog, remote artwork, downloads and Codex reviews are
+              disabled.
+            </p>
+          ) : (
+            <>
+              <h3>Connected features</h3>
+              <p>
+                The catalog provides song and video search, charts and
+                artwork. If local queue history has no more matches, Pjevo looks up related
+                songs by video ID or title and artist. For downloads it checks the catalog and
+                LRCLIB for timed or plain lyrics.
+                {astra &&
+                  ' For wrong or missing lyrics, GPT-6.3 Astra can review text online. Audio and feedback notes stay local.'}
+              </p>
+            </>
+          )}
+            </>
+          )}
+          <a className="out" target="_blank" rel="noreferrer" href="/brand">
+            Brand guide and assets <ExternalLink size={14} />
+          </a>
+          <div className="between">
+            <button className="btn primary" onClick={() => open({ type: 'import' })}>
+              <Plus />
+              Import music
+            </button>
+            <a className="out" target="_blank" rel="noreferrer" href="https://pjevo.com/">
+              pjevo.com <ExternalLink size={14} />
+            </a>
+          </div>
+        </>
+      )}
+      {error && (
+        <div role="alert" className="err">
+          {error}
+        </div>
+      )}
+    </div>
+  )
+  return (
+    <dialog
+      ref={dialog}
+      className="modal"
+      aria-labelledby="modalHeading"
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === dialog.current) close()
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      {content}
+    </dialog>
+  )
+}
