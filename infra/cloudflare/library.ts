@@ -373,6 +373,7 @@ export function remove(db: DB, s: Doc) {
     settle(db, j.id, false)
     db.del("jobs", j.id)
   }
+  // Imported songs have a checksum receipt in the migrated scope.
   for (const name of ["song", "cover", "source", "sheet", "migrated", "savedRequests"]) db.del(name, s.id)
   for (const key of [s.externalId, s.requestedExternalId]) if (key) db.del("recordings", key)
   if (s.sourceKey) db.del("uploads", s.sourceKey)

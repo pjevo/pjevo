@@ -39,7 +39,6 @@ import {
 import { MusicBrainz, clearMusic, queueMusic, withMusic } from "./musicbrainz.ts"
 import { Scheduler, cancellationStatus, listing } from "./jobs.ts"
 import { MAX, MB, upload, collect } from "./objects.ts"
-import { migrate } from "./migration.ts"
 
 export class API {
   catalog: Catalog
@@ -60,7 +59,6 @@ export class API {
       q = url.searchParams,
       path = url.pathname,
       method = req.method
-    if (path.startsWith("/processor/v2/migrate/")) return migrate(db, req, path.slice("/processor/v2/migrate/".length))
     if (path.startsWith("/processor/v2/"))
       return this.scheduler.processor(req, req.headers.get("X-Worker-ID")!, path.slice(14))
     const get = method === "GET",

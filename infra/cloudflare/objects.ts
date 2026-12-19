@@ -122,23 +122,3 @@ export function download(db: DB, file: Asset, req: Request) {
     init,
   )
 }
-
-export async function checkStems(db: DB, files: Files, duration: number) {
-  await Promise.all(
-    Object.values(files).map(async (f) => {
-      const head = await db.env.LIBRARY.get(f.parts[0].key, { range: { offset: 0, length: 42 } })
-      check(head, "Missing upload")
-      const v = new DataView(await head.arrayBuffer())
-      check(
-        v.byteLength === 42 &&
-          v.getUint32(0) === 0x664c6143 &&
-          (v.getUint8(4) & 127) === 0 &&
-          v.getUint32(18) >>> 12 === 44100 &&
-          ((v.getUint32(18) >>> 9) & 7) === 1 &&
-          Math.abs(v.getUint32(22) / 44100 - duration) < 0.1,
-        "Invalid stem",
-        422,
-      )
-    }),
-  )
-}

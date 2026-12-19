@@ -1,7 +1,7 @@
 import { musicList, queueMusic } from "./musicbrainz.ts"
-import { type Doc, DB, check, id, valid, ok, body, song, lines, text, Problem, singerParts } from "./state.ts"
+import { type Doc, DB, check, id, valid, ok, body, song, lines, text, Problem } from "./state.ts"
 import { type Catalog, Retry, artistNames, musicText } from "./catalog.ts"
-import { type Asset, type Files, upload, collect, download, MAX, MB, publish, keys, checkStems } from "./objects.ts"
+import { type Asset, type Files, upload, collect, download, MAX, MB, publish, keys } from "./objects.ts"
 import { type Version, version, publishVersion, decision, summary } from "./library.ts"
 import { settle } from "./wallet.ts"
 
@@ -445,7 +445,23 @@ export class Scheduler {
       }
       const duration = job.repair ? song(db, job.songId).duration : p.duration
       check(Number.isFinite(duration) && duration > 0 && duration <= 1200)
-      await checkStems(db, files, duration)
+      await Promise.all(
+        Object.values(files).map(async (f) => {
+          const head = await db.env.LIBRARY.get(f.parts[0].key, { range: { offset: 0, length: 42 } })
+          check(head, "Missing upload")
+          const v = new DataView(await head.arrayBuffer())
+          check(
+            v.byteLength === 42 &&
+              v.getUint32(0) === 0x664c6143 &&
+              (v.getUint8(4) & 127) === 0 &&
+              v.getUint32(18) >>> 12 === 44100 &&
+              ((v.getUint32(18) >>> 9) & 7) === 1 &&
+              Math.abs(v.getUint32(22) / 44100 - duration) < 0.1,
+            "Invalid stem",
+            422,
+          )
+        }),
+      )
       db.tx(() => this.finish(leased(), files, p, duration))
     } else if (op === "fail") db.tx(() => retry(db, leased(), undefined, "ready"))
     else if (op === "progress") {
@@ -497,7 +513,30 @@ export class Scheduler {
       delete v.files.doubles
       delete v.files.harmony
     }
-    if (p.singers) v.singers = singerParts(p.singers, duration)
+    if (p.singers) {
+      const { count, segments } = p.singers
+      check(
+        Number.isInteger(count) &&
+          count >= 1 &&
+          count <= 32 &&
+          Array.isArray(segments) &&
+          segments.length < 10000,
+      )
+      check(
+        segments.every(
+          (x: Doc) =>
+            Number.isInteger(x.singer) &&
+            x.singer >= 1 &&
+            x.singer <= count &&
+            Number.isFinite(x.start) &&
+            x.start >= 0 &&
+            Number.isFinite(x.end) &&
+            x.end > x.start &&
+            x.end <= duration + 1,
+        ),
+      )
+      v.singers = { count, segments }
+    }
     const original = sheet?.lyrics
       ?.filter((l: Doc) => l.start < duration)
       .map((l: Doc) => ({ ...l, end: Math.min(duration, l.end) }))

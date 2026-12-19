@@ -47,7 +47,6 @@ jobs:
           PJEVO_PROVIDER_SERVICES: ${{ secrets.PROVIDER_SERVICES }}
           PJEVO_MUSICBRAINZ: ${{ vars.PJEVO_MUSICBRAINZ }}
           PJEVO_REVIEWER_ID: ${{ secrets.PJEVO_REVIEWER_ID }}
-          PJEVO_MIGRATION_WINDOW: ${{ secrets.PJEVO_MIGRATION_WINDOW }}
           PJEVO_PUBLIC_ORIGIN: https://pjevo.com
         run: |
           test -n "$PJEVO_PROVIDER_SERVICES"
