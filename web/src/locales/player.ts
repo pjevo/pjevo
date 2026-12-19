@@ -29,6 +29,8 @@ export default {
   'Press play to start audio.': 'Pritisni gumb za reprodukciju da pokreneš zvuk.',
   'Playback interrupted. Check your connection and try again.':
     'Reprodukcija je prekinuta. Provjeri vezu i pokušaj ponovno.',
+  'Couldn’t load a part. Mute it and turn it back up to retry.':
+    'Nije moguće učitati dionicu. Utišaj je pa ponovno pojačaj za novi pokušaj.',
   'Song changed. Reopen this song to refresh.':
     'Pjesma se promijenila. Ponovno je otvori za osvježavanje.',
   'Song details unavailable': 'Podaci o pjesmi nisu dostupni',

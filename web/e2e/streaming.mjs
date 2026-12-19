@@ -19,7 +19,9 @@ function tone(name, hz, block) {
     '-f',
     'lavfi',
     '-i',
-    `sine=frequency=${hz}:duration=${duration}`,
+    name === 'dense'
+      ? `anoisesrc=color=pink:duration=${duration}:sample_rate=44100:seed=${hz}`
+      : `sine=frequency=${hz}:duration=${duration}`,
     '-ar',
     '44100',
     '-ac',
@@ -40,6 +42,7 @@ try {
   files['/backing.flac'] = tone('backing', 369, 4096)
   files['/band.flac'] = tone('band', 440, 4608)
   files['/second.flac'] = files['/lead.flac']
+  files['/dense.flac'] = tone('dense', 311, 4608)
 } finally {
   rmSync(work, { recursive: true, force: true })
 }
@@ -54,7 +57,7 @@ const songs = ['first', 'second'].map((id) => ({
   hasLyrics: false,
   cover: null,
 }))
-async function run(engine) {
+async function run(engine, muted = false) {
   const browser = await engine.launch({ headless: true })
   try {
     const page = await browser.newPage({ serviceWorkers: 'block', reducedMotion: 'reduce' })
@@ -62,29 +65,35 @@ async function run(engine) {
     const errors = []
     const requests = []
     page.on('pageerror', (e) => errors.push(e.message))
-    await page.addInitScript(() => {
+    await page.addInitScript((muted) => {
       Object.defineProperty(navigator, 'mediaSession', { value: undefined })
+      if (!muted) localStorage.setItem('pjevo.level.0', '100')
       window.starts = []
       const start = AudioBufferSourceNode.prototype.start
       AudioBufferSourceNode.prototype.start = function (when, offset, duration) {
-        window.starts.push({ when, offset, duration, length: this.buffer.duration })
+        const latency =
+          performance.now() - window.changed + (when - this.context.currentTime) * 1000
+        window.starts.push({ when, offset, duration, latency, length: this.buffer.duration })
         return start.call(this, when, offset, duration)
       }
       window.held = 0
       window.cancelled = 0
       const request = window.fetch
       window.fetch = async (input, init) => {
+        if (String(input).endsWith('lead.flac') && muted)
+          await new Promise((resolve) => setTimeout(resolve, 35))
         if (window.fail && String(input).endsWith('lead.flac')) {
           window.fail = false
           return new Response(null, { status: 503 })
         }
         if (
           window.hold &&
-          String(input).endsWith('.flac') &&
+          String(input).endsWith(muted ? 'lead.flac' : '.flac') &&
           !String(input).endsWith('second.flac')
         ) {
-          window.held++
           const signal = init.signal
+          signal.throwIfAborted()
+          window.held++
           await new Promise((resolve, reject) => {
             window.release.push(resolve)
             signal.addEventListener(
@@ -97,9 +106,16 @@ async function run(engine) {
             )
           })
         }
-        return request(input, init)
+        const resp = await request(input, init)
+        // Simulate 10 Mbps for the new channel, on top of the 35 ms per request.
+        if (String(input).endsWith('lead.flac') && muted && resp.status === 206) {
+          const n = Number(resp.headers.get('content-length'))
+          if (!n) throw Error('missing length')
+          await new Promise((resolve) => setTimeout(resolve, n / 1250))
+        }
+        return resp
       }
-    })
+    }, muted)
     await page.route('**/*', (route) => {
       const req = route.request()
       const url = new URL(req.url())
@@ -127,7 +143,7 @@ async function run(engine) {
         })
       if (p === '/api/songs/second')
         return reply({ ...songs[1], lyrics: [], audio: { original: '/second.flac' } })
-      const file = files[p]
+      const file = files[muted && p === '/lead.flac' ? '/dense.flac' : p]
       if (file) {
         const match = /^bytes=(\d+)-(\d+)$/.exec(req.headers().range ?? '')
         assert.ok(match, 'must use a closed byte range')
@@ -154,11 +170,97 @@ async function run(engine) {
         window.release = []
         window.held = 0
       })
-    await page.goto(origin + '/sing/first')
+    await page.goto(origin + '/sing/first' + (muted ? '?panel=mixer' : ''))
     await button('Play').waitFor()
+    if (muted) {
+      const paths = () => [...new Set(requests.map((r) => r.p))].sort()
+      const change = (name) =>
+        button(name).evaluate((el) => {
+          window.changed = performance.now()
+          el.click()
+        })
+      assert.deepEqual(paths(), ['/backing.flac', '/band.flac'])
+      const initial = requests.reduce((n, r) => n + r.end - r.start, 0)
+      await seek.fill('20')
+      await button('Play').click()
+      await page.waitForFunction(() => window.starts.length >= 6)
+      assert.deepEqual(paths(), ['/backing.flac', '/band.flac'])
+      await hold()
+      await change('Guide')
+      await page.waitForFunction(() => window.held > 0)
+      const before = await clock()
+      await page.waitForFunction(
+        (t) => Number(document.querySelector('.cp-seek').value) > t + 0.3,
+        before,
+      )
+      await change('Karaoke')
+      await page.waitForFunction(() => window.cancelled === 1)
+      await page.evaluate(() => {
+        window.hold = false
+      })
+      await page.waitForFunction(() => Number(document.querySelector('.cp-seek').value) > 21.65)
+      await change('Guide')
+      await page.waitForFunction(() => window.starts.length >= 7)
+      const starts = await page.evaluate(() => window.starts)
+      const late = starts[6]
+      assert.ok(late.latency > 90 && late.latency < 480, 'unmute delay ' + late.latency)
+      assert.ok(late.duration < 1 && late.duration > 0.4)
+      assert.ok(late.offset > 0.05, 'must skip the samples missed while fetching')
+      await page.waitForFunction(() => window.starts.length >= 8)
+      const tail = await page.evaluate(() => window.starts[7])
+      assert.ok(Math.abs(late.when + late.duration - tail.when) < 0.0001)
+      assert.ok(Math.abs(tail.when + tail.duration - starts[0].when - 5.5) < 0.0001)
+      await change('Karaoke')
+      await page.waitForTimeout(100)
+      const leadCount = () => requests.filter((r) => r.p === '/lead.flac').length
+      const count = leadCount()
+      await page.waitForFunction(() => Number(document.querySelector('.cp-seek').value) > 24)
+      assert.equal(leadCount(), count)
+      await change('Instrumental')
+      requests.length = 0
+      await seek.fill('35')
+      await page.waitForFunction(() => Number(document.querySelector('.cp-seek').value) > 35.4)
+      assert.deepEqual(paths(), ['/band.flac'])
+      // An unavailable new stem must not interrupt the instrumental.
+      await page.evaluate(() => {
+        window.fail = true
+      })
+      await change('Guide')
+      await page
+        .getByText(/Couldn’t load a part/)
+        .first()
+        .waitFor()
+      assert.ok(await button('Pause').isVisible())
+      await change('Instrumental')
+      await page
+        .getByText(/Couldn’t load a part/)
+        .first()
+        .waitFor({ state: 'hidden' })
+      await change('Solo lead vocals')
+      await page.waitForFunction(() => Number(document.querySelector('.cp-seek').value) > 36.3)
+      assert.ok(leadCount() > 0)
+      await change('Instrumental')
+      await page.getByRole('slider', { name: 'Instruments', exact: true }).fill('0')
+      await page.waitForTimeout(100)
+      requests.length = 0
+      await seek.fill('7')
+      await page.waitForFunction(
+        () =>
+          Number(document.querySelector('.cp-seek').value) < 9 &&
+          Number(document.querySelector('.cp-seek').value) > 7.3,
+      )
+      assert.deepEqual(paths(), [])
+      const silent = await page.evaluate(() => window.starts.length)
+      await change('Instrumental')
+      await page.waitForFunction((n) => window.starts.length > n, silent)
+      assert.deepEqual(paths(), ['/band.flac'])
+      assert.deepEqual(errors, [])
+      console.log({ browser: engine.name(), initial, unmuteMs: Math.round(late.latency) })
+      return
+    }
     const initial = requests.reduce((n, r) => n + r.end - r.start, 0)
     const full = Object.entries(files).reduce(
-      (n, [p, f]) => n + (p === '/second.flac' ? 0 : f.length),
+      (n, [p, f]) => n + (p === '/second.flac' || p === '/dense.flac' ? 0 : f.length),
       0,
     )
     assert.ok(initial < full / 8, `startup used ${initial}/${full}`)
@@ -224,4 +326,7 @@ async function run(engine) {
     await browser.close()
   }
 }
-for (const engine of [chromium, webkit]) await run(engine)
+for (const engine of [chromium, webkit]) {
+  await run(engine, true)
+  if (!process.env.MUTED_ONLY) await run(engine)
+}

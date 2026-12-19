@@ -24,6 +24,24 @@ export function partLevel(route: PartRoute, inside: boolean, saved: number) {
   return route.ensemble ? saved : 100
 }
 
+// A zero fader can still play a scheduled solo or a guide between turns.
+// Decide for the whole section so a handoff never waits on the network.
+export function needsChannel(
+  route: PartRoute | null,
+  channel: number,
+  saved: number,
+  start: number,
+  end: number,
+) {
+  if (!route || !routesPart(route, channel)) return saved > 0
+  if (route.choice.mode === 'solo')
+    return route.phrases.some((s) => s.start < end && s.end > start)
+  return (
+    partLevel(route, false, saved) > 0 &&
+    !route.phrases.some((s) => s.start <= start && s.end >= end)
+  )
+}
+
 // Schedule the same smooth gain envelope after a seek or a live mode change.
 export function routeVocal(
   gain: AudioParam,

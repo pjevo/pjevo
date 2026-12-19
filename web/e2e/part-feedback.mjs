@@ -44,9 +44,11 @@ async function run(engine, discovery) {
       reducedMotion: 'reduce',
     })
     page.setDefaultTimeout(6000)
-    await page.addInitScript(() =>
-      Object.defineProperty(navigator, 'mediaSession', { value: undefined }),
-    )
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'mediaSession', { value: undefined })
+      // This repair test checks the pitch cache, so include the lead in the mix.
+      localStorage.setItem('pjevo.level.0', '25')
+    })
     if (discovery)
       await page.addInitScript(() => {
         // A saved group and the same recording queued for another performance.

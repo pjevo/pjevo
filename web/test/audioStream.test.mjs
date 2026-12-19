@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { openTrack, readBlock } from '../src/audioStream.ts'
+import { Stem, openTrack, readBlock } from '../src/audioStream.ts'
 
 const path = '/media/song/lead.wav'
 function fixture(t, request) {
@@ -55,9 +55,9 @@ test('authorized PCM requests reuse the prefix, seek directly and stop at EOF', 
     [5.5, 9.5],
     [119, 120],
   ]) {
-    const { clips } = await readBlock([track], start, end, signal)
-    assert.equal(clips[0].start, start)
-    assert.equal(clips[0].buffer.duration, end - start)
+    const { channels } = await readBlock([track], start, end, signal)
+    assert.equal(channels[0][0].start, start)
+    assert.equal(channels[0][0].buffer.duration, end - start)
   }
   assert.equal(requests[0][0], 0)
   for (let i = 1; i < requests.length - 1; i++)
@@ -110,4 +110,36 @@ test('reject a truncated range and suppress late decode completions after skip',
     },
   }
   await assert.rejects(readBlock([track], 0, 4, controller.signal), { name: 'AbortError' })
+})
+
+test('late stems keep their grant, remain in their slot and can be cancelled separately', async (t) => {
+  const calls = []
+  const { signal } = fixture(t, async (url, opts) => {
+    calls.push(url.pathname)
+    assert.equal(opts.headers.get('X-Pjevo-Play'), 'grant')
+    return new Promise((_, reject) => {
+      opts.signal.addEventListener('abort', () => reject(opts.signal.reason))
+    })
+  })
+  const muted = new Stem('/media/song/muted.flac', 'grant', {})
+  const audible = { clip: async () => ({ start: 20, buffer: {} }) }
+  assert.deepEqual(calls, [])
+  const loading = readBlock([muted, undefined, audible], 20, 24, signal)
+  muted.cancelUnless(() => false)
+  const block = await loading
+  assert.deepEqual(calls, ['/media/song/muted.flac'])
+  assert.deepEqual(
+    block.channels.map((channel) => channel.length),
+    [0, 0, 1],
+  )
+  assert.equal(signal.aborted, false)
+})
+
+test('a late stem with a different duration cannot join the mix', async (t) => {
+  const { signal } = fixture(t, async () => new Response(new Uint8Array([0, 1])))
+  const stem = new Stem('/clip.wav', undefined, {
+    decodeAudioData: async () => ({ duration: 41 }),
+  })
+  stem.expectedDuration = 45
+  await assert.rejects(stem.clip(10, 11, signal), /Stems out of sync/)
 })

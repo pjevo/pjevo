@@ -94,7 +94,7 @@ export class Flac {
 
   // Interpolate between known sample positions, narrowing the interval even
   // across a long silent passage. Never read through the song to reach a seek.
-  private async seek(target: number, signal: AbortSignal) {
+  private async seek(target: number, to: number, signal: AbortSignal) {
     let low = { byte: this.first, sample: 0 }
     let high = { byte: this.size, sample: this.samples }
     const probe = 64 * 1024
@@ -103,7 +103,14 @@ export class Flac {
       const fraction = attempt < 4 ? (target - low.sample) / (high.sample - low.sample) : 0.5
       const guess = low.byte + Math.floor((high.byte - low.byte) * fraction)
       const base = Math.max(low.byte, Math.min(guess - probe / 2, high.byte - probe))
-      const bytes = await this.read(base, Math.min(probe, this.size - base), signal)
+      // For a short live unmute, try to include the first playable second
+      // in the first probe. Keep subsequent probes small for variable bitrate.
+      const estimate = ((to - target + this.block) * (this.size - this.first)) / this.samples
+      const length =
+        attempt === 0 && to - target <= this.rate
+          ? Math.max(probe, Math.min(192 * 1024, Math.ceil(estimate) + probe / 2))
+          : probe
+      const bytes = await this.read(base, Math.min(length, this.size - base), signal)
       const frames = this.frames(base, bytes)
       const before = frames.findLast((f) => f.sample <= target)
       const after = frames.find((f) => f.sample > target)
@@ -125,7 +132,7 @@ export class Flac {
     let frames = this.frames(this.base, this.bytes)
     const last = frames.at(-1)
     if (!frames.length || frames[0].sample > from || (last && last.sample + this.rate < from)) {
-      await this.seek(from, signal)
+      await this.seek(from, to, signal)
       frames = this.frames(this.base, this.bytes)
     }
     // Estimate a bounded byte range, then use actual frame positions for

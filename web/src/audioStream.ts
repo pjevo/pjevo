@@ -9,7 +9,21 @@ export type Track = {
   duration: number
   clip: (start: number, end: number, signal: AbortSignal) => Promise<Clip>
 }
-export type AudioBlock = { start: number; end: number; clips: Clip[] }
+// A late unmute can split the current channel into a short opening and
+// the rest of the block. Each piece still uses absolute song times.
+export type Piece = Clip & { from: number; until: number }
+export type AudioBlock = { start: number; end: number; channels: Piece[][] }
+export function audioBlock(
+  start: number,
+  end: number,
+  clips: (Clip | undefined)[],
+): AudioBlock {
+  return {
+    start,
+    end,
+    channels: clips.map((clip) => (clip ? [{ ...clip, from: start, until: end }] : [])),
+  }
+}
 
 // The same grant is required even for a seek probe or a background refill.
 export async function openTrack(
@@ -137,13 +151,69 @@ function pcm(
   }
 }
 
+// Preserve each channel's index even while it has no decoder or samples.
+// A muted channel can relinquish its range without cancelling its siblings.
+export class Stem {
+  private open: (offset: number, signal: AbortSignal) => Promise<Track>
+  private reader?: Track
+  private request?: AbortController
+  private window?: { start: number; end: number }
+  expectedDuration?: number
+  constructor(
+    path: string,
+    ticket: string | undefined,
+    ctx: BaseAudioContext,
+    progress?: { file: AudioDownload; update: () => void },
+  ) {
+    this.open = (offset, signal) => openTrack(path, ticket, ctx, offset, signal, progress)
+  }
+
+  get duration() {
+    return this.reader?.duration
+  }
+
+  cancelUnless(needed: (start: number, end: number) => boolean) {
+    if (this.window && !needed(this.window.start, this.window.end)) this.request?.abort()
+  }
+
+  async clip(start: number, end: number, signal: AbortSignal) {
+    this.request?.abort()
+    const request = new AbortController()
+    this.request = request
+    this.window = { start, end }
+    const active = AbortSignal.any([signal, request.signal])
+    try {
+      const track = this.reader ?? (await this.open(start, active))
+      active.throwIfAborted()
+      if (this.expectedDuration && Math.abs(track.duration - this.expectedDuration) > 0.2)
+        throw new Error('Stems out of sync')
+      this.reader = track
+      const from = Math.min(start, Math.max(0, track.duration - 0.02))
+      const clip = await track.clip(
+        from,
+        Math.min(from + (end - start), track.duration),
+        active,
+      )
+      active.throwIfAborted()
+      return clip
+    } catch (error) {
+      if (!request.signal.aborted) throw error
+    } finally {
+      if (this.request === request) {
+        this.request = undefined
+        this.window = undefined
+      }
+    }
+  }
+}
+
 export async function readBlock(
-  tracks: Track[],
+  tracks: (Track | Stem | undefined)[],
   start: number,
   end: number,
   signal: AbortSignal,
 ): Promise<AudioBlock> {
-  const clips = await Promise.all(tracks.map((track) => track.clip(start, end, signal)))
+  const clips = await Promise.all(tracks.map((track) => track?.clip(start, end, signal)))
   signal.throwIfAborted()
-  return { start, end, clips }
+  return audioBlock(start, end, clips)
 }

@@ -216,8 +216,10 @@ export function useVocalPitches(details: Details | null, block?: AudioBlock) {
       return
     }
     if (!block || !samples) return
-    samples.add(block.clips[0], false)
-    if (input.backing) samples.add(block.clips[1], true)
+    const [lead, backing] = block.channels
+    for (const clip of lead) samples.add(clip, false)
+    if (input.backing) for (const clip of backing) samples.add(clip, true)
+    if (!samples.rate) return
     if (samples.groups.some((group) => group.size < 16) && block.end < (details?.duration ?? 0))
       return
     const controller = new AbortController()

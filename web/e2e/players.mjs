@@ -207,7 +207,12 @@ async function run(engine) {
     assert.deepEqual(await split(2), ['1', '2'])
     await voice(1).selectOption('low')
     await voice(2).selectOption('high')
-    // Pitch analysis runs on the decoded synthetic lead, independently of playback.
+    // The muted lead has not been downloaded yet. Unmute it while paused.
+    assert.equal(
+      await page.locator('.cp-part-jump small').filter({ hasText: '280 Hz' }).count(),
+      0,
+    )
+    await button('Guide').click()
     await pitchReady()
     assert.deepEqual(await split(2), ['2', '1'])
     await roster('low', 'high')
