@@ -3,6 +3,7 @@ import { type Doc, type Actor, DB, admin, check, id, valid, lines, ok, text, son
 import { settle, reserveRequest, settleRequest, reward } from "./wallet.ts"
 import { type Asset, type Files, download, keys, publish } from "./objects.ts"
 import { type Catalog, artistNames, external, musicText } from "./catalog.ts"
+import { cancelOpus, opusAsset, opusDetails, removeOpus } from "./opus.ts"
 
 export type Version = {
   id: string
@@ -36,6 +37,7 @@ export function publishVersion(db: DB, s: Doc, v: Version) {
   // Lyric edits and successful corrections always supersede a prior detection.
   if (v.lyrics.length || v.lyricsEdited || v.singers?.segments?.length) delete v.instrumental
   db.del("instrumentalScan", s.id)
+  if (s.version !== v.id) cancelOpus(db, s.id)
   db.put("version", v.id, v)
   publish(db, v.files)
   Object.assign(s, {
@@ -113,6 +115,7 @@ export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
     ...record,
     ...lyricStatus(selected),
     audio,
+    opus: opusDetails(db, s.id, key),
     vocalSplit:
       files.doubles && files.harmony ? { backing: url("harmony"), doubles: url("doubles") } : undefined,
   }
@@ -123,7 +126,8 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string) {
     check(file, "Missing artwork", 404)
     return download(db, file, req)
   }
-  const m = /^([0-9a-f]{32})-(original|lead|backing|instrumental|harmony|doubles)\.flac$/.exec(path)
+  const pack = /^([0-9a-f]{32})-([0-9a-f]{32})-(low|high)\.opus$/.exec(path)
+  const m = pack || /^([0-9a-f]{32})-(original|lead|backing|instrumental|harmony|doubles)\.flac$/.exec(path)
   check(m, "Missing recording", 404)
   const review = req.headers.get("X-Pjevo-Review"),
     ticket = req.headers.get("X-Pjevo-Play")
@@ -154,9 +158,9 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string) {
       403,
     )
   }
-  const file = version(db, s, m[1]).files[m[2]]
+  const file = pack ? opusAsset(db, pack[1], pack[2], pack[3]) : version(db, s, m[1]).files[m[2]]
   check(file, "Missing recording", 404)
-  // The path includes the immutable version and stem. Revalidate each reuse
+  // The path includes the immutable version and stem or pack generation. Revalidate each reuse
   // after checking the current play, even if the previous play was authorized.
   if (review || !req.headers.has("Range")) return download(db, file, req)
   const etag = '"' + path + '"'
@@ -390,6 +394,7 @@ function parseLrc(value: string) {
 }
 export function remove(db: DB, s: Doc) {
   clearMusic(db, s.id)
+  cancelOpus(db, s.id)
   const files: Files = {}
   for (const name of ["cover", "source"]) {
     const file = db.get<Asset>(name, s.id)
@@ -400,6 +405,7 @@ export function remove(db: DB, s: Doc) {
     .exec("SELECT key,value FROM records WHERE scope='version' AND json_extract(value,'$.songId')=?", s.id)
     .toArray()) {
     db.retire(keys(JSON.parse(String(row.value)).files))
+    removeOpus(db, String(row.key))
     db.del("version", String(row.key))
   }
   for (const j of db.all("jobs").filter((j) => j.songId === s.id)) {

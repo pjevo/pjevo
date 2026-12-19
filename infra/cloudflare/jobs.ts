@@ -5,6 +5,7 @@ import { type Asset, type Files, upload, collect, download, MAX, MB, publish, ke
 import { type Version, version, publishVersion, decision, sharedRequest, summary } from "./library.ts"
 import { settleRequest } from "./wallet.ts"
 import { claimScan, eligibleForDetection, scanInputs } from "./instrumentals.ts"
+import { claimOpus, opusStatus, processOpus } from "./opus.ts"
 
 const leaseTime = 120000
 const outputs = ["original", "lead", "backing", "instrumental", "harmony", "doubles"]
@@ -265,11 +266,15 @@ export class Scheduler {
       if (current(db, j)) db.tx(() => retry(db, j, e instanceof Retry ? e : undefined))
     }
   }
-  claim(worker: string, providers: string[], checkInstrumental: boolean) {
+  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean) {
     const db = this.db,
       now = Date.now()
     const jobs = sorted(db)
-    if (jobs.some((j) => j.worker === worker && j.phase === "leased")) return ok({ idle: true })
+    if (
+      jobs.some((j) => j.worker === worker && j.phase === "leased") ||
+      db.all("opusJob").some((j) => j.worker === worker && j.expires > now) ||
+      db.all("instrumentalScan").some((j) => j.worker === worker && j.expires > now)
+    ) return ok({ idle: true })
     const j = jobs.find(
       (j) =>
         j.phase === "ready" &&
@@ -281,7 +286,8 @@ export class Scheduler {
     )
     if (!j) {
       const scan = checkInstrumental && !jobs.length && claimScan(db, worker, now, leaseTime)
-      return ok(scan || { idle: true })
+      const pack = !scan && opus && claimOpus(db, worker, now, leaseTime)
+      return ok(scan || pack || { idle: true })
     }
     const s = song(db, j.songId),
       sheet = db.get("sheet", s.id)
@@ -335,6 +341,7 @@ export class Scheduler {
   }
   async processor(req: Request, worker: string, path: string) {
     const db = this.db
+    if (path === "opus/status" && req.method === "GET") return opusStatus(db)
     if (path === "events" && req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       const pair = new WebSocketPair()
       for (const old of this.ctx.getWebSockets(worker)) old.close(1000, "Reconnected")
@@ -342,19 +349,21 @@ export class Scheduler {
       return new Response(null, { status: 101, webSocket: pair[0] })
     }
     if (path === "claim" && req.method === "POST") {
-      const { acquisitionProviders = [], checkInstrumental } = await body(req, 4096)
+      const { acquisitionProviders = [], checkInstrumental, opus } = await body(req, 4096)
       check(
         Array.isArray(acquisitionProviders) &&
           acquisitionProviders.length <= 32 &&
           acquisitionProviders.every((id) => typeof id === "string" && /^[a-z][a-z0-9-]{0,47}$/.test(id)),
       )
       db.put("worker", worker, { at: Date.now() })
-      const response = db.tx(() => this.claim(worker, acquisitionProviders, checkInstrumental === true))
+      const response = db.tx(() => this.claim(worker, acquisitionProviders, checkInstrumental === true, opus === 1))
       this.plan(false)
       return response
     }
     const [key, attempt, op, file, index, ...extra] = path.split("/")
     check(valid(key) && valid(attempt) && !extra.length, "Unknown job", 404)
+    if (db.get("opusJob", key)?.attempt === attempt)
+      return processOpus(db, req, worker, leaseTime, key, attempt, op, file, index)
     const leased = () => {
       const j = db.get("jobs", key) ?? db.get("instrumentalScan", key)
       check(

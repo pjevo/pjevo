@@ -94,13 +94,13 @@ async function put(mf, path, headers, bytes, code = 200, checksum = sha(bytes).t
     code,
   )
 }
-async function putOutputs(mf, base) {
+async function putOutputs(mf, base, names = ["original", "lead", "backing", "instrumental"]) {
   const files = {},
     frame = Buffer.alloc(42)
   frame.write("fLaC")
   frame.writeUInt32BE((44100 << 12) + (1 << 9), 18)
   frame.writeUInt32BE(44100 * 20, 22)
-  for (const name of ["original", "lead", "backing", "instrumental"]) {
+  for (const name of names) {
     await put(mf, "/processor/v2/" + base + "output/" + name + "/0", worker, frame)
     files[name] = frame.length
   }
@@ -398,14 +398,14 @@ test("Each withdrawal refunds only its own hold and the last permits a fresh imp
   assert.equal((await a.send("account/balance")).reserved, 10)
 })
 
-async function completeTrack(mf, client, title, result, lyrics) {
+async function completeTrack(mf, client, title, result, lyrics, outputs) {
   const { token } = await client.send("import", {})
   const data = Buffer.from(title)
   await put(mf, "/api/import/" + token + "/file/0", client.headers, data)
   const song = await client.send("import/" + token + "/finish", { title, size: data.length, lyrics })
   const job = await claim(mf)
   const base = job.id + "/" + job.attempt + "/"
-  const files = await putOutputs(mf, base)
+  const files = await putOutputs(mf, base, outputs)
   await json(processor(mf, base + "finish", { files, duration: 20, ...result }))
   return client.send("songs/" + song.id)
 }
@@ -477,6 +477,152 @@ test("Idle processors can classify previously untagged stems once without changi
   await a.send(path, { lyrics: [{ start: 1, end: 3, text: "Voice" }] }, 200, "PATCH")
   await json(processor(mf, pending.id + "/" + pending.attempt + "/finish", { instrumental: true }), 409)
   assert.equal((await a.send(path)).lyricsStage, "ready")
+})
+
+const opusStatus = (mf) => json(mf.dispatchFetch(origin + "/processor/v2/opus/status", { headers: worker }))
+const opusBase = (job) => job.id + "/" + job.attempt + "/"
+const capable = { opus: 1 }
+const slots = ["original", "karaoke", "guide", "instrumental", "lead", "backing"]
+
+// Six aligned sections per rendition of the 20s FLAC fixture. The opt-in
+// native test below exercises the same endpoints using real encoded audio.
+async function putPacks(mf, base, names = slots) {
+  const opus = { v: 1, frames: 960000 }, files = {}
+  for (const tier of ["low", "high"]) {
+    const size = tier === "low" ? 128 : 192
+    const frame = Buffer.alloc(size)
+    frame.write("OggS")
+    frame.write("OpusHead\x01\x02", 28)
+    opus[tier] = Object.fromEntries(names.map((name, i) => [
+      name, { offset: size * 6 * i, sizes: Array(6).fill(size) },
+    ]))
+    const pack = Buffer.concat(Array(6 * names.length).fill(frame))
+    await put(mf, "/processor/v2/" + base + "output/" + tier + "/0", worker, pack)
+    files[tier] = pack.length
+  }
+  return { opus, files }
+}
+
+test("Only capable processors can backfill Opus, with atomic publication and private cache revalidation", async (t) => {
+  const other = { Authorization: "Bearer other." + "b".repeat(64) }
+  const mf = await preview(t, undefined, undefined, {
+    PROCESSORS: JSON.stringify({ mac: key, other: "b".repeat(64) }),
+  })
+  const a = await browser(mf)
+  await register(a)
+  const track = await completeTrack(mf, a, "Legacy", { instrumental: false })
+  const path = "songs/" + track.id
+  const balance = (await a.send("account/balance")).available
+  assert.equal((await mf.dispatchFetch(origin + "/processor/v2/opus/status", { headers: a.headers })).status, 401)
+  assert.equal((await opusStatus(mf)).remaining, 1)
+  assert.equal((await json(processor(mf, "claim"))).idle, true)
+  assert.equal((await json(processor(mf, "claim", { opus: true }))).idle, true)
+  const job = await claim(mf, capable)
+  assert.equal(job.opus, 1)
+  assert.deepEqual(job.inputs, { lead: 42, backing: 42, instrumental: 42 })
+  const base = opusBase(job)
+  assert.equal((await opusStatus(mf)).active, 1)
+  assert.equal((await json(processor(mf, "claim", capable, other))).idle, true)
+  await json(processor(mf, base + "progress", {}, other), 409)
+  await json(processor(mf, base + "progress"))
+  const input = (slot) => mf.dispatchFetch(origin + "/processor/v2/" + base + "input/" + slot, { headers: worker })
+  assert.equal((await input("original")).status, 404)
+  assert.equal((await input("lead")).status, 200)
+  await put(mf, "/processor/v2/" + base + "output/lead/0", worker, Buffer.from("data"), 400)
+  await put(mf, "/processor/v2/" + base + "output/high/19", worker, Buffer.from("data"), 400)
+  const { opus, files } = await putPacks(mf, base)
+  const finish = (manifest = opus, lengths = files) => processor(mf, base + "finish", { opus: manifest, files: lengths })
+  await json(finish({ ...opus, frames: 1 }), 400)
+  await json(finish({ ...opus, low: { ...opus.low, lead: opus.low.original } }), 400)
+  await json(finish({ ...opus, high: { ...opus.high, lead: { offset: 0, sizes: [1] } } }), 400)
+  await json(finish(opus, { ...files, high: files.high - 1 }), 422)
+  assert.equal((await a.send(path)).opus, undefined)
+  const commits = await Promise.all([finish(), finish()])
+  assert.deepEqual(commits.map((r) => r.status).sort(), [200, 409])
+  await json(finish(), 409)
+  assert.equal((await json(processor(mf, "claim", capable))).idle, true)
+  assert.deepEqual(await opusStatus(mf), {
+    total: 1, ready: 1, remaining: 0, active: 0, failed: 0,
+    bytes: files.low + files.high, lowBytes: files.low, highBytes: files.high,
+    karaoke: { count: 1, lowBytes: 768, highBytes: 1152, flacBytes: 84, lowOver5MB: 0 },
+  })
+  assert.equal((await a.send("account/balance")).available, balance)
+  assert.equal((await a.send("songs"))[0].opus, undefined)
+  const detail = await a.send(path)
+  assert.deepEqual(detail.audio, track.audio)
+  const { urls, ...manifest } = detail.opus
+  assert.deepEqual(manifest, opus)
+  const play = { song: track.id, id: "c".repeat(32), elapsed: 0 }
+  const media = (url, headers) => mf.dispatchFetch(origin + url, {
+    headers: { ...a.headers, "X-Pjevo-Play": play.id, Range: "bytes=768-771", ...headers },
+  })
+  assert.equal((await media(urls.low)).status, 403)
+  await a.send("playback", { ...play, action: "start" })
+  const cold = await media(urls.low)
+  assert.equal(cold.status, 206)
+  assert.equal(await cold.text(), "OggS")
+  assert.equal(cold.headers.get("Content-Range"), "bytes 768-771/" + files.low)
+  assert.equal(cold.headers.get("Cache-Control"), "private, no-cache, must-revalidate")
+  assert.equal(cold.headers.get("Vary"), "Cookie, X-Pjevo-Review")
+  const etag = cold.headers.get("ETag")
+  assert.ok(etag)
+  const cached = { "If-None-Match": etag }
+  assert.equal((await media(urls.high, cached)).status, 206)
+  await a.send("playback", { ...play, action: "cancel" })
+  assert.equal((await media(urls.low, cached)).status, 403)
+  play.id = "d".repeat(32)
+  await a.send("playback", { ...play, action: "start" })
+  assert.equal((await media(urls.low, cached)).status, 304)
+  await a.send(path + "/feedback", { rating: "bad", reasons: ["wrong_part"], position: 3 })
+  const repair = await claim(mf, capable)
+  assert.ok(repair.repair)
+  const replacement = await putOutputs(mf, opusBase(repair), ["lead", "backing", "instrumental"])
+  await json(processor(mf, opusBase(repair) + "finish", { files: replacement }))
+  assert.equal((await media(urls.low, cached)).status, 403)
+  assert.equal((await a.send(path)).opus, undefined)
+  assert.equal((await opusStatus(mf)).ready, 0)
+  const again = opusBase(await claim(mf, capable))
+  await json(processor(mf, again + "finish", await putPacks(mf, again)))
+  const next = (await a.send(path)).opus.urls.low
+  assert.notEqual(next, urls.low)
+  assert.equal((await media(next, cached)).status, 206)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
+  await a.send(path + "/feedback/revert", { jobId: repair.id })
+  assert.deepEqual((await a.send(path)).opus.urls, urls)
+  assert.equal((await json(processor(mf, "claim", capable))).idle, true)
+  await a.send(path, {}, 200, "DELETE")
+  assert.equal((await opusStatus(mf)).total, 0)
+})
+
+test("Opus retries are bounded, follow split stems and cannot publish across a version change", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  const extra = ["harmony", "doubles"]
+  const track = await completeTrack(mf, a, "Duet", { instrumental: false }, undefined,
+    ["original", "lead", "backing", "instrumental", ...extra])
+  const path = "songs/" + track.id
+  for (let n = 0; n < 3; n++) {
+    const job = await claim(mf, capable)
+    assert.deepEqual(job.inputs, { lead: 42, backing: 42, instrumental: 42, harmony: 42, doubles: 42 })
+    const base = opusBase(job)
+    await json(processor(mf, base + "fail"))
+    await json(processor(mf, base + "progress"), 409)
+  }
+  assert.equal((await opusStatus(mf)).failed, 1)
+  assert.equal((await json(processor(mf, "claim", capable))).idle, true)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
+  const edit = (text) => a.send(path, { lyrics: [{ start: 1, end: 3, text }] }, 200, "PATCH")
+  await edit("Changed")
+  const stale = opusBase(await claim(mf, capable))
+  const payload = await putPacks(mf, stale, [...slots, ...extra])
+  await edit("Changed again")
+  await json(processor(mf, stale + "finish", payload), 409)
+  assert.equal((await a.send(path)).opus, undefined)
+  const fresh = opusBase(await claim(mf, capable))
+  await json(processor(mf, fresh + "finish", await putPacks(mf, fresh, [...slots, ...extra])))
+  assert.deepEqual((await a.send(path)).opus.low.doubles, payload.opus.low.doubles)
+  assert.equal((await opusStatus(mf)).ready, 1)
 })
 
 test("Chunked upload, lease isolation, commit, media ranges, credits and repair", async (t) => {
@@ -968,7 +1114,7 @@ test(
     })
     for (let i = 0; i < 300; i++) {
       const details = await a.send("songs/" + s.id)
-      if (details.status === "ready") {
+      if (details.status === "ready" && details.opus) {
         assert.equal(details.lyrics[0].text, "Sample")
         assert.equal(details.alignmentModel, "Whisper large-v3 turbo")
         assert.equal(Object.keys(details.audio).length, 4)
@@ -982,6 +1128,18 @@ test(
           const audio = Buffer.from(await res.arrayBuffer())
           assert.equal(audio.toString("ascii", 0, 4), "fLaC")
           assert.ok(audio.length > 42)
+        }
+        assert.equal(details.opus.frames, 96000)
+        for (const tier of ["low", "high"]) {
+          const { offset, sizes } = details.opus[tier].karaoke
+          assert.equal(sizes.length, 2)
+          const res = await mf.dispatchFetch(origin + details.opus.urls[tier], {
+            headers: { ...a.headers, "X-Pjevo-Play": play.id, Range: "bytes=" + offset + "-" + (offset + sizes[0] - 1) },
+          })
+          assert.equal(res.status, 206)
+          const audio = Buffer.from(await res.arrayBuffer())
+          assert.equal(audio.toString("ascii", 28, 36), "OpusHead")
+          assert.equal(audio.length, sizes[0])
         }
         return
       }

@@ -15,7 +15,7 @@ import requests
 import soundfile as sf
 
 from tools.instrumental import is_instrumental
-from workers import acquisition, remote, transfer
+from workers import acquisition, opus, remote, transfer
 
 BLOCK = 8 * 1024**2
 STEMS = ("original", "lead", "backing", "instrumental")
@@ -153,11 +153,32 @@ class Attempt:
             await model.close()
             raise
 
+    async def stream_assets(self, folder):
+        inputs = self.job["inputs"]
+        transfer.check(type(self.job["opus"]) is int and self.job["opus"] == 1)
+        transfer.check(type(inputs) is dict)
+        opus.slots(inputs)  # Reject unknown paths and incomplete stem groups before any I/O.
+        for name, size in inputs.items():
+            transfer.valid_size(name, size)
+        async with asyncio.TaskGroup() as work:
+            for name, size in inputs.items():
+                work.create_task(asyncio.to_thread(self.client.read, self.base + "input/" + name,
+                                                   folder / (name + ".flac"), size))
+        manifest = await opus.encode(folder, inputs, codec)
+        async with asyncio.TaskGroup() as work:
+            uploads = {tier: work.create_task(asyncio.to_thread(
+                self.client.write, self.base + "output/" + tier, folder / tier)) for tier in opus.TIERS}
+        files = {tier: task.result() for tier, task in uploads.items()}
+        await self.client.post(self.base + "finish", files=files, opus=manifest)
+
     async def process(self, folder):
         sheet = self.job.get("sheet") or {}
         repair = self.job.get("repair")
         request = self.job.get("acquire")
         scan = self.job.get("checkInstrumental")
+        if "opus" in self.job:
+            transfer.check(not (repair or request or scan))
+            return await self.stream_assets(folder)
         expected = set(STEMS[:3]) if scan else set(STEMS) if repair else (set() if request else {"source"})
         transfer.check(sum(map(bool, (repair, request, scan))) <= 1)
         transfer.check(set(self.job["inputs"]) == expected)
@@ -307,7 +328,8 @@ async def main():
             try:
                 if shutil.disk_usage(tempfile.gettempdir()).free < 3 * 1024**3:
                     raise OSError("Insufficient scratch space")
-                job = await client.post("claim", acquisitionProviders=list(providers), checkInstrumental=True)
+                job = await client.post("claim", acquisitionProviders=list(providers),
+                                        checkInstrumental=True, opus=1)
                 if not job.get("idle"):
                     attempt = Attempt(client, models, job, providers)
                     try:
