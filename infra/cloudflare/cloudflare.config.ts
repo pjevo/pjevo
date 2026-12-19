@@ -16,8 +16,11 @@ export default defineConfig({
     name: "pjevo",
     compatibilityDate: "2026-12-18",
     entrypoint,
+    workersDev: false,
+    previewUrls: false,
     assets: { runWorkerFirst: true, notFoundHandling: "single-page-application" },
     env: {
+      PJEVO_REVISION: bindings.text(env.GITHUB_SHA ?? "local"),
       ASSETS: bindings.assets(),
       LIBRARY: bindings.r2({ name: "pjevo-library" }),
       PJEVO_PUBLIC_ORIGIN: bindings.secret(),

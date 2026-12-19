@@ -35,60 +35,30 @@ For an optional Chromium check, install Playwright separately with its browser, 
 
 ## Production settings
 
-Keep the Cloudflare API token, account ID, zone ID, Terraform state and credentials outside source control. Use an account with R2 enabled, the correct zone and narrowly scoped access for R2, Worker releases, Durable Objects and custom domains. Set `CLOUDFLARE_API_TOKEN`, `TF_VAR_account_id` and `TF_VAR_zone_id` from a private operator environment. Check for existing resources and DNS records before provisioning. Retain the same protected Terraform state across releases.
+Only [Production](../.github/workflows/production.yml) releases the application. Each push to main checks out the triggering SHA, runs the mock Terraform plans and tests the actual production bundle before reading deployment credentials. The job checks that main is still current. Production runs serialize without interrupting an apply. A manual run on main also releases the latest commit, for example after a credential change. Re-run a failed job to retry the same release. Revert on main to roll back code. Database and bucket contents are independent of code rollback.
 
-```sh
-export TF_VAR_hostname=pjevo.com
-export PJEVO_PUBLIC_ORIGIN="https://$TF_VAR_hostname"
-export CLOUDFLARE_ACCOUNT_ID="$TF_VAR_account_id"
-export PJEVO_APP_SECRETS_FILE="$HOME/.config/pjevo/core/secrets.json"
-# First installation only. The directory must be new.
-python3 infra/cloudflare/credentials.py "$PJEVO_PUBLIC_ORIGIN" "$HOME/.config/pjevo/core"
-```
+The GitHub environment `production` must allow only the main branch. Keep these environment settings out of source and out of pull request jobs.
 
-The browser gate uses HTTP Basic username `pjevo` and the generated `PREVIEW_PASSWORD`. User accounts have separate secure cookies and passkeys. The secrets file also includes the exact public origin and `PROCESSORS`, a JSON string containing a unique 64-character lowercase hex token for each processor ID. Keep all secret files owner-only. Only the matching token file goes to a processor. Do not copy production credentials into a test.
+| Setting | Purpose |
+| --- | --- |
+| Variables `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | Exact owner and zone of pjevo.com |
+| Secret `CLOUDFLARE_API_TOKEN` | Account Workers Scripts and R2 Storage write, zone DNS and Workers Routes read |
+| Secrets `STATE_ACCESS_KEY_ID`, `STATE_SECRET_ACCESS_KEY` | R2 object read and write confined to the core state bucket |
+| Secrets `PREVIEW_PASSWORD`, `PROCESSORS` | HTTP Basic password for username pjevo and a JSON map of processor IDs to distinct lowercase hex tokens |
+| Secret `PROVIDER_SERVICES` | External non-secret routing JSON, kept private even in build logs. Use an explicit empty object for uploads only |
+| Secret `PROVIDER_TOKENS` | JSON map with one separate 32–128 character URL-safe bearer credential per enabled service. Omit for uploads only |
 
-To appoint a reviewer after registration, set `PJEVO_REVIEWER_ID` in the build environment to their 32-character ID from **Account → Profile**. The default grants no one this role. It includes library administration, priority overrides, unlimited credits and manual review of other users' reports. See [account permissions](../ACCOUNTS.md). Rebuild and release with the setting removed to revoke it. The hosted agent runs its model subprocesses offline. Online text review is disabled.
+For a fresh installation generate credentials once outside the checkout with `python3 infra/cloudflare/credentials.py https://pjevo.com "$HOME/.config/pjevo/core"`. Transfer individual fields to GitHub over stdin and give the Mac only its token. Retain the protected originals. The exact origin is fixed. App passkeys and sessions remain separate from the gate. The default grants no reviewer permissions.
 
-## Optional provider
+## Terraform release
 
-File uploads work with all provider variables unset. Choose only one transport before building. The [provider contract](../PROVIDERS.md#private-provider-v1) describes the manifest and allowed operations.
+On the first push only, set the environment variable `BOOTSTRAP_STATE=true` in GitHub after checking DNS, Workers, subscriptions and storage. The runner creates the two private state buckets with [Terraform](state/main.tf), migrates the infrastructure state to R2, then initializes the app state under a separate key. Clear the variable after initialization. Both roots use S3 native lock files. Service credentials have their own bucket. Never discard an existing state file or force-unlock while a job is active. If bootstrap is interrupted before migration, inspect both buckets and reconcile ownership via a reviewed recovery workflow before retrying.
 
-### Private service bindings
+[Production checks](production.py) reject unexpected changes to existing storage and domains. Terraform applies a saved plan, invoking the pinned CLI for the tested Worker, Static Assets, service bindings and SQLite Durable Object. The custom domain depends on a successful release. Each root must produce an empty follow-up plan. [HTTPS checks](cloudflare/verify-live.mjs) require the gate, exact revision, catalog discovery and matching asset bytes. Plans, provider output, runtime secrets and generated configuration stay on the ephemeral runner. Do not upload them as artifacts.
 
-Install each provider independently in the same Cloudflare account with a named `Catalog` Worker entrypoint. Disable workers.dev, preview URLs, custom domains and public routes. Terraform checks the first two settings for enabled services. Check the other routes separately. Keep the provider implementation and the operator registry outside this repository.
+## Private catalog services
 
-```sh
-unset PJEVO_PROVIDER_ORIGIN PJEVO_PROVIDER_API
-export PJEVO_PROVIDER_SERVICES="$(cat "$HOME/.config/pjevo/registry.json")"
-export TF_VAR_provider_services="$PJEVO_PROVIDER_SERVICES"
-```
-
-The registry is a non-secret JSON map of plugin IDs to entries with a `worker` name. Optional fields are `enabled` (default true), `priority` (1–65535, lower first, default 100), `namespace` (for trusted mirrors) and `legacyIds` (at most one owner of unprefixed IDs). Up to 16 different Workers are supported. Each ID must match its manifest. Keep this identity stable. The build produces a service binding for each enabled entry.
-
-In the private app secrets file, set `PJEVO_PROVIDER_TOKENS_JSON` to a **JSON string** mapping each enabled plugin ID to its own 32–128 character URL-safe bearer token. Match the private service's credential exactly. Omit the field for an empty or entirely disabled registry. The relay rebuilds headers and rejects redirects. It sends neither app cookies nor processor credentials to a provider. Missing bindings have no network fallback. Enable `PJEVO_IMPORT_LYRICS=1` at build time only to allow lyric lookup by metadata for plain uploads.
-
-### Other catalog modes
-
-For an independent HTTPS API set `PJEVO_PROVIDER_API` at build time and add `PJEVO_PROVIDER_TOKEN` to the secrets file. For browser discovery and file attachment set only `PJEVO_PROVIDER_ORIGIN`. Use a separate canonical HTTPS origin without a trailing slash. This browser origin is allowed in the site's image and connection policies. The provider must allow the exact app origin. Unset both registry variables and omit service credentials in these modes.
-
-## Release with Terraform
-
-Terraform owns `pjevo-library`, its staging lifecycle and the optional production domain. The bucket has destroy protection. The `terraform_data.release` action invokes the pinned Cloudflare CLI for the prebuilt `pjevo` Worker, its assets, bindings and SQLite Durable Object. This keeps one publisher for the complete artifact. The CLI reads secrets from the private file. Only routing configuration and a non-secret release ID belong in Terraform.
-
-1. With the production settings above, run these checks and inspect the planned changes. Leave domain activation false on a new installation. For an existing managed domain retain its current setting.
-
-```sh
-make test-cloud
-(cd infra/cloudflare && node verify-release.mjs)
-terraform -chdir=infra/cloudflare init
-export TF_VAR_app_release="$(git rev-parse HEAD)-1"
-terraform -chdir=infra/cloudflare plan -out=release.tfplan
-```
-
-2. After reviewing the exact artifact and account, apply the saved plan with `terraform -chdir=infra/cloudflare apply release.tfplan`. Use the same build directory and secrets file. A null release ID provisions storage only. For code, reviewer or secret changes, repeat verification with a fresh release ID. A hostname or registry change also triggers a release.
-3. On the first installation, once the Worker exists and the production DNS change is approved, set `TF_VAR_activate_domain=true`, review a new plan and apply it. Keep activation true on subsequent plans to retain the domain.
-4. Verify an anonymous browser receives the gate, an authenticated client gets the intended `/api/health` and catalog capabilities, and a registered test account can import, queue, play, seek, report and resume. Verify the same library after an update. Check a permitted catalog request separately. A dry run only verifies the local artifact.
+Deploy and verify each service independently before enabling its binding. Disable workers.dev, version URLs, custom domains and public routes. Use the named `Catalog` entrypoint in the same account. See the [provider contract](../PROVIDERS.md#private-provider-v1). Supply the routing map from `~/.config/pjevo/registry.json` through the protected environment. Keep its IDs, names and operator configuration outside this repository. A registry change requires a new release. No external HTTP fallback is enabled.
 
 ## Connect the Mac
 

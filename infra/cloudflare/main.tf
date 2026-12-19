@@ -57,6 +57,9 @@ resource "cloudflare_workers_custom_domain" "app" {
   zone_id    = var.zone_id
   hostname   = var.hostname
   service    = "pjevo"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 output "origin" { value = "https://${var.hostname}" }

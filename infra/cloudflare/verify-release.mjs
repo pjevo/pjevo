@@ -9,6 +9,9 @@ if (!path || !isAbsolute(path)) throw Error("Set PJEVO_APP_SECRETS_FILE to an ab
 const config = JSON.parse(readFileSync(".cloudflare/output/v1/workers/default/worker.config.json", "utf8"))
 const { env } = config
 if (
+  config.workersDev !== false || config.previewUrls !== false ||
+  config.assets?.runWorkerFirst !== true ||
+  env.PJEVO_REVISION?.value !== (process.env.GITHUB_SHA ?? "local") ||
   config.exports?.Library?.storage !== "sqlite" ||
   config.exports.Library.container ||
   env.LIBRARY?.type !== "r2" ||

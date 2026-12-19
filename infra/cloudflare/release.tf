@@ -59,6 +59,6 @@ resource "terraform_data" "release" {
       PJEVO_PUBLIC_ORIGIN     = "https://${var.hostname}"
       PJEVO_PROVIDER_SERVICES = jsonencode(var.provider_services)
     }
-    command = "node verify-release.mjs && npm run deploy -- --secrets-file \"$PJEVO_APP_SECRETS_FILE\""
+    command = "node verify-release.mjs && npm run deploy -- --message \"$GITHUB_SHA\" --secrets-file \"$PJEVO_APP_SECRETS_FILE\""
   }
 }

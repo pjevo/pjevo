@@ -68,3 +68,4 @@ __pycache__/
 /infra/cloudflare/dist/
 /infra/cloudflare/.dev.vars*
 /infra/cloudflare/secrets*.json
+/infra/*/backend.generated.tf

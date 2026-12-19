@@ -401,7 +401,7 @@ class Pipeline(PipelineFixture):
     def test_fair_queues_take_turns_before_older_unqueued_imports(self):
         ids = self.held_queue(7, 5, 4, 2, 1)
         self.queue_event(ids, "alpha", [1, 2])
-        self.queue_event(ids, "beta", [4, 5])
+        self.queue_event(ids, "second", [4, 5])
         expected = [0, 1, 4, 2, 5, 7]
         for i, n in enumerate(expected):
             # Compare the live worker and the public projection at each turn.
@@ -414,15 +414,15 @@ class Pipeline(PipelineFixture):
         ids = self.held_queue(5, 4, 2, 1)
         self.queue_event(ids, "alpha", [2, 1])
         original = self.queue_event(ids, "alpha", [1, 2], "move", moved=1)
-        self.queue_event(ids, "beta", [4, 5, 2])
+        self.queue_event(ids, "second", [4, 5, 2])
         self.assert_order([0, 1, 4, 2, 5])
         (self.root / "finish-0").touch()
         self.assert_order([1, 4, 2, 5])
-        self.queue_event(ids, "beta", [5, 4, 2], "move", moved=5)
+        self.queue_event(ids, "second", [5, 4, 2], "move", moved=5)
         self.assert_order([1, 5, 2, 4])
         self.queue_event(ids, "alpha", [], "clear")
         # Replayed events cannot resurrect a cleared queue. Song 2 is still
-        # in beta's queue, after song 4, and must only be processed once.
+        # in the second queue, after song 4, and must only be processed once.
         self.assertFalse(self.api("queue/events", original)["accepted"])
         self.assert_order([1, 5, 4, 2])
         for n in (1, 5, 4, 2):
@@ -682,7 +682,7 @@ class Pipeline(PipelineFixture):
     def test_split_overlaps_prior_encoding_without_skipping_users_or_publishing_early(self):
         ids = self.held_queue(1, 2, 4)
         self.queue_event(ids, "alpha", [1, 2])
-        self.queue_event(ids, "beta", [4])
+        self.queue_event(ids, "second", [4])
         (self.root / "hold-encoding-1").touch()
         (self.root / "finish-0").touch()
         self.assert_order([1, 4, 2])

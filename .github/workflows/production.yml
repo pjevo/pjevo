@@ -1,0 +1,73 @@
+name: Production
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'pjevo/pjevo' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: Validate infrastructure and run mock plans
+        run: |
+          for dir in infra/state infra/cloudflare; do
+            terraform -chdir="$dir" fmt -check
+            terraform -chdir="$dir" init -backend=false -lockfile=readonly
+            terraform -chdir="$dir" validate
+          done
+          terraform -chdir=infra/cloudflare test
+      - name: Install locked dependencies
+        run: |
+          npm ci --ignore-scripts --prefix web
+          npm ci --ignore-scripts --prefix infra/cloudflare
+      - name: Build, typecheck and test production bundle
+        env:
+          PJEVO_PROVIDER_SERVICES: ${{ secrets.PROVIDER_SERVICES }}
+          PJEVO_PUBLIC_ORIGIN: https://pjevo.com
+        run: |
+          test -n "$PJEVO_PROVIDER_SERVICES"
+          make cloud-build
+          cd infra/cloudflare
+          npm test
+          npm run deploy -- --dry-run > /dev/null 2>&1
+      - name: Require current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Plan, publish, check state and verify production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.STATE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.STATE_SECRET_ACCESS_KEY }}
+          BOOTSTRAP_STATE: ${{ vars.BOOTSTRAP_STATE }}
+          PREVIEW_PASSWORD: ${{ secrets.PREVIEW_PASSWORD }}
+          PROCESSORS: ${{ secrets.PROCESSORS }}
+          PJEVO_PROVIDER_SERVICES: ${{ secrets.PROVIDER_SERVICES }}
+          PJEVO_PROVIDER_TOKENS_JSON: ${{ secrets.PROVIDER_TOKENS }}
+        run: python3 infra/production.py

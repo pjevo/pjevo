@@ -173,7 +173,7 @@ mod tests {
     use super::*;
     #[test]
     fn exact_https_origins_only() {
-        assert!(https_origin("https://beta.pjevo.com:8443"));
+        assert!(https_origin("https://pjevo.com:8443"));
         for bad in [
             "",
             "null",

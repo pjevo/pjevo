@@ -63,6 +63,7 @@ export class API {
         website: "https://pjevo.com",
         accounts: true,
         hosted: true,
+        revision: db.env.PJEVO_REVISION,
         playlists: true,
         provider: await this.catalog.health(),
         offline: false,
