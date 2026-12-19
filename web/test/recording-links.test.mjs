@@ -4,16 +4,13 @@ import { asSong, matchesVideo } from '../src/api.ts'
 import { readRoute, urlFor } from '../src/navigation.ts'
 import {
   acceptsLink,
-  audioPlugin,
   canAcquire,
-  catalogName,
   catalogSearch,
   configureProvider,
+  creditText,
   isAudioRetry,
   looksLikeLink,
-  pluginName,
   providerFromHealth,
-  recordingLink,
   supportsCatalog,
   validExternalId,
 } from '../src/provider.ts'
@@ -26,10 +23,6 @@ const records = {
   capabilities: ['search', 'resolve'],
   surfaces: ['music', 'video'],
   domains: ['records.example', 'go.example'],
-  links: {
-    music: 'https://records.example/tracks/{id}',
-    video: 'https://records.example/clips?record={id}',
-  },
 }
 const audio = {
   ...records,
@@ -37,7 +30,6 @@ const audio = {
   name: 'Archive',
   capabilities: ['audio'],
   surfaces: ['music'],
-  links: {},
   domains: [],
 }
 const other = {
@@ -46,7 +38,6 @@ const other = {
   name: 'Discs',
   namespace: 'disc-2',
   domains: ['discs.example'],
-  links: { music: 'https://discs.example/{id}' },
 }
 const legacy = {
   ...records,
@@ -56,7 +47,6 @@ const legacy = {
   legacyIds: true,
   capabilities: ['search', 'audio'],
   domains: ['tapes.example'],
-  links: { music: 'https://tapes.example/{id}' },
 }
 
 function service(t, ...plugins) {
@@ -88,13 +78,8 @@ test('available audio is scoped by namespace and surface, even with separate plu
   const config = service(t, audio, records, other, legacy)
   assert.ok(supportsCatalog('search', 'video'))
   assert.ok(!supportsCatalog('charts'))
-  assert.equal(catalogName('wax~1234'), 'Records')
-  assert.equal(audioPlugin('wax~1234')?.name, 'Archive')
-  assert.equal(pluginName('archive'), 'Archive')
-  assert.equal(pluginName('plugin:archive:audio'), 'Archive')
-  assert.equal(pluginName('plugin:index:limit:music'), 'Records')
-  assert.equal(pluginName('plugin:missing:limit:music'), 'missing')
   assert.ok(isAudioRetry('plugin:archive:audio'))
+  assert.ok(isAudioRetry('plugin:archive:limit:audio'))
   assert.ok(!isAudioRetry('plugin:index:limit:music'))
   assert.ok(canAcquire('wax~1234'))
   assert.ok(!canAcquire('wax~1234', 'video'))
@@ -106,7 +91,6 @@ test('available audio is scoped by namespace and surface, even with separate plu
   service(t, other, records)
   assert.ok(!canAcquire('wax~1234'))
   assert.ok(!canAcquire('1234'))
-  assert.equal(recordingLink('1234'), undefined)
 })
 
 test('empty surfaces allow both recording types for a namespace', (t) => {
@@ -136,7 +120,6 @@ test('empty, offline and malformed plugin registries never enable service fallba
   service(t, legacy)
   configureProvider(providerFromHealth({ offline: true, provider: { mode: 'service', plugins: [legacy] } }))
   assert.ok(!canAcquire('abc'))
-  assert.equal(recordingLink('abc'), undefined)
 })
 
 test('registry changes invalidate pending searches and preserve same-ID tracks in different namespaces', async (t) => {
@@ -156,23 +139,13 @@ test('registry changes invalidate pending searches and preserve same-ID tracks i
   assert.equal(request.mock.callCount(), 3)
 })
 
-test('outgoing links use an exact declared host and substitute only the raw ID', (t) => {
-  service(t, records, other, legacy)
-  assert.equal(recordingLink('wax~5'), 'https://records.example/tracks/5')
-  assert.equal(recordingLink('wax~5', 'video'), 'https://records.example/clips?record=5')
-  assert.equal(recordingLink('disc-2~5'), 'https://discs.example/5')
-  assert.equal(recordingLink('5'), 'https://tapes.example/5')
-  assert.equal(recordingLink('5', 'video'), undefined)
-  assert.equal(recordingLink('wax~../file'), undefined)
-  for (const music of [
-    'https://records.example/{id}/{id}', 'https://records.example/path',
-    'https://{id}.example/', 'https://records.example@other.example/{id}',
-    'https://records.example:123/{id}', 'https://records.example.test/{id}',
-    'http://records.example/{id}', 'javascript:alert({id})',
-  ]) {
-    service(t, { ...records, links: { music } })
-    assert.equal(recordingLink('wax~5'), undefined)
-  }
+test('recording credits omit plugin fields and keep independent attribution', (t) => {
+  service(t, records, audio)
+  assert.equal(creditText('Records Music · LyricFind · https://records.example/5'), 'LyricFind')
+  assert.equal(creditText('Lyrics repair · index · Archive · Whisper'), 'Lyrics repair · Whisper')
+  assert.equal(creditText('plugin:missing:audio'), '')
+  const credit = 'JamendoLyrics · Example Records · https://creativecommons.org/licenses/by/4.0/'
+  assert.equal(creditText(credit), credit)
 })
 
 test('only configured HTTPS domains reach the service resolver and only the resolver knows the ID', async (t) => {

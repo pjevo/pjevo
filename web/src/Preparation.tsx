@@ -19,21 +19,9 @@ import {
 } from 'lucide-react'
 import type { Repair } from './Feedback'
 import type { Retry, Song } from './types'
-import { isAudioRetry, pluginName } from './provider'
+import { isAudioRetry } from './provider'
 import { ProgressTrack } from './progress'
 import './preparation.css'
-
-const providers = new Map([
-  ['video', 'Video catalog'],
-  ['music', 'Music catalog'],
-  ['lrclib', 'LRCLIB'],
-  ['astra', 'GPT-6.3 Astra'],
-])
-
-function providerName(id: string) {
-  const label = providers.get(id)
-  return pluginName(id) ?? (label ? tIfKnown(label) : id)
-}
 
 // Translate only at display time. Server stages also drive queue ordering,
 // progress animation and retries, and may include a percentage suffix.
@@ -63,20 +51,25 @@ function retryTime({ retryAt }: Retry) {
   return t('Auto-retry in {time}', { time })
 }
 
+function waitingForAudio(s: Song) {
+  return s.stage === 'Retrieving audio' && !s.hasSource && !s.hasDecoded
+}
+
+function retryStep(retry: Retry, download = false) {
+  if (isAudioRetry(retry.provider) || download) return t('Download')
+  return t(retry.provider === 'astra' ? 'Lyric review' : 'Timed lyrics')
+}
+
 export function RetryStatus({ retry, download }: { retry: Retry; download?: boolean }) {
-  const step =
-    isAudioRetry(retry.provider) || download
-      ? 'Download'
-      : retry.provider === 'astra'
-        ? 'Lyric review'
-        : 'Timed lyrics'
+  const step = retryStep(retry, download)
+  const provider =
+    retry.provider === 'astra' ? 'GPT-6.3 Astra' : retry.provider === 'lrclib' ? 'LRCLIB' : null
   return (
     <div className="prepHeader prepRetry">
       <strong>
-        {t('{step} paused · {provider} rate limit', {
-          step: t(step),
-          provider: providerName(retry.provider),
-        })}
+        {provider
+          ? t('{step} paused · {provider} rate limit', { step, provider })
+          : t('{step} paused · Rate limit reached', { step })}
       </strong>
       <span
         title={t('Attempt {attempt} · {date}', {
@@ -92,7 +85,7 @@ export function RetryStatus({ retry, download }: { retry: Retry; download?: bool
 }
 
 export function estimate(s: Song) {
-  if (s.retry) return providerName(s.retry.provider) + ' · ' + retryTime(s.retry)
+  if (s.retry) return retryStep(s.retry, waitingForAudio(s)) + ' · ' + retryTime(s.retry)
   if (s.stage === 'Waiting for disk space') return t('Resumes with 5 GiB free')
   if (s.stage === 'Waiting for repairs') return t('After repairs')
   if (s.etaSeconds == null) return t('Estimating…')
@@ -376,8 +369,7 @@ export function Preparation({
   prioritizing: string
 }) {
   const finished = s.status === 'ready'
-  const pausedDownload = !!s.retry && (isAudioRetry(s.retry.provider) ||
-    (s.stage === 'Retrieving audio' && !s.hasSource && !s.hasDecoded))
+  const pausedDownload = !!s.retry && (isAudioRetry(s.retry.provider) || waitingForAudio(s))
   const afterRepairs = s.stage === 'Waiting for repairs'
   const p = afterRepairs || s.retry ? 'Queued' : s.stage
   const queued = p === 'Queued' || p === 'Waiting for disk space'

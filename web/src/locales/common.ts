@@ -64,7 +64,6 @@ export default {
   'Uploading…': 'Prijenos…',
   'Use an HTTPS link from a connected catalog.':
     'Upotrijebi HTTPS poveznicu iz povezanog kataloga.',
-  'Video catalog': 'Videokatalog',
   Videos: 'Videozapisi',
   'Vocal mix': 'Miks vokala',
   Waiting: 'Na čekanju',

@@ -8,7 +8,6 @@ type Plugin = Manifest & {
   name: string
   namespace: string
   legacyIds: boolean
-  links?: { music?: string; video?: string }
   recordings?: Record<string, Recording>
 }
 export type Provider = {
@@ -93,30 +92,30 @@ function recordingPlugins(id: string, source?: 'video') {
   ) ?? []
 }
 
-export function catalogName(id?: string | null, source?: 'video') {
-  if (!id) return
-  const matches = recordingPlugins(id, source)
-  return matches.find((p) => p.capabilities.some((c) => ['search', 'resolve', 'charts'].includes(c)))
-    ?.name ?? matches[0]?.name
-}
-
-export function pluginName(key: string) {
-  const scoped = /^plugin:([a-z][a-z0-9-]{0,47}):/.exec(key)?.[1]
-  return provider.plugins?.find((plugin) => plugin.id === (scoped ?? key))?.name ?? scoped
-}
-
 export function isAudioRetry(key: string) {
   return key === 'video' || /^plugin:[^:]+:(?:limit:)?audio$/.test(key)
 }
 
-export function audioPlugin(id?: string | null, source?: 'video') {
-  return id ? recordingPlugins(id, source).find((p) => p.capabilities.includes('audio')) : undefined
+// Older attributions can include a catalog label alongside independent lyric
+// and licence credits. Omit only the catalog fields, leaving stored data intact.
+export function creditText(value?: string) {
+  if (!value) return ''
+  return value.split(' · ').filter((part) => {
+    const field = part.trim().toLowerCase()
+    if (field.startsWith('plugin:')) return false
+    const host = linkHost(field)
+    return !provider.plugins?.some((p) => {
+      const name = p.name.toLowerCase()
+      return field === name || field === name + ' music' || field === p.id ||
+        (host && p.domains.includes(host))
+    })
+  }).join(' · ')
 }
 
 export function canAcquire(id?: string | null, source?: 'video') {
   if (provider.mode !== 'service' || !validExternalId(id)) return false
   if (!provider.plugins) return !id.includes('~')
-  return !!audioPlugin(id, source)
+  return recordingPlugins(id, source).some((p) => p.capabilities.includes('audio'))
 }
 
 export function supportsCatalog(capability: string, surface?: string) {
@@ -154,18 +153,6 @@ export function acceptsLink(raw: string) {
   // Remote manifests load lazily. Recheck before dispatching the actual URL.
   if (provider.mode === 'remote') return !manifest || manifest.domains.includes(host)
   return !!provider.plugins?.some((p) => p.capabilities.includes('resolve') && p.domains.includes(host))
-}
-
-export function recordingLink(id: string, source?: 'video') {
-  const rawId = externalId.exec(id)?.[2]
-  if (!rawId) return
-  for (const plugin of recordingPlugins(id, source)) {
-    const template = plugin.links?.[source ?? 'music']
-    if (typeof template !== 'string' || template.split('{id}').length !== 2) continue
-    const host = linkHost(template)
-    if (!host || !plugin.domains.includes(host)) continue
-    return template.replace('{id}', rawId)
-  }
 }
 
 function readManifest(value: unknown): Manifest {

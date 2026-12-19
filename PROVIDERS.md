@@ -58,7 +58,7 @@ Search and suggestions query eligible plugins in parallel. Pjevo combines result
 
 ## Catalog links
 
-Pjevo sends a pasted HTTPS link only to resolvers that advertise its exact hostname. The resolver must return one recording and reject ambiguous input. Pjevo never uses the pasted link as a network destination. To link back to a source, advertise a public HTTPS template per surface with one `{id}` placeholder on an advertised host.
+Pjevo sends a pasted HTTPS link only to resolvers that advertise its exact hostname. The resolver must return one recording and reject ambiguous input. Pjevo never uses the pasted link as a network destination. Manifests can advertise a public HTTPS template per surface with one `{id}` placeholder on an advertised host. The app keeps plugin names and recording links out of the user interface.
 
 Optional `recordings` map up to 256 references to exact raw IDs. Each entry contains `externalId` and an optional `catalogSource` of `music` or `video`. These mappings, names, IDs, capabilities, namespaces, surfaces and public links are visible to clients through app health. The private endpoint, token and token location stay on the server. Recording mappings do not create playlists.
 

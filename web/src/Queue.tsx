@@ -29,7 +29,7 @@ import {
   ListX,
 } from 'lucide-react'
 import { canRetrySource, matchesVideo, runtime } from './api'
-import { canAcquire, catalogImageCors, catalogName } from './provider'
+import { canAcquire, catalogImageCors } from './provider'
 import type { Action } from './useUpNext'
 import { useSuggestions, type Suggestion as QueueSuggestion } from './useSuggestions'
 import { queueStatus, stageLabel } from './Preparation'
@@ -352,11 +352,7 @@ export default function Queue({
                 {hint}
               </small>
             ) : (
-              <Byline
-                track={s}
-                catalog={s.source === 'catalog' ? catalogName(externalId, s.catalogSource) : undefined}
-                listenedMs={search ? local?.listenedMs : undefined}
-              />
+              <Byline track={s} listenedMs={search ? local?.listenedMs : undefined} />
             )}
           </span>
         </Title>

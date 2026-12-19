@@ -97,22 +97,17 @@ export function Byline({
   track,
   credits,
   status,
-  catalog,
   listenedMs,
 }: {
   track: Track & { artist: string }
   credits?: ReactNode
   status?: string
-  catalog?: string
   listenedMs?: number
 }) {
   const count = label(track) ?? localTime(listenedMs)
   return (
-    <small className="songByline" title={status ?? catalog}>
-      <span>
-        {status ? status.replace(/^About /, '') : credits ?? track.artist}
-        {!status && catalog && ' · ' + catalog}
-      </span>
+    <small className="songByline" title={status}>
+      <span>{status ? status.replace(/^About /, '') : credits ?? track.artist}</span>
       {count && <span> · {count}</span>}
     </small>
   )

@@ -128,10 +128,7 @@ export default {
   'Playlist full': 'Popis je pun',
 
   // Recording credits
-  'Linked recording': 'Povezana snimka',
   'Lyric reference': 'Izvor teksta pjesme',
-  'Song link and lyric reference': 'Poveznica na pjesmu i izvor teksta',
-  'Song link and timed lyrics': 'Poveznica na pjesmu i sinkronizirani tekst',
   'Local audio': 'Lokalni zvučni zapis',
   'Word timing': 'Sinkronizacija riječi',
   'Line timing': 'Sinkronizacija stihova',

@@ -2,8 +2,6 @@ export default {
   'Request a song': 'Zatraži pjesmu',
   'Song details': 'Pojedinosti o pjesmi',
   'Process recording': 'Obradi snimku',
-  'the video catalog': 'videokatalog',
-  'the music catalog': 'glazbeni katalog',
   'Use the file title': 'Upotrijebi naziv datoteke',
   'Artist name': 'Ime izvođača',
   'I have permission from the provider and rights holders to retrieve and process this recording.':
@@ -37,15 +35,13 @@ export default {
   'Use audio you own or can process. Pjevo separates the vocals and can draft missing lyrics.':
     'Upotrijebi snimku koja ti pripada ili koju smiješ obrađivati. Pjevo odvaja vokale i može izraditi prijepis teksta koji nedostaje.',
   'Create karaoke mix': 'Izradi karaoke miks',
-  'Pjevo will try to retrieve the track from {supplier} and save the audio in your library. If the source is unavailable, you can still attach a local audio file.':
-    'Pjevo će pokušati dohvatiti pjesmu (izvor je {supplier}) i spremiti snimku u tvoju zbirku. Ako izvor nije dostupan, možeš priložiti lokalnu zvučnu datoteku.',
+  'Pjevo will try to retrieve the recording and save it in your library. If it’s unavailable, you can still attach a local audio file.':
+    'Pjevo će pokušati dohvatiti snimku i spremiti je u tvoju zbirku. Ako snimka nije dostupna, možeš priložiti lokalnu zvučnu datoteku.',
   'Retry processing with the existing audio file.':
     'Ponovno pokreni obradu s postojećom zvučnom datotekom.',
   'Retrieve and process': 'Dohvati i obradi',
   'Retry processing': 'Ponovi obradu',
   'Play song': 'Reproduciraj pjesmu',
-  'Open alternate recording in {source}': 'Otvori zamjensku snimku · {source}',
-  'Open in {source}': 'Otvori · {source}',
   'Save details': 'Spremi pojedinosti',
   'Review lyrics': 'Provjeri tekst pjesme',
   'Local transcription draft. Check the words and timing in the player.':
@@ -80,20 +76,10 @@ export default {
   'Offline mode is on. The catalog, remote artwork, downloads and Codex reviews are disabled.':
     'Uključen je izvanmrežni način rada. Katalog, naslovnice s interneta, preuzimanja i provjere putem Codexa nisu dostupni.',
   'Connected features': 'Mrežne značajke',
-  'Connected providers can supply recordings, artwork, charts, recommendations or lyrics. Available features depend on the provider.':
-    'Povezane usluge mogu nuditi snimke, naslovnice, ljestvice popularnosti, preporuke ili tekstove pjesama. Dostupne značajke ovise o pružatelju usluge.',
+  'Online features can include recordings, artwork, charts, recommendations and lyrics.':
+    'Na internetu mogu biti dostupne snimke, naslovnice, ljestvice popularnosti, preporuke i tekstovi pjesama.',
   'For wrong or missing lyrics, GPT-6.3 Astra can review text online. Audio and feedback notes stay local.':
     'Ako je tekst netočan ili nedostaje, GPT-6.3 Astra može ga provjeriti na internetu. Zvučni zapisi i bilješke uz prijave ostaju na ovom uređaju.',
-  'Connected providers': 'Povezane usluge',
-  search: 'pretraživanje',
-  resolve: 'prepoznavanje poveznica',
-  charts: 'ljestvice popularnosti',
-  suggestions: 'preporuke',
-  audio: 'zvučni zapisi',
-  artwork: 'naslovnice',
-  alternates: 'zamjenske snimke',
-  lyrics: 'tekstovi pjesama',
-  metadataLyrics: 'tekstovi iz metapodataka',
   'Brand guide and assets': 'Vodič kroz vizualni identitet i materijali',
 
   Import: 'Uvezi',
@@ -108,6 +94,8 @@ export default {
   'Lyric review': 'Provjera teksta',
   '{step} paused · {provider} rate limit':
     '{step} · Pauza zbog ograničenja broja zahtjeva ({provider})',
+  '{step} paused · Rate limit reached':
+    '{step} · Pauza zbog ograničenja broja zahtjeva',
   'Attempt {attempt} · {date}': 'Pokušaj {attempt} · {date}',
   'Resumes with 5 GiB free': 'Nastavlja se kad se oslobodi 5 GiB',
   'After repairs': 'Nakon popravaka',

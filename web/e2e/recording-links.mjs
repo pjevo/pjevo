@@ -102,7 +102,18 @@ async function run(browser, mobile) {
       if (p === '/api/songs') return reply(songs)
       if (p === '/api/suggestions') return reply({ items: [], nextCursor: null })
       const song = songs.find((s) => p === '/api/songs/' + s.id)
-      if (song) return reply({ ...song, lyrics: [] })
+      if (song) return reply({
+        ...song, lyrics: [], audio: { original: '/clip.wav' },
+        credit: 'Tracks Music · LyricFind', repairCredit: 'Lyrics repair · Archive · Whisper',
+      })
+      if (p === '/clip.wav') {
+        const clip = Buffer.alloc(80044, 128)
+        Buffer.from(
+          '52494646a438010057415645666d74201000000001000100401f0000401f0000010008006461746180380100',
+          'hex',
+        ).copy(clip)
+        return route.fulfill({ body: clip, contentType: 'audio/wav' })
+      }
       if (p === '/api/search') {
         const q = searchParams.get('q'),
           source = searchParams.get('source')
@@ -140,6 +151,14 @@ async function run(browser, mobile) {
   const button = (name) => page.getByRole('button', { name, exact: true })
   const result = (s) => page.locator('[data-video-id="' + s.externalId + '"] button')
   const search = page.locator('.search input')
+  const checkAttribution = async (target) => {
+    const text = await target.evaluate((el) => [
+      el.textContent,
+      ...[...el.querySelectorAll('[title], [aria-label], a')].map((node) =>
+        [node.title, node.getAttribute('aria-label'), node.getAttribute('href')].join(' ')),
+    ].join(' '))
+    assert.doesNotMatch(text, /Tracks|Archive|Discovery|tracks\.example|plugin:/)
+  }
   try {
     await page.goto(origin)
     await search.fill('https://tracks.example.other.test/a')
@@ -148,13 +167,19 @@ async function run(browser, mobile) {
     assert.ok(!lookups.some(([q]) => q.includes('other.test')))
     await search.fill(shared)
     await page.getByRole('heading', { name: 'Video audio' }).waitFor()
+    await result(direct).waitFor()
+    await checkAttribution(page.locator('main'))
     await result(direct).click()
     await button('Request details').waitFor()
+    assert.equal(await page.locator('.requestEntry .songByline').textContent(), 'Fixture')
+    await checkAttribution(page.locator('.requestEntry'))
     assert.deepEqual(posts, [request(direct)])
     assert.ok(lookups.some(([q]) => q === shared))
     await button('Request details').click()
-    const link = page.getByRole('link', { name: 'Open in Tracks', exact: true })
-    assert.equal(await link.getAttribute('href'), 'https://tracks.example/clip/5')
+    const dialog = page.getByRole('dialog')
+    await dialog.getByText('Recording credits').click()
+    await dialog.getByText('LyricFind', { exact: true }).waitFor()
+    await checkAttribution(dialog)
     await button('Close dialog').click()
 
     // Both aliases go through the resolver, then match the existing request.
@@ -173,6 +198,7 @@ async function run(browser, mobile) {
     await field.fill(queuedLink)
     const pane = page.locator('.sq-search-pane')
     await pane.getByText('Videos', { exact: true }).waitFor()
+    await checkAttribution(pane)
     await button('Request Queue recording').click()
     await page.getByRole('button', { name: /^Requested Queue recording/ }).waitFor()
     assert.deepEqual(posts.at(-1), request(queued))
@@ -194,7 +220,7 @@ async function run(browser, mobile) {
     await page.reload()
     await result(video).waitFor()
     assert.equal(await button('Videos').getAttribute('aria-pressed'), 'true')
-    await page.getByText('Fixture · Discovery', { exact: true }).waitFor()
+    await checkAttribution(page.locator('main'))
     const [chooser] = await Promise.all([
       page.waitForEvent('filechooser'),
       result(upload).filter({ hasText: 'Attach audio' }).click(),
@@ -209,6 +235,7 @@ async function run(browser, mobile) {
     await result(video).filter({ hasText: 'Processing' }).waitFor()
     await button('Music catalog').click()
     await result(music).waitFor()
+    await checkAttribution(page.locator('main'))
     assert.equal(new URL(page.url()).searchParams.get('scope'), 'music')
     assert.ok(lookups.some(([q, source]) => q === 'Fixture' && source === null))
     await result(music).click()
@@ -232,6 +259,35 @@ async function run(browser, mobile) {
     assert.deepEqual(await page.evaluate(() => window.uploads), [{
       file: 'local.wav', title: '', artist: '', album: 'Local album', catalogLink: shared,
     }])
+
+    await page.goto(origin + '/?dialog=about')
+    await dialog.getByText('Connected features').waitFor()
+    await checkAttribution(dialog)
+    Object.assign(songs[0], { status: 'requested', viewCount: 123, countKind: 'views' })
+    await page.goto(origin + '/requests')
+    await button('Retrieve').click()
+    await checkAttribution(dialog)
+    assert.ok(await button('Retrieve and process').isDisabled())
+    await dialog.getByRole('checkbox').check()
+    assert.ok(await button('Retrieve and process').isEnabled())
+
+    Object.assign(songs[0], {
+      status: 'processing', stage: 'Retrieving audio',
+      retry: { provider: 'plugin:archive:audio', retryAt: Date.now() + 60000, attempt: 1 },
+    })
+    await page.evaluate(() => localStorage.setItem('pjevo.language', 'hr'))
+    await page.goto(origin + '/requests')
+    const paused = page.locator('.requestEntry').filter({ hasText: direct.title })
+    await paused.getByText('Preuzimanje · Pauza zbog ograničenja broja zahtjeva').waitFor()
+    assert.equal(await paused.locator('.songByline').textContent(), 'Fixture · 123 pregleda')
+    await checkAttribution(paused)
+
+    Object.assign(songs[0], { status: 'ready', stage: 'Ready', retry: undefined })
+    await page.goto(origin + '/sing/song1?panel=credits')
+    const credits = page.locator('.cp-credits-dock')
+    await credits.getByRole('link', { name: /LyricFind/ }).waitFor()
+    await checkAttribution(page.locator('.cp-root'))
+    assert.doesNotMatch(await credits.textContent(), /Lokalni zvučni zapis|Videokatalog/)
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ engine: browser.browserType().name(), mobile, pass: true }))
   } finally {

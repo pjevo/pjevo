@@ -87,7 +87,6 @@ import {
   acceptsLink,
   canAcquire,
   catalogImageCors,
-  catalogName,
   catalogSearch,
   configureProvider,
   looksLikeLink,
@@ -972,7 +971,6 @@ function App({layout}: {layout?: LibraryLayout}) {
             <Byline
               track={r}
               credits={<LibraryCredits song={found?.status === 'ready' ? found : r} />}
-              catalog={catalogName(r.externalId, r.catalogSource)}
               listenedMs={searching ? found?.listenedMs : undefined}
               status={found?.status === 'processing' ? estimate(found) : undefined}
             />
@@ -1095,7 +1093,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             </div>
             <div className="info">
               <strong>{s.title}</strong>
-              <Byline track={s} catalog={catalogName(s.externalId, s.catalogSource)} />
+              <Byline track={s} />
               {s.requestedExternalId && <small>{t('Alternate recording')}</small>}
             </div>
           </button>

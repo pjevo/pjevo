@@ -1,9 +1,9 @@
 import { t, tIfKnown } from './i18n.ts'
 import { useEffect, useRef } from 'react'
-import { ArrowUpRight, AudioLines, Captions, Disc3, FileAudio, SquarePlay, X } from 'lucide-react'
+import { ArrowUpRight, AudioLines, Captions, Disc3, FileAudio, X } from 'lucide-react'
 import type { Details } from './types'
 import { hasSyncedReplacement } from './api'
-import { catalogName, recordingLink } from './provider'
+import { creditText } from './provider'
 import './RecordingCredits.css'
 
 // Local copies of the services' site icons. The two monochrome marks are
@@ -25,9 +25,9 @@ type Credit = {
 }
 
 function providers(details: Details): Credit[] {
-  const repair = details.repairCredit
+  const repair = creditText(details.repairCredit)
   const syncedReplacement = hasSyncedReplacement(details)
-  const text = [syncedReplacement ? null : details.credit, repair].filter(Boolean).join(' · ')
+  const text = [syncedReplacement ? null : creditText(details.credit), repair].filter(Boolean).join(' · ')
   const context = text.includes('Plain lyrics · ') || details.lyricsDraft
   const rows: Credit[] = []
   const track = text.match(/https:\/\/(?:www\.)?jamendo\.com\/track\/\d+[\w/.-]*/i)?.[0]
@@ -35,33 +35,15 @@ function providers(details: Details): Credit[] {
     /https:\/\/creativecommons\.org\/licenses\/(by(?:-sa)?)\/(\d\.\d)\//i,
   )
 
-  const musicLyrics = /Music catalog/i.test(text)
-  const name = catalogName(details.externalId, details.catalogSource)
-  const recording = details.externalId
-    ? recordingLink(details.externalId, details.catalogSource)
-    : undefined
-  const musicTrack = details.externalId && details.catalogSource !== 'video'
-  if (details.externalId && !musicTrack)
+  if (/Music catalog/i.test(text)) {
     rows.push({
-      name: name ?? t('Video catalog'),
-      role: t('Linked recording'),
-      symbol: SquarePlay,
-      url: recording,
-    })
-  if (musicTrack || musicLyrics) {
-    rows.push({
-      name: (musicTrack && name) || t('Music catalog'),
+      name: t('Music catalog'),
       symbol: Disc3,
-      role: !musicLyrics
-        ? t('Linked recording')
-        : musicTrack
-          ? t(context ? 'Song link and lyric reference' : 'Song link and timed lyrics')
-          : t(context ? 'Lyric reference' : 'Timed lyrics'),
-      url: musicTrack ? recording : undefined,
+      role: t(context ? 'Lyric reference' : 'Timed lyrics'),
     })
   }
   if (track) rows.push({ name: 'Jamendo', role: t('Recording'), icon: jamendo, url: track })
-  if (!rows.length) rows.push({ name: t('Local audio'), role: t('Recording') })
+  if (!details.externalId && !rows.length) rows.push({ name: t('Local audio'), role: t('Recording') })
 
   if (/Musixmatch/i.test(text))
     rows.push({
@@ -180,6 +162,7 @@ export default function RecordingCredits({
       if (document.activeElement === document.body) trigger.focus({ preventScroll: true })
     }
   }, [expanded])
+  if (!credits.length && !creditText(details.credit)) return null
   const names = credits.map((credit) => credit.name).join(', ')
   return (
     <button
@@ -187,13 +170,14 @@ export default function RecordingCredits({
       ref={button}
       aria-controls={expanded ? 'cp-recording-sources' : undefined}
       className="cp-recording-credits"
-      aria-label={t('Recording credits') + ' · ' + names}
+      aria-label={t('Recording credits') + (names ? ' · ' + names : '')}
       aria-expanded={expanded}
       title={t('Recording credits')}
       onClick={onOpen}
     >
       <span className="cp-credit-label">{t('Recording credits')}</span>
       <span className="cp-credit-icons">
+        {!credits.length && <Disc3 size={17} aria-hidden="true" />}
         {credits.map((credit) => (
           <Mark key={credit.name} credit={credit} />
         ))}
@@ -204,6 +188,7 @@ export default function RecordingCredits({
 
 export function CreditsDetails({ details, close }: { details: Details; close: () => void }) {
   const credits = providers(details)
+  const attribution = creditText(details.credit)
   return (
     <aside
       id="cp-recording-sources"
@@ -248,10 +233,10 @@ export function CreditsDetails({ details, close }: { details: Details; close: ()
           )
         })}
       </ul>
-      {details.credit && (
+      {attribution && (
         <details className="cp-credit-source">
           <summary>{t('Original attribution')}</summary>
-          <p>{details.credit}</p>
+          <p>{attribution}</p>
         </details>
       )}
     </aside>

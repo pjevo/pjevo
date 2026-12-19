@@ -190,7 +190,7 @@ async function run(browser, width) {
     })
     Object.assign(live, { status: 'queued', retry: retry('astra', 180), repairStep: 'lyrics' })
     const delayed = row('Drift').locator('.prepRetry')
-    await delayed.getByText(/Video catalog rate limit/).waitFor()
+    await delayed.getByText('Download paused · Rate limit reached').waitFor()
     assert.deepEqual(await titles(), ['Solo', 'Old', 'New', 'Next', 'Drift', 'Duet'])
     assert.match(await delayed.innerText(), /Auto-retry in 1m/)
     assert.doesNotMatch(await row('Drift').innerText(), /left|ahead|Fetching|On track/)
@@ -206,17 +206,17 @@ async function run(browser, width) {
     await button('Play queue').click()
     await page
       .locator('.sq-up')
-      .getByText(/Video catalog · Auto-retry in/)
+      .getByText(/Download · Auto-retry in/)
       .waitFor()
     await button('Close queue').click()
     await delayed.locator('span').filter({ hasNotText: first }).waitFor()
-    for (const [provider, name] of [
-      ['music', 'Music catalog'],
-      ['lrclib', 'LRCLIB'],
-      ['plugin:archive:limit:music', 'archive'],
+    for (const [provider, limit] of [
+      ['music', 'Rate limit reached'],
+      ['lrclib', 'LRCLIB rate limit'],
+      ['plugin:archive:limit:music', 'Rate limit reached'],
     ]) {
       Object.assign(drift, { hasSource: true, hasDecoded: true, retry: retry(provider, -1) })
-      await delayed.getByText('Timed lyrics paused · ' + name + ' rate limit').waitFor()
+      await delayed.getByText('Timed lyrics paused · ' + limit, { exact: true }).waitFor()
       assert.equal(await delayed.locator('span').innerText(), 'Auto-retry due')
       assert.equal(await row('Drift').locator('.paused b').innerText(), 'Timed lyrics')
     }

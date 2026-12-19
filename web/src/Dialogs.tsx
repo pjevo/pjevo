@@ -22,11 +22,9 @@ import type { Song, Details, Line } from './types'
 import { api, asSong, canRetrySource, hasSyncedReplacement, send, type Modal, type Page } from './api'
 import {
   acceptsLink,
-  audioPlugin,
   canAcquire,
-  catalogName,
   catalogSearch,
-  recordingLink,
+  creditText,
   supportsCatalog,
   type Provider,
 } from './provider'
@@ -86,6 +84,9 @@ export default function Dialogs({
   }, [])
   const revision = repairVersion(repair)
   const syncedReplacement = details && hasSyncedReplacement(details)
+  const credit = syncedReplacement ? '' : creditText(details?.credit)
+  const repairCredit = creditText(details?.repairCredit)
+  const model = !syncedReplacement && details?.transcriptionModel
   // Keep the original text for the manual review's stale-edit check.
   const reviewing = !!review || busy === 'Reviewing'
   useEffect(() => {
@@ -126,10 +127,6 @@ export default function Dialogs({
     notify(msg)
   }
   const cloud = canAcquire(song?.externalId, song?.catalogSource) && !canRetrySource(song)
-  const source = catalogName(song?.externalId, song?.catalogSource) ??
-    (song?.catalogSource === 'video' ? t('the video catalog') : t('the music catalog'))
-  const recording = song?.externalId && recordingLink(song.externalId, song.catalogSource)
-  const supplier = audioPlugin(song?.externalId, song?.catalogSource)?.name ?? source
   const resolve = catalog.mode === 'service' && supportsCatalog('resolve')
   const download = catalog.mode === 'service' && supportsCatalog('audio')
   const fields = (
@@ -370,8 +367,7 @@ export default function Dialogs({
             <>
               <p>
                 {t(
-                  'Pjevo will try to retrieve the track from {supplier} and save the audio in your library. If the source is unavailable, you can still attach a local audio file.',
-                  { supplier },
+                  'Pjevo will try to retrieve the recording and save it in your library. If it’s unavailable, you can still attach a local audio file.',
                 )}
               </p>
               {rights}
@@ -411,17 +407,6 @@ export default function Dialogs({
               }}
               onUpdated={() => void refresh()}
             />
-          )}
-          {recording && (
-            <a
-              className="out"
-              target="_blank"
-              rel="noreferrer"
-              href={recording}
-            >
-              {t(song.requestedExternalId ? 'Open alternate recording in {source}' : 'Open in {source}', { source })}{' '}
-              <ExternalLink size={14} />
-            </a>
           )}
           {song.status === 'ready' && (
             <p><LibraryCredits song={song} /></p>
@@ -491,16 +476,14 @@ export default function Dialogs({
               )}
             </div>
           ) : null}
-          {(details?.credit || details?.transcriptionModel || details?.repairCredit) && (
+          {(credit || model || repairCredit) && (
             <details>
               <summary>{t('Recording credits')}</summary>
-              {!syncedReplacement && details.credit && <p>{details.credit}</p>}
-              {!syncedReplacement &&
-                details.transcriptionModel &&
-                !details.credit?.includes(details.transcriptionModel) && (
-                  <p>{t('Local transcription · {model}', { model: details.transcriptionModel })}</p>
-                )}
-              {details.repairCredit && <p>{details.repairCredit}</p>}
+              {credit && <p>{credit}</p>}
+              {model && !credit.includes(model) && (
+                <p>{t('Local transcription · {model}', { model })}</p>
+              )}
+              {repairCredit && <p>{repairCredit}</p>}
             </details>
           )}
           {librarian() && song.status !== 'processing' && (
@@ -558,7 +541,7 @@ export default function Dialogs({
             <>
               <h3>{t('Connected features')}</h3>
               <p>
-                {t('Connected providers can supply recordings, artwork, charts, recommendations or lyrics. Available features depend on the provider.')}
+                {t('Online features can include recordings, artwork, charts, recommendations and lyrics.')}
                 {astra &&
                   ' ' + t('For wrong or missing lyrics, GPT-6.3 Astra can review text online. Audio and feedback notes stay local.')}
               </p>
@@ -567,14 +550,6 @@ export default function Dialogs({
             </>
           )}
           {musicBrainz && <p>{t('Pjevo looks up song titles and artists on MusicBrainz to fill in missing details.')}</p>}
-          {!!catalog.plugins?.length && (
-            <>
-              <h3>{t('Connected providers')}</h3>
-              {catalog.plugins.map((p) => (
-                <p key={p.id}><strong>{p.name}</strong> · {p.capabilities.map(tIfKnown).join(', ')}</p>
-              ))}
-            </>
-          )}
           <a className="out" target="_blank" rel="noreferrer" href="/brand">
             {t('Brand guide and assets')} <ExternalLink size={14} />
           </a>
