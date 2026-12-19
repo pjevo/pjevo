@@ -2,7 +2,15 @@ import { t, plural, tIfKnown, useLanguage, type MessageKey } from './i18n.ts'
 import { LibraryCredits } from './MusicLibrary'
 import { AccountButton, AccountDock } from './AccountButton'
 import { account, accountHeaders, librarian } from './account'
-import { audioProgress, readAudio, type AudioDownload, type AudioProgress } from './audioDownload'
+import { audioProgress, type AudioDownload, type AudioProgress } from './audioDownload'
+import {
+  bufferSeconds,
+  startSeconds,
+  openTrack,
+  readBlock,
+  type AudioBlock,
+  type Track,
+} from './audioStream'
 import {
   activeTurn,
   beginTurn,
@@ -230,12 +238,20 @@ function write(key: string, value: number) {
   }
 }
 
-// All stems share one sample clock. Recreate the scheduled sources only on play/seek,
-// never when a fader changes. The end handler belongs to the first source only.
+// The gain graph and the clock span every section of a performance. A refill
+// schedules new sources on that same clock without restarting the mixer.
 class Transport {
   devices = new DeviceAudio()
   ctx: AudioContext | null = null
-  buffers: AudioBuffer[] = []
+  tracks: Track[] = []
+  blocks: AudioBlock[] = []
+  bufferedUntil = 0
+  private pending?: AbortController
+  private timer?: number
+  onWaiting = () => {}
+  onReady = () => {}
+  onBlock = (_block: AudioBlock) => {}
+  onError = () => {}
   bus: GainNode | null = null
   players: AudioBufferSourceNode[] = []
   faders: GainNode[] = []
@@ -266,7 +282,7 @@ class Transport {
       id: this.recording,
       duration: this.duration,
       time,
-      playing: !!this.players.length,
+      playing: this.wanted && this.played,
       played: this.played,
     })
   }
@@ -284,11 +300,16 @@ class Transport {
   position() {
     if (!this.players.length || !this.ctx) return this.offset
     return Math.min(
-      this.duration,
+      this.bufferedUntil,
       this.offset + Math.max(0, this.ctx.currentTime - this.started),
     )
   }
-  stop(flush = true) {
+  stop(flush = true, keepRefill = false) {
+    clearTimeout(this.timer)
+    if (!keepRefill) {
+      this.pending?.abort()
+      this.pending = undefined
+    }
     this.offset = this.position()
     stoppedAt(this.offset, flush)
     listening.stop(this.offset, flush)
@@ -309,7 +330,9 @@ class Transport {
     this.stop()
     this.recording = ''
     this.listenedMs = undefined
-    this.buffers = []
+    this.tracks = []
+    this.blocks = []
+    this.onBlock = () => {}
     this.wanted = this.played = false
     this.offset = this.duration = 0
   }
@@ -329,34 +352,103 @@ class Transport {
     })
   }
   start() {
-    if (!this.buffers.length) return
     this.stop()
     if (this.offset >= this.duration - 0.01) this.offset = 0
+    const index = this.blocks.findIndex((b) => b.start <= this.offset && this.offset < b.end)
+    if (index < 0) {
+      this.blocks = []
+      this.onWaiting()
+      // During a drag, only request the position the listener settles on.
+      this.timer = window.setTimeout(() => this.refill(this.offset, startSeconds), 80)
+      return false
+    }
+    this.blocks = this.blocks.slice(index)
     const ctx = this.context()
     this.bus = ctx.createGain()
     this.bus.connect(this.devices.destination)
-    this.players = this.buffers.map((buf, i) => {
-      const source = ctx.createBufferSource(),
-        gain = ctx.createGain()
-      source.buffer = buf
-      gain.gain.value = this.buffers.length === 1 ? 1 : this.mix[i] / 100
-      source.connect(gain).connect(this.bus!)
-      this.faders.push(gain)
-      return source
-    })
-    this.started = ctx.currentTime + 0.019
+    this.started = ctx.currentTime + 0.025
     const route = this.route
-    if (route && this.faders.length > 1)
-      this.faders.forEach((g, i) => {
-        if (routesPart(route, i))
-          routeVocal(g.gain, route, this.started, this.offset, this.mix[i])
-      })
+    this.faders = this.tracks.map((_, i) => {
+      const gain = ctx.createGain()
+      gain.gain.value = this.tracks.length === 1 ? 1 : this.mix[i] / 100
+      gain.connect(this.bus!)
+      if (route && this.tracks.length > 1 && routesPart(route, i))
+        routeVocal(gain.gain, route, this.started, this.offset, this.mix[i])
+      return gain
+    })
     this.bus.gain.setValueAtTime(0, this.started)
     this.bus.gain.linearRampToValueAtTime(this.volume, this.started + 0.008)
-    for (const src of this.players) src.start(this.started, this.offset)
-    this.players[0].onended = () => this.onEnd()
+    for (const block of this.blocks) this.schedule(block)
     startedAt(this.offset)
     listening.start(this.recording, this.offset, this.listenedMs)
+    this.fill()
+    return true
+  }
+  private schedule(block: AudioBlock) {
+    const start = Math.max(this.offset, block.start)
+    const when = this.started + (start - this.offset)
+    this.bufferedUntil = block.end
+    const sources = block.clips.map(({ buffer, start: base }, i) => {
+      const source = this.context().createBufferSource()
+      source.buffer = buffer
+      source.connect(this.faders[i])
+      source.start(when, Math.max(0, start - base), block.end - start)
+      this.players.push(source)
+      return source
+    })
+    sources[0].onended = () => {
+      if (this.blocks[0] !== block) return
+      this.blocks.shift()
+      if (block.end >= this.duration) return this.onEnd()
+      if (this.blocks.length) {
+        this.players = this.players.filter((node) => !sources.includes(node))
+        return
+      }
+      // Freeze the lyric and credit clocks at the last audible sample
+      // until the next section arrives for every channel.
+      this.stop(true, true)
+      this.offset = block.end
+      this.onWaiting()
+      if (!this.pending) this.refill(block.end, startSeconds)
+    }
+  }
+  private fill() {
+    if (this.pending || !this.players.length || this.bufferedUntil >= this.duration) return
+    const ahead = this.bufferedUntil - this.position()
+    const seconds = Math.min(4, this.duration - this.bufferedUntil)
+    const wait = ahead + seconds - bufferSeconds
+    if (wait > 0) {
+      this.timer = window.setTimeout(() => this.fill(), Math.ceil(wait * 1000))
+      return
+    }
+    this.refill(this.bufferedUntil, seconds)
+  }
+  private refill(start: number, seconds: number) {
+    const request = new AbortController()
+    this.pending = request
+    const end = Math.min(this.duration, start + seconds)
+    void readBlock(this.tracks, start, end, request.signal)
+      .then((block) => {
+        if (request.signal.aborted) return
+        this.pending = undefined
+        // An ended event can still be queued when the main thread is busy.
+        // Never schedule a late section in the past and skip over its beginning.
+        if (this.players.length && this.position() >= start) {
+          this.stop()
+          this.blocks = []
+          this.offset = start
+        }
+        this.blocks.push(block)
+        this.onBlock(block)
+        if (!this.players.length) this.onReady()
+        else {
+          this.schedule(block)
+          this.fill()
+        }
+      })
+      .catch(() => {
+        if (!request.signal.aborted) this.onError()
+      })
   }
 }
 
@@ -819,6 +911,7 @@ export default function Player(props: PlayerProps) {
   const [pendingAudio, setPendingAudio] = useState('')
   const drafts = useRef(new Map<string, string>())
   const [playing, setPlaying] = useState(false)
+  const [pitchBlock, setPitchBlock] = useState<AudioBlock>()
   const [load, setLoad] = useState<AudioProgress | null>(null)
   const loading = load !== null
   const [failure, setFailure] = useState('')
@@ -894,19 +987,19 @@ export default function Player(props: PlayerProps) {
     window.dispatchEvent(new Event('pjevo:player-start'))
     engine.wanted = true
     engine.unlock()
-    if (!engine.buffers.length || (account() && !activeTurn())) {
+    if (!engine.tracks.length || (account() && !activeTurn())) {
       if (account() && !loading) setRetry((n) => n + 1)
       return
     }
     const lease = renewTurn()
     if (lease) {
-      const ready = engine.buffers
+      const ready = engine.tracks
       void lease
         .then(() => {
-          if (engine.buffers === ready && engine.wanted && !engine.players.length) play()
+          if (engine.tracks === ready && engine.wanted && !engine.players.length) play()
         })
         .catch((e) => {
-          if (engine.buffers !== ready) return
+          if (engine.tracks !== ready) return
           engine.unload()
           void finishTurn(false)
           setFailure((e as Error).message)
@@ -916,11 +1009,11 @@ export default function Player(props: PlayerProps) {
     }
     if (engine.ctx?.state === 'suspended') {
       const ctx = engine.ctx
-      const ready = engine.buffers
+      const ready = engine.tracks
       ctx
         .resume()
         .then(() => {
-          if (engine.buffers !== ready || !engine.wanted || engine.players.length) return
+          if (engine.tracks !== ready || !engine.wanted || engine.players.length) return
           if (ctx.state === 'running') play()
           else {
             setWarning('Press play to start audio.')
@@ -929,14 +1022,14 @@ export default function Player(props: PlayerProps) {
           }
         })
         .catch(() => {
-          if (engine.buffers !== ready || !engine.wanted || engine.players.length) return
+          if (engine.tracks !== ready || !engine.wanted || engine.players.length) return
           engine.wanted = false
           setWarning('Press play to start audio.')
           setPlaying(false)
         })
       return
     }
-    engine.start()
+    if (!engine.start()) return
     setPlaying(true)
     if (!engine.played) {
       engine.played = true
@@ -946,6 +1039,7 @@ export default function Player(props: PlayerProps) {
   }
   function pause(rewind = false) {
     engine.wanted = false
+    if (engine.tracks.length) setLoad(null)
     engine.stop()
     if (rewind) engine.offset = 0
     if (engine.recovery) {
@@ -970,11 +1064,11 @@ export default function Player(props: PlayerProps) {
   function seek(t: number) {
     if (!engine.duration) return
     setIntroSong(undefined)
-    const restart = engine.players.length > 0
+    const restart = engine.wanted
     engine.stop(false) // Close the segment without sending a request per scrub event.
     engine.offset = clamp(t, 0, Math.max(0, engine.duration - 0.02))
     setTime(engine.offset)
-    if (restart) engine.start()
+    if (restart) play()
     engine.remember()
   }
   function previous() {
@@ -998,12 +1092,12 @@ export default function Player(props: PlayerProps) {
     const next: Mix = [...mix]
     next[index] = value
     // A listener without an independent preference keeps their legacy balance.
-    if (index === 1 && engine.buffers.length === 3 && !Number.isFinite(read('level.3', NaN)))
+    if (index === 1 && engine.tracks.length === 3 && !Number.isFinite(read('level.3', NaN)))
       next[3] = value
     setSolo(-1)
     setMix(next)
     write('level.' + index, value)
-    if (index === 1 && engine.buffers.length === 4) write('level.3', next[3])
+    if (index === 1 && engine.tracks.length === 4) write('level.3', next[3])
   }
   function adjustDelay(n: number) {
     const value = clamp(Math.round(n * 10) / 10, -20, 20)
@@ -1029,6 +1123,7 @@ export default function Player(props: PlayerProps) {
     document.addEventListener('keydown', unlock, true)
     function lost() {
       engine.unload()
+      setLoad(null)
       setPlaying(false)
       setFailure('Playback interrupted. Check your connection and try again.')
     }
@@ -1209,6 +1304,7 @@ export default function Player(props: PlayerProps) {
     setSolo(-1)
     setPart(null)
     setPlaying(false)
+    setPitchBlock(undefined)
     setLoad(id ? {} : null)
     lastPlayToken.current = playToken
     if (!id) {
@@ -1224,6 +1320,26 @@ export default function Player(props: PlayerProps) {
     setTime(engine.offset)
     const controller = new AbortController()
     const { signal } = controller
+    engine.onWaiting = () => {
+      setTime(engine.position())
+      setPlaying(false)
+      setLoad({})
+      engine.remember()
+    }
+    engine.onReady = () => {
+      setLoad(null)
+      if (engine.wanted) play()
+    }
+    engine.onError = () => {
+      if (signal.aborted) return
+      // Retry the same performance with its original grant and credit counter.
+      restore.current = { id, time: engine.position(), wanted: true, played: engine.played }
+      engine.remember()
+      engine.unload()
+      setLoad(null)
+      setPlaying(false)
+      setFailure('Playback interrupted. Check your connection and try again.')
+    }
     engine.onEnd = () => {
       engine.stop()
       engine.offset = 0
@@ -1274,37 +1390,44 @@ export default function Player(props: PlayerProps) {
         last = next
         setLoad(next)
       }
+      const offset = engine.offset
       function track(url: string) {
         const file = { received: 0, total: 0, done: false }
-        return { file, buffer: decode(url, file) }
-      }
-      async function decode(url: string, file: AudioDownload) {
-        if (!url || new URL(url, location.href).origin !== location.origin)
-          throw new Error('No local audio file')
-        const r = await fetch(url, {
-          signal,
-          cache: 'no-store',
-          headers: ticket ? { 'X-Pjevo-Play': ticket } : undefined,
+        const ready = openTrack(url, ticket, ctx, offset, signal, {
+          file,
+          update: updateProgress,
+        }).then(async (track) => {
+          const start = clamp(offset, 0, Math.max(0, track.duration - 0.02))
+          const clip = await track.clip(
+            start,
+            Math.min(start + startSeconds, track.duration),
+            signal,
+          )
+          return { track, clip }
         })
-        if (!r.ok) throw new Error('Audio unavailable')
-        const bytes = await readAudio(r, file, updateProgress)
-        signal.throwIfAborted()
-        return ctx.decodeAudioData(bytes)
+        return { file, ready }
       }
       async function synchronized(parts: ReturnType<typeof track>[]) {
         activeFiles = parts.map((part) => part.file)
         updateProgress()
-        const loaded = await Promise.all(parts.map((part) => part.buffer))
-        const durations = loaded.map((b) => b.duration)
-        if (Math.max(...durations) - Math.min(...durations) > 0.2)
-          throw new Error('Stems out of sync')
-        return loaded
+        const loaded = await Promise.all(parts.map((part) => part.ready))
+        const tracks = loaded.map(({ track }) => track)
+        const clips = loaded.map(({ clip }) => clip)
+        const durations = tracks.map((track) => track.duration)
+        const duration = Math.min(...durations)
+        if (Math.max(...durations) - duration > 0.2) throw new Error('Stems out of sync')
+        const start = clamp(offset, 0, Math.max(0, duration - 0.02))
+        const complete = clips.every((c) => c.start === 0 && c.buffer.duration >= duration)
+        const block = complete
+          ? { start: 0, end: duration, clips }
+          : { start, end: Math.min(start + startSeconds, duration), clips }
+        return { tracks, duration, block }
       }
       const { original, lead, backing, instrumental } = data.audio
       const split = data.vocalSplit
-      let buffers: AudioBuffer[] = []
+      let loaded: Awaited<ReturnType<typeof synchronized>> | undefined
       if (lead && instrumental && (backing || split)) {
-        // Reuse the lead and instrument decodes if the optional pair fails.
+        // Reuse the lead and instrument tracks if the optional pair fails.
         // Never mix the legacy combined backing with either of its components.
         const vocals = track(lead),
           band = track(instrumental)
@@ -1316,25 +1439,30 @@ export default function Player(props: PlayerProps) {
           split.backing !== split.doubles
         ) {
           try {
-            buffers = await synchronized([vocals, track(split.backing), band, track(split.doubles)])
+            loaded = await synchronized([
+              vocals,
+              track(split.backing),
+              band,
+              track(split.doubles),
+            ])
           } catch {
             signal.throwIfAborted()
             setWarning('Doubled vocals unavailable. Using combined backing vocals.')
           }
         }
-        if (!buffers.length) {
+        if (!loaded) {
           try {
-            buffers = await synchronized([vocals, track(backing ?? ''), band])
+            loaded = await synchronized([vocals, track(backing ?? ''), band])
           } catch {
             signal.throwIfAborted()
             setWarning('Vocal tracks unavailable. Playing the original.')
           }
         }
       }
-      if (!buffers.length) buffers = await synchronized([track(original)])
+      if (!loaded) loaded = await synchronized([track(original)])
       signal.throwIfAborted()
       const saved = engine.recovery
-      const duration = buffers[0].duration
+      const { duration, tracks, block } = loaded
       if (saved && Math.abs(saved.duration - duration) > 0.2) {
         // A replaced recording no longer shares this timeline.
         engine.offset = 0
@@ -1349,7 +1477,10 @@ export default function Player(props: PlayerProps) {
       }
       engine.recovery = null
       engine.listenedMs = data.listenedMs
-      engine.buffers = buffers
+      engine.tracks = tracks
+      engine.blocks = [block]
+      engine.onBlock = setPitchBlock
+      setPitchBlock(block)
       engine.duration = duration
       engine.offset = clamp(engine.offset, 0, Math.max(0, duration - 0.02))
       setTime(engine.offset)
@@ -1514,8 +1645,7 @@ export default function Player(props: PlayerProps) {
   const partCount = parts?.count ?? 0
   const pitches = useVocalPitches(
     details?.id === id ? details : null,
-    !loading && engine.buffers.length >= 3 ? engine.buffers[0] : undefined,
-    !loading && engine.buffers.length >= 3 ? engine.buffers[1] : undefined,
+    pitchBlock && pitchBlock.clips.length >= 3 ? pitchBlock : undefined,
   )
   const [savedSetup, setSetup] = useState<PlayerSetup>()
   const setup = useMemo(
@@ -1601,7 +1731,7 @@ export default function Player(props: PlayerProps) {
         title={loading ? loadText : retryMessage}
         aria-label={loading ? t('Loading audio') : retryMessage}
         onClick={toggle}
-        disabled={loading}
+        disabled={loading && !engine.tracks.length}
       >
         {loading ? (
           <LoaderCircle className="cp-spin" />
@@ -1778,14 +1908,14 @@ export default function Player(props: PlayerProps) {
         </div>
       </div>
     )
-  const canMix = engine.buffers.length >= 3
+  const canMix = engine.tracks.length >= 3
   const editLyrics = librarian() && details?.id === song.id && (
     <button type="button" className="cp-edit" onClick={() => openDock('editor')}>
       <FilePenLine size={16} aria-hidden="true" />
       {t(lyrics.length ? 'Edit lyrics' : 'Add timed lyrics')}
     </button>
   )
-  const visibleChannels = channels.filter(({ index }) => index < engine.buffers.length)
+  const visibleChannels = channels.filter(({ index }) => index < engine.tracks.length)
   function displayLevel(i: number) {
     if (route && routesPart(route, i))
       return partLevel(route, currentPart === route.choice.singer, mix[i])

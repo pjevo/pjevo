@@ -17,6 +17,7 @@ export async function readAudio(
   response: Response,
   file: AudioDownload,
   update: () => void,
+  limit = Infinity,
 ) {
   if (response.body && typeof TransformStream !== 'undefined') {
     // Content-Length describes the encoded body, while fetch exposes decoded bytes.
@@ -25,11 +26,11 @@ export async function readAudio(
       file.total = length
     update()
 
-    // Let the browser assemble one ArrayBuffer for decodeAudioData, without
-    // retaining or concatenating a second copy of every stem in JS.
+    // Meter the initial range without keeping a second copy of its bytes.
     const meter = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         file.received += chunk.byteLength
+        if (file.received > limit) throw new Error('Audio unavailable')
         update()
         controller.enqueue(chunk)
       },
@@ -37,6 +38,7 @@ export async function readAudio(
     response = new Response(response.body.pipeThrough(meter))
   }
   const bytes = await response.arrayBuffer()
+  if (bytes.byteLength > limit) throw new Error('Audio unavailable')
   file.total = file.received = bytes.byteLength
   file.done = true
   update()

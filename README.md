@@ -79,7 +79,7 @@ Reviewers see all requests and the full processing order. Each row identifies th
 - Each wait estimate follows the same order as the queue. Download slots and early decoding can run ahead. The next separation can start when the previous song releases the GPU. Its mix waits until the previous song has finished saving. If a song needs transcription, the estimate counts the longer of transcription and mixing. While a catalog lookup is pending, Pjevo uses the recent fraction of requests that needed a draft.
 - Each progress bar measures the work on that recording. The server times successive audio segments separately from startup, so the first segment loading a model does not inflate the rest of the estimate. A sustained speed change also adjusts the next few songs. Forecasts include model loading when a worker is cold, will expire before its next call, or has reuse disabled. Successful recordings refine the local rates. Restored checkpoints, failed jobs and mixed-device retries are excluded from full-song averages.
 - Pjevo keeps local averages in `data/processing-rates-v1-*.json` across restarts. The profile depends on the processor, system and thread settings. Core ML, Metal and CPU rates stay separate. The file contains no song IDs, lyrics or audio. A missing or unreadable profile starts with default estimates.
-- Once stored, a song plays from the local library without another download or separation. Very long tracks can be memory intensive because the browser decodes three or four synchronized tracks.
+- The player streams short sections of the stored tracks. Playback can begin with 1.5 seconds of audio and the player buffers up to about 10 seconds ahead. It keeps the mixer channels synchronized, including muted channels, so faders work immediately. Pausing or skipping cancels pending audio requests. Seeking outside the buffer loads the section around the new position.
 
 ## Artists, albums and MusicBrainz
 
@@ -294,6 +294,8 @@ node e2e/music-library.mjs
 node e2e/music-metadata.mjs
 node e2e/nav-resume.mjs
 node e2e/mix-sliders.mjs
+# Requires ffmpeg on PATH for synthetic FLAC audio.
+node e2e/streaming.mjs
 node e2e/search-popularity.mjs
 node e2e/catalog-requests.mjs
 node e2e/priority.mjs

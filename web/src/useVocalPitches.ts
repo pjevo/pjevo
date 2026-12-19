@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { Parts } from './lyricParts'
 import type { Details } from './types'
 import { pitchFrames } from './vocalPitch'
+import { openTrack, type AudioBlock, type Clip } from './audioStream.ts'
 import { account } from './account.ts'
 
 type Pitches = (number | null)[]
@@ -58,11 +59,43 @@ export function readPitches(details: Details): Pitches | undefined {
   return input && cached(input)?.pitches
 }
 
+// Copy only short voice samples as blocks arrive. A seek can revisit a
+// passage, so key readings by the absolute sample position.
+class VoiceSamples {
+  rate = 0
+  parts: Parts
+  groups: Map<number, Float32Array>[]
+  constructor(parts: Parts) {
+    this.parts = parts
+    this.groups = Array.from({ length: parts.count }, () => new Map())
+  }
+  add({ start, buffer }: Clip, ensemble: boolean) {
+    const rate = buffer.sampleRate
+    if (this.rate && this.rate !== rate) return
+    this.rate = rate
+    const width = Math.round(rate * 0.06)
+    const segments = this.parts.segments
+      .filter((s) => !!s.ensemble === ensemble)
+      .map((s) => ({ ...s, start: s.start - start, end: s.end - start }))
+    const starts = pitchFrames(buffer.length, rate, { ...this.parts, segments })
+    starts.forEach((frames, i) => {
+      const group = this.groups[i]
+      for (const pos of frames) {
+        if (group.size >= 96) break
+        const at = Math.round(start * rate) + pos
+        if (group.has(at)) continue
+        const sample = new Float32Array(width)
+        buffer.copyFromChannel(sample, 0, pos)
+        group.set(at, sample)
+      }
+    })
+  }
+}
+
 function analyze(
-  { key, signature, parts }: Source,
-  lead: AudioBuffer,
+  { key, signature }: Source,
+  { rate, groups }: VoiceSamples,
   signal: AbortSignal,
-  backing?: AudioBuffer,
 ): Promise<Estimate | undefined> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve(undefined)
@@ -77,31 +110,21 @@ function analyze(
       finish()
     }
     try {
-      // Only transfer the short selected frames. The decoded stems stay
-      // attached to the transport and playback doesn't wait on the worker.
-      const rate = lead.sampleRate
       const width = Math.round(rate * 0.06)
-      const starts = pitchFrames(lead.length, rate, parts)
       const samples = new Float32Array(
-        starts.reduce((n, frames) => n + frames.length, 0) * width,
+        groups.reduce((sum, group) => sum + group.size, 0) * width,
       )
       let cursor = 0
-      let complete = true
-      const offsets = starts.map((group) => {
-        // Frame starts increase within each singer's group. Route by the
-        // individual turn, since one singer can appear on both stems.
-        let turn = 0
-        return group.map((start) => {
-          while (parts.segments[turn].end * rate <= start) turn++
-          const stem = parts.segments[turn].ensemble ? backing : lead
-          const offset = cursor
+      const offsets = groups.map((group) =>
+        Array.from(group.values(), (frame) => {
+          const pos = cursor
+          samples.set(frame, pos)
           cursor += width
-          if (stem && stem.sampleRate === rate && start + width <= stem.length)
-            stem.copyFromChannel(samples.subarray(offset, cursor), 0, start)
-          else complete = false // Leave missing frames silent, never substitute the lead.
-          return offset
-        })
-      })
+          return pos
+        }),
+      )
+      // Never permanently cache a partial result from an intro or a missing stem.
+      const complete = groups.every((group) => group.size >= 16)
       worker = new Worker(new URL('./vocalPitch.worker.ts', import.meta.url), {
         type: 'module',
       })
@@ -126,7 +149,7 @@ function analyze(
   })
 }
 
-/** Queue-only analysis. The player supplies its existing buffer instead. */
+/** For local queue previews, sample one short phrase per singer. */
 export async function previewPitches(
   details: Details,
   signal: AbortSignal,
@@ -141,37 +164,39 @@ export async function previewPitches(
   if (typeof OfflineAudioContext === 'undefined' || typeof Worker === 'undefined') return
   try {
     const context = new OfflineAudioContext(1, 1, 16000)
-    async function decode(path: string) {
-      const url = new URL(path, location.href)
-      if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return
-      const response = await fetch(url, {
-        signal,
-        cache: 'no-store',
-        mode: 'same-origin',
-        redirect: 'error',
-      })
-      if (!response.ok || signal.aborted) return
-      const bytes = await response.arrayBuffer()
-      if (!signal.aborted) return context.decodeAudioData(bytes)
+    const samples = new VoiceSamples(input.parts)
+    const turns = samples.groups
+      .map(
+        (_, i) =>
+          input.parts.segments
+            .filter((s) => s.singer === i + 1)
+            .sort((a, b) => b.end - b.start - (a.end - a.start))[0],
+      )
+      .filter(Boolean)
+    for (const ensemble of [false, true]) {
+      const path = ensemble ? input.backing : input.url
+      const selected = turns.filter((s) => !!s.ensemble === ensemble)
+      if (!path || !selected.length) continue
+      try {
+        const track = await openTrack(path, undefined, context, selected[0].start, signal)
+        for (const turn of selected) {
+          const start = Math.max(0, (turn.start + turn.end) / 2 - 0.75)
+          const clip = await track.clip(start, Math.min(start + 1.5, track.duration), signal)
+          samples.add(clip, ensemble)
+          if (clip.buffer.length / clip.buffer.sampleRate >= track.duration) break
+        }
+      } catch {
+        if (!ensemble || signal.aborted) return
+      }
     }
-    // Keep queue decodes serial. Only ensemble turns need the combined backing.
-    const lead = await decode(input.url)
-    if (!lead || signal.aborted) return
-    const backing = input.backing
-      ? await decode(input.backing).catch(() => undefined)
-      : undefined
-    if (signal.aborted) return
-    return (cached(input) ?? (await analyze(input, lead, signal, backing)))?.pitches
+    if (signal.aborted || !samples.rate) return
+    return (cached(input) ?? (await analyze(input, samples, signal)))?.pitches
   } catch {
     // Previews are optional. Playback can still measure its own decoded lead.
   }
 }
 
-export function useVocalPitches(
-  details: Details | null,
-  lead?: AudioBuffer,
-  backing?: AudioBuffer,
-) {
+export function useVocalPitches(details: Details | null, block?: AudioBlock) {
   const id = details?.id
   const version = details?.vocalVersion
   const url = details?.audio.lead
@@ -181,6 +206,7 @@ export function useVocalPitches(
     () => source(id, version, url, parts, backingUrl),
     [id, version, url, parts, backingUrl],
   )
+  const samples = useMemo(() => input && new VoiceSamples(input.parts), [input])
   const [result, setResult] = useState<Estimate>()
   useEffect(() => {
     if (!input) return
@@ -189,12 +215,16 @@ export function useVocalPitches(
       setResult(saved)
       return
     }
-    if (!lead) return
+    if (!block || !samples) return
+    samples.add(block.clips[0], false)
+    if (input.backing) samples.add(block.clips[1], true)
+    if (samples.groups.some((group) => group.size < 16) && block.end < (details?.duration ?? 0))
+      return
     const controller = new AbortController()
-    void analyze(input, lead, controller.signal, backing).then((value) => {
+    void analyze(input, samples, controller.signal).then((value) => {
       if (value && !controller.signal.aborted) setResult(value)
     })
     return () => controller.abort()
-  }, [input, lead, backing])
+  }, [input, samples, block, details?.duration])
   return result && result.signature === input?.signature ? result.pitches : undefined
 }
