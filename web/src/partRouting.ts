@@ -1,3 +1,4 @@
+import type { AudioBlock } from './audioStream'
 import type { Parts } from './lyricParts'
 
 export type PartChoice = { singer: number; mode: 'solo' | 'sing' } | null
@@ -40,6 +41,38 @@ export function needsChannel(
     partLevel(route, false, saved) > 0 &&
     !route.phrases.some((s) => s.start <= start && s.end >= end)
   )
+}
+
+// The transport can advance on a silent clock while a newly enabled stem
+// catches up. Only paint intervals with decoded audio for the entire mix.
+export function bufferedRanges(
+  blocks: AudioBlock[],
+  levels: number[],
+  route: PartRoute | null,
+) {
+  const ranges: { start: number; end: number }[] = []
+  for (const { start, end, channels } of blocks) {
+    const edges = new Set([start, end])
+    for (const pieces of channels)
+      for (const { from, until } of pieces) edges.add(from).add(until)
+    const times = [...edges].sort((a, b) => a - b)
+    for (let j = 1; j < times.length; j++) {
+      const from = times[j - 1]
+      const until = times[j]
+      const required = channels.filter(
+        (_, i) => channels.length === 1 || needsChannel(route, i, levels[i], from, until),
+      )
+      if (
+        !required.length ||
+        !required.every((pieces) => pieces.some((p) => p.from <= from && p.until >= until))
+      )
+        continue
+      const last = ranges.at(-1)
+      if (last?.end === from) last.end = until
+      else ranges.push({ start: from, end: until })
+    }
+  }
+  return ranges
 }
 
 // Schedule the same smooth gain envelope after a seek or a live mode change.

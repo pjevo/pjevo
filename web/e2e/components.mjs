@@ -83,6 +83,12 @@ for (const engine of [chromium, webkit]) {
           sample()
         }),
     )
+    // The sample seeks to six seconds in a 24-second loop. It should show
+    // a partial buffer starting at that position, like a library recording.
+    const buffered = await frame
+      .locator('.cp-seek')
+      .evaluate((el) => el.style.getPropertyValue('--buffered'))
+    assert.match(buffered, /var\(--loaded\) 25% /)
     await other.locator('button[aria-label="Play"]').click()
     await frame.locator('button[aria-label="Play"]').waitFor()
     await other.locator('button[aria-label="Pause"]').click()

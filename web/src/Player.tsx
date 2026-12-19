@@ -82,6 +82,7 @@ import { readPlayback, savePlayback, tryResume } from './playbackResume'
 import { listening } from './listening'
 import LeadParts, { PartLabel, partAt } from './LeadParts'
 import {
+  bufferedRanges,
   needsChannel,
   partLevel,
   partRoute,
@@ -1269,15 +1270,13 @@ export default function Player(props: PlayerProps) {
   }, [engine])
   const parts = details?.id === id ? details?.singers : undefined
   const route = useMemo(() => partRoute(parts, part), [parts, part])
+  const activeMix = useMemo<Mix>(() => {
+    if (route?.choice.mode === 'solo') return [0, 0, 0, 0]
+    return solo < 0 ? mix : (mix.map((_, i) => (i === solo ? 100 : 0)) as Mix)
+  }, [mix, solo, route])
   useEffect(() => {
-    const next: Mix =
-      route?.choice.mode === 'solo'
-        ? [0, 0, 0, 0]
-        : solo < 0
-          ? mix
-          : (mix.map((_, i) => (i === solo ? 100 : 0)) as Mix)
-    engine.setLevels(next, volume / 100, route)
-  }, [engine, mix, solo, volume, route])
+    engine.setLevels(activeMix, volume / 100, route)
+  }, [engine, activeMix, volume, route])
   useEffect(() => {
     propsRef.current.onTimeChange?.(Math.floor(time))
   }, [Math.floor(time), id])
@@ -1869,6 +1868,18 @@ export default function Player(props: PlayerProps) {
       </button>
     </div>
   )
+  const blocks = engine.recording === id ? engine.blocks : []
+  const buffered = bufferedRanges(blocks, activeMix, route)
+    .map(({ start, end }) => {
+      const from = (100 * start) / duration + '%'
+      const to = (100 * end) / duration + '%'
+      return `var(--bar) ${from}, var(--loaded) ${from} ${to}, var(--bar) ${to}`
+    })
+    .join(', ')
+  const seekStyle = {
+    ...progress((time / (duration || 1)) * 100),
+    '--buffered': buffered || undefined,
+  }
   const seekBar = (
     <input
       className="cp-range cp-seek"
@@ -1881,7 +1892,7 @@ export default function Player(props: PlayerProps) {
       aria-valuetext={t('{time} of {duration}', { time: clock(time), duration: clock(duration) })}
       disabled={!engine.duration}
       onChange={(e) => seek(+e.target.value)}
-      style={progress((time / (duration || 1)) * 100)}
+      style={seekStyle}
     />
   )
   const volumeControl = (

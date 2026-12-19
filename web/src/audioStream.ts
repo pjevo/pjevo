@@ -34,8 +34,10 @@ export async function openTrack(
   signal: AbortSignal,
   progress?: { file: AudioDownload; update: () => void },
 ): Promise<Track> {
-  const url = new URL(path, location.href)
-  if (!path || url.origin !== location.origin || !/^https?:$/.test(url.protocol))
+  // An embedded player inherits its origin even when its URL is about:srcdoc.
+  const url = new URL(path, globalThis.document?.baseURI ?? location.href)
+  const origin = globalThis.origin ?? location.origin
+  if (!path || url.origin !== origin || !/^https?:$/.test(url.protocol))
     throw new Error('No local audio file')
 
   let size = 0

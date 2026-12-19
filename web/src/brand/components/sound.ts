@@ -4,11 +4,27 @@ export const duration = 24
 const rate = 16000
 const tau = 2 * Math.PI
 const stems = ['lead', 'backing', 'instrumental', 'doubles'] as const
-export const soundURL = (part: (typeof stems)[number]) => 'data:audio/wav,' + part
+type Part = (typeof stems)[number]
+export const soundURL = (part: Part) => '/media/preview/' + part + '.wav'
+const loops = new Map<Part, ArrayBuffer>()
 
-export function sound(url: string) {
+export function sound(url: string, range: string | null) {
   const part = stems.find((name) => url === soundURL(name))
   if (!part) return new Response(null, { status: 404 })
+  const wav = loops.get(part) ?? render(part)
+  loops.set(part, wav)
+  const headers = new Headers({ 'Content-Type': 'audio/wav' })
+  if (!range) return new Response(wav, { headers })
+  const match = /^bytes=(\d+)-(\d+)$/.exec(range)
+  if (!match) return new Response(null, { status: 416 })
+  const start = Number(match[1])
+  const end = Math.min(Number(match[2]) + 1, wav.byteLength)
+  if (start >= end) return new Response(null, { status: 416 })
+  headers.set('Content-Range', `bytes ${start}-${end - 1}/${wav.byteLength}`)
+  return new Response(wav.slice(start, end), { status: 206, headers })
+}
+
+function render(part: Part) {
   const size = duration * rate * 2
   const wav = new ArrayBuffer(44 + size)
   const view = new DataView(wav)
@@ -68,5 +84,5 @@ export function sound(url: string) {
       }
     }
   }
-  return new Response(wav, { headers: { 'Content-Type': 'audio/wav' } })
+  return wav
 }

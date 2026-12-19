@@ -1,12 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  bufferedRanges,
   needsChannel,
   partRoute,
   routesPart,
   partLevel,
   routeVocal,
 } from '../src/partRouting.ts'
+import { audioBlock } from '../src/audioStream.ts'
 
 const timeline = {
   count: 2,
@@ -65,4 +67,36 @@ test('stream only audible channels, including automatic solo and guide handoffs'
   assert.equal(needsChannel(ensemble, 1, 0, 1, 6), false)
   assert.equal(needsChannel(ensemble, 3, 10, 4, 8), false)
   assert.equal(needsChannel(ensemble, 3, 10, 4, 9), true)
+})
+
+test('buffered ranges join adjacent decoded sections and preserve gaps during an unmute', () => {
+  const clip = { start: 20, buffer: {} }
+  const first = audioBlock(20, 24, [undefined, clip, clip])
+  const blocks = [first, audioBlock(24, 28, [clip, clip, clip])]
+  assert.deepEqual(bufferedRanges(blocks, [0, 100, 100], null), [{ start: 20, end: 28 }])
+  assert.deepEqual(bufferedRanges(blocks, [0, 0, 0], null), [])
+  const guide = [25, 100, 100]
+  assert.deepEqual(bufferedRanges(blocks, guide, null), [{ start: 24, end: 28 }])
+  first.channels[0].push({ ...clip, from: 21, until: 22 })
+  assert.deepEqual(bufferedRanges(blocks, guide, null), [
+    { start: 21, end: 22 },
+    { start: 24, end: 28 },
+  ])
+  first.channels[0].push({ ...clip, from: 22, until: 24 })
+  assert.deepEqual(bufferedRanges(blocks, guide, null), [{ start: 21, end: 28 }])
+})
+
+test('buffered ranges follow singer routing and always include a decoded original', () => {
+  const clip = { start: 0, buffer: {} }
+  const silent = [0, 0, 0, 0]
+  const solo = partRoute(timeline, { singer: 2, mode: 'solo' })
+  const blocks = [
+    audioBlock(0, 4, [undefined, undefined, undefined, undefined]),
+    audioBlock(4, 8, [undefined, clip, undefined, clip]),
+  ]
+  assert.deepEqual(bufferedRanges(blocks, silent, solo), [{ start: 4, end: 8 }])
+  assert.deepEqual(bufferedRanges([audioBlock(0, 4, [clip])], silent, null), [
+    { start: 0, end: 4 },
+  ])
+  assert.deepEqual(bufferedRanges([], silent, null), [])
 })

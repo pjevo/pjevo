@@ -91,20 +91,27 @@
   cursor: pointer;
   touch-action: pan-y;
 }
+.cp-root .cp-seek {
+  --stem: var(--active);
+  --loaded: #ffffff80;
+  background-image:
+    linear-gradient(to right, var(--stem) var(--progress), transparent var(--progress)),
+    linear-gradient(to right, var(--bar), var(--buffered, var(--bar)));
+}
 .cp-root .cp-range::-webkit-slider-thumb {
   appearance: none;
-  width: 13px;
+  width: var(--thumb-width, 13px);
   height: 13px;
   background: var(--stem, var(--white));
-  border-radius: 50%;
+  border-radius: 13px;
   box-shadow: 0 1px 5px #0003;
 }
 .cp-root .cp-range::-moz-range-thumb {
-  width: 13px;
+  width: var(--thumb-width, 13px);
   height: 13px;
   border: none;
   background: var(--stem, var(--white));
-  border-radius: 50%;
+  border-radius: 13px;
 }
 .cp-info,
 .cp-track,
@@ -215,7 +222,6 @@
 }
 .cp-mini .cp-seek {
   --bar: #383a3d;
-  --stem: var(--active);
   position: absolute;
   left: 0;
   top: -11px;
@@ -734,9 +740,6 @@
 }
 .cp-timeline span:last-child {
   text-align: right;
-}
-.cp-timeline .cp-seek {
-  --stem: var(--active);
 }
 .cp-toolbar {
   display: grid;
@@ -1380,6 +1383,10 @@
   .cp-stage .cp-timeline {
     gap: 8px;
     font-size: 12px;
+  }
+  /* Ten seconds of audio can be narrower than the usual round thumb. */
+  .cp-root .cp-seek {
+    --thumb-width: 4px;
   }
   .cp-stage .cp-toolbar .cp-volume .cp-range {
     display: none;

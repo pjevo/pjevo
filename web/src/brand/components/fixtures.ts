@@ -302,7 +302,8 @@ export function previewFetch(key: string): typeof fetch {
   return async (input, init) => {
     init?.signal?.throwIfAborted()
     const url = new URL(input instanceof Request ? input.url : input, document.baseURI)
-    if (url.protocol === 'data:') return sound(url.href)
+    if (url.pathname.startsWith('/media/preview/'))
+      return sound(url.pathname, new Headers(init?.headers).get('Range'))
     if (!url.pathname.startsWith('/api/')) return blocked()
     const path = url.pathname.slice(5)
     const method = init?.method ?? 'GET'

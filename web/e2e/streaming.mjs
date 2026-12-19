@@ -164,6 +164,16 @@ async function run(engine, muted = false) {
     const button = (name) => page.getByRole('button', { name, exact: true }).first()
     const seek = page.locator('.cp-stage .cp-seek')
     const clock = async () => Number(await seek.inputValue())
+    const bufferedTimes = async (slider = seek) => {
+      const { stops, image } = await slider.evaluate((el) => ({
+        stops: el.style.getPropertyValue('--buffered'),
+        image: getComputedStyle(el).backgroundImage,
+      }))
+      assert.match(image, /linear-gradient.*linear-gradient/)
+      return [...stops.matchAll(/var\(--loaded\) ([\d.]+)% ([\d.]+)%/g)].map(([, a, b]) =>
+        [a, b].map((percent) => Number(((Number(percent) * duration) / 100).toFixed(2))),
+      )
+    }
     const hold = () =>
       page.evaluate(() => {
         window.hold = true
@@ -172,6 +182,7 @@ async function run(engine, muted = false) {
       })
     await page.goto(origin + '/sing/first' + (muted ? '?panel=mixer' : ''))
     await button('Play').waitFor()
+    assert.deepEqual(await bufferedTimes(), [[0, 1.5]])
     if (muted) {
       const paths = () => [...new Set(requests.map((r) => r.p))].sort()
       const change = (name) =>
@@ -188,6 +199,7 @@ async function run(engine, muted = false) {
       await hold()
       await change('Guide')
       await page.waitForFunction(() => window.held > 0)
+      assert.deepEqual(await bufferedTimes(), [])
       const before = await clock()
       await page.waitForFunction(
         (t) => Number(document.querySelector('.cp-seek').value) > t + 0.3,
@@ -195,6 +207,7 @@ async function run(engine, muted = false) {
       )
       await change('Karaoke')
       await page.waitForFunction(() => window.cancelled === 1)
+      assert.deepEqual(await bufferedTimes(), [[20, 29.5]])
       await page.evaluate(() => {
         window.hold = false
       })
@@ -250,6 +263,7 @@ async function run(engine, muted = false) {
           Number(document.querySelector('.cp-seek').value) > 7.3,
       )
       assert.deepEqual(paths(), [])
+      assert.deepEqual(await bufferedTimes(), [])
       const silent = await page.evaluate(() => window.starts.length)
       await change('Instrumental')
       await page.waitForFunction((n) => window.starts.length > n, silent)
@@ -274,6 +288,7 @@ async function run(engine, muted = false) {
     assert.ok(stalled > 1 && stalled < 3)
     await page.waitForTimeout(300)
     assert.equal(await clock(), stalled)
+    assert.deepEqual(await bufferedTimes(), [])
     await page.evaluate(() => {
       window.hold = false
       window.release.forEach((resolve) => resolve())
@@ -299,10 +314,16 @@ async function run(engine, muted = false) {
     const paused = requests.length
     await page.waitForTimeout(500)
     assert.equal(requests.length, paused)
+    const ready = await bufferedTimes()
+    assert.deepEqual(ready, [[1.5, 13.5]])
+    await button('Minimize player').click()
+    assert.deepEqual(await bufferedTimes(page.locator('.cp-mini .cp-seek')), ready)
+    await page.locator('.cp-mini .cp-info').click()
     await seek.fill('36')
     await button('Play').click()
     await button('Pause').waitFor()
     assert.ok((await clock()) >= 36)
+    assert.equal((await bufferedTimes())[0][0], 36)
     assert.ok(requests.slice(paused).every((r) => r.start > files[r.p].length / 2))
     await page.evaluate(() => {
       window.fail = true
@@ -314,12 +335,15 @@ async function run(engine, muted = false) {
     await hold()
     await seek.fill('15')
     await page.waitForFunction(() => window.held > 0)
+    assert.deepEqual(await bufferedTimes(), [])
     await button('Next song').click()
     await page.waitForURL('**/sing/second*')
     await button('Pause').waitFor()
     assert.ok(await page.evaluate(() => window.cancelled >= window.held))
+    assert.equal((await bufferedTimes())[0][0], 0)
     await seek.fill('44.5')
     await page.waitForFunction(() => Number(document.querySelector('.cp-seek').value) < 0.25)
+    assert.deepEqual(await bufferedTimes(), [])
     assert.deepEqual(errors, [])
     console.log({ browser: engine.name(), initial, buffered, full, stalled })
   } finally {
