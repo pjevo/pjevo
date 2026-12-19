@@ -117,6 +117,14 @@ def deploy(tmp):
     run(APP, "node", "verify-release.mjs")
     base = f"accounts/{account}/"
     buckets = {b["name"] for b in api(base + "r2/buckets")["buckets"]}
+    def check_private(names):
+        for name in names:
+            prefix = base + "r2/buckets/" + name + "/domains/"
+            require(api(prefix + "managed")["enabled"] is False and not api(prefix + "custom")["domains"],
+                    "Unexpected public R2 domain")
+
+    protected = {"pjevo-core-state", "pjevo-services-state", "pjevo-library"}
+    check_private(buckets & protected)
     domains = api(base + "workers/domains")
     routes = api(f"zones/{zone}/workers/routes")
     scripts = {s["id"] for s in api(base + "workers/scripts")}
@@ -157,6 +165,7 @@ def deploy(tmp):
             continue
         require(exists == (address in managed), "Resource ownership mismatch for " + address)
     release(APP, tmp / "production.tfplan")
+    check_private(protected - buckets)
     visibility = api(base + "workers/scripts/pjevo/subdomain")
     require(visibility["enabled"] is False and visibility["previews_enabled"] is False, "Unexpected public URL")
     run(APP, "node", "verify-live.mjs")

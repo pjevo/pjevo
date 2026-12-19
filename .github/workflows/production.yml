@@ -48,8 +48,10 @@ jobs:
           PJEVO_PUBLIC_ORIGIN: https://pjevo.com
         run: |
           test -n "$PJEVO_PROVIDER_SERVICES"
-          make cloud-build
+          # The CLI can print binding names. Keep the external routing map out of public logs.
+          make cloud-build > /dev/null 2>&1
           cd infra/cloudflare
+          unset PJEVO_PROVIDER_SERVICES
           npm test
           npm run deploy -- --dry-run > /dev/null 2>&1
       - name: Require current main
