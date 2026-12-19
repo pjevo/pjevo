@@ -283,13 +283,6 @@ nav a,
   margin: 0 13px;
   height: 90px;
   flex-shrink: 0;
-  gap: 10px;
-  letter-spacing: -1.55px;
-  font-weight: 820;
-  font-size: 27px;
-}
-.brand img {
-  width: 35px;
 }
 nav {
   margin-top: 12px;
@@ -1171,9 +1164,6 @@ nav a span {
   }
   .sidebar {
     padding-inline: 10px;
-  }
-  .brand {
-    font-size: 24px;
   }
   .navBtn,
   nav a {

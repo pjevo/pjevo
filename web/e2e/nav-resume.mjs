@@ -150,7 +150,9 @@ async function run(browser, mobile) {
   }
   try {
     await page.goto(origin)
-    assert.equal(await page.locator('.brand').textContent(), 'Pjevo')
+    const logo = page.locator('.brand img')
+    assert.equal(await logo.getAttribute('alt'), 'Pjevo')
+    await logo.evaluate((image) => image.decode())
     assert.equal(
       await page.locator('meta[property="og:url"]').getAttribute('content'),
       'https://pjevo.com/',

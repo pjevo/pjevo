@@ -54,6 +54,42 @@ for (const engine of [chromium, webkit]) {
     }
     const kit = await page.getByText('Download logo kit').first().getAttribute('href')
     assert.equal((await file(kit)).toString('ascii', 0, 2), 'PK')
+
+    const manifest = await page.locator('link[rel="manifest"]').getAttribute('href')
+    const { icons } = JSON.parse(await file(manifest))
+    assert.deepEqual(icons.map((icon) => icon.sizes), ['192x192', '512x512', '512x512'])
+    assert.equal(icons[2].purpose, 'maskable')
+    const browserIcons = await page.locator('link[rel="icon"],link[rel="apple-touch-icon"]')
+      .evaluateAll((links) => links.map((link) => link.getAttribute('href')))
+    assert.deepEqual(browserIcons, ['/favicon.ico', '/favicon.svg', '/apple-touch-icon.png'])
+    const downloads = await page.locator('#icons .bg-download').evaluateAll((links) =>
+      links.map((link) => link.getAttribute('href')),
+    )
+    for (const url of [...browserIcons, ...icons.map((icon) => icon.src)]) {
+      assert.ok(downloads.includes(url), url)
+    }
+    const ico = await file('/favicon.ico')
+    assert.equal(ico.readUInt16LE(4), 3)
+    assert.deepEqual([ico[6], ico[22], ico[38]], [16, 32, 48])
+    for (const { src, sizes } of [...icons, { src: '/apple-touch-icon.png', sizes: '180x180' }]) {
+      const png = await file(src)
+      assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, sizes)
+    }
+    await page.locator('#icons img').evaluateAll((images) => Promise.all(images.map((i) => i.decode())))
+
+    const sidebar = page.locator('.bg-sidebar-size img')
+    await sidebar.evaluate((img) => img.decode())
+    assert.equal(await sidebar.getAttribute('src'), '/brand-assets/pjevo-logo-on-dark.svg')
+    assert.equal(
+      await page.locator('.bg-header img').getAttribute('src'),
+      await sidebar.getAttribute('src'),
+    )
+    assert.equal(await page.locator('.wm-option').count(), 0)
+    async function checkSidebarSize() {
+      const { width, height } = await sidebar.boundingBox()
+      assert.deepEqual([width, height], [112, 35])
+    }
+    await checkSidebarSize()
     await page.locator('#colors .bg-swatch').first().click()
     assert.equal(await page.evaluate(() => window.copied), '#c6fa70')
     await page.getByRole('slider', { name: 'Weight' }).press('Home')
@@ -83,6 +119,7 @@ for (const engine of [chromium, webkit]) {
     for (const width of [320, 390, 768, 864, 1280]) {
       await page.setViewportSize({ width, height: 800 })
       assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
+      await checkSidebarSize()
     }
     assert.deepEqual(errors, [])
     console.log(engine.name(), 'Brand guide passed')

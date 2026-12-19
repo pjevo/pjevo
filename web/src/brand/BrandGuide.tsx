@@ -12,6 +12,7 @@ const groups = [
     title: 'Brand essentials',
     links: [
       ['logo', 'Logo and mark'],
+      ['icons', 'App icons'],
       ['colors', 'Colors'],
       ['typography', 'Typography'],
       ['voice', 'Name and voice'],
@@ -117,7 +118,7 @@ function Artwork() {
   const surface = light ? 'light' : 'dark'
   return (
     <section id="logo">
-      <div className="bg-row">
+      <div id="wordmarks" className="bg-row">
         <h2>Logo and mark</h2>
         <div className="bg-switch" role="group" aria-label="Preview background">
           <button aria-pressed={!light} onClick={() => setLight(false)}>
@@ -129,8 +130,8 @@ function Artwork() {
         </div>
       </div>
       <p>
-        Use the full logo when introducing Pjevo. The waveform can stand alone as an app icon or
-        avatar.
+        The rounded P, curved j and tilted e form the Pjevo wordmark. Use the full logo when
+        introducing Pjevo. The waveform can stand alone as an app icon or avatar.
       </p>
       <div className={'bg-artwork bg-' + surface}>
         {['logo', 'mark'].map((asset) => {
@@ -158,6 +159,15 @@ function Artwork() {
         })}
       </div>
       <dl className="bg-pairs">
+        <div className="bg-sidebar-size">
+          <dt>Sidebar size</dt>
+          <dd className="bg-row">
+            <span>
+              <img width="112" height="35" alt="Pjevo" src="/brand-assets/pjevo-logo-on-dark.svg" />
+            </span>
+            112 × 35 px
+          </dd>
+        </div>
         <div>
           <dt>File format</dt>
           <dd>
@@ -176,11 +186,93 @@ function Artwork() {
         <div>
           <dt>Backgrounds</dt>
           <dd>
-            Pair lime and white with dark surfaces. Use the dark version on light surfaces. Keep the
-            shapes and spacing intact.
+            On dark surfaces, the waveform and the dot over the j are lime. Use the single-color
+            version on light surfaces. Keep the lettering and spacing intact.
           </dd>
         </div>
       </dl>
+    </section>
+  )
+}
+
+function AppIcons() {
+  return (
+    <section id="icons">
+      <div className="bg-row">
+        <h2>App icons</h2>
+        <a className="bg-link" href={kit} download>
+          <Download /> Download logo kit
+        </a>
+      </div>
+      <p>
+        The Night background keeps the lime waveform visible in light and dark tabs. Home screen
+        icons have extra padding for rounded and circular crops.
+      </p>
+      <div className="bg-artwork bg-icons">
+        <figure>
+          <div className="bg-icon-preview">
+            {[16, 32, 48].map((size) => (
+              <img key={size} width={size} height={size} src="/favicon.svg" alt="" />
+            ))}
+          </div>
+          <figcaption className="bg-row">
+            <strong>Favicon</strong>
+            <span>
+              <DownloadLink href="/favicon.svg" name="favicon.svg">
+                SVG
+              </DownloadLink>
+              <DownloadLink href="/favicon.ico" name="favicon.ico">
+                ICO
+              </DownloadLink>
+            </span>
+          </figcaption>
+        </figure>
+        <figure>
+          <div className="bg-icon-preview">
+            <img width="80" height="80" src="/icons/pjevo-192.png" alt="" />
+          </div>
+          <figcaption className="bg-row">
+            <strong>Web app</strong>
+            <span>
+              {[192, 512].map((size) => (
+                <DownloadLink
+                  key={size}
+                  href={`/icons/pjevo-${size}.png`}
+                  name={`pjevo-${size}.png`}
+                >
+                  {size} px
+                </DownloadLink>
+              ))}
+            </span>
+          </figcaption>
+        </figure>
+        <figure>
+          <div className="bg-icon-preview bg-mobile-icons">
+            <img width="64" height="64" src="/apple-touch-icon.png" alt="" />
+            <img width="64" height="64" src="/icons/pjevo-maskable-512.png" alt="" />
+          </div>
+          <figcaption className="bg-row">
+            <strong>Home screen</strong>
+            <span>
+              <DownloadLink href="/apple-touch-icon.png" name="apple-touch-icon.png">
+                Apple
+              </DownloadLink>
+              <DownloadLink href="/icons/pjevo-maskable-512.png" name="pjevo-maskable-512.png">
+                Android
+              </DownloadLink>
+            </span>
+          </figcaption>
+        </figure>
+      </div>
+      <div className="bg-row bg-icon-source">
+        <strong>Square artwork</strong>
+        <DownloadLink href="/icons/pjevo.svg" name="pjevo.svg">
+          SVG
+        </DownloadLink>
+        <DownloadLink href="/icons/pjevo-1024.png" name="pjevo-1024.png">
+          1024 px PNG
+        </DownloadLink>
+      </div>
     </section>
   )
 }
@@ -191,6 +283,7 @@ function Essentials() {
   return (
     <>
       <Artwork />
+      <AppIcons />
       <section id="colors">
         <h2>Colors</h2>
         <p>

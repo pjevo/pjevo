@@ -200,7 +200,8 @@ export function TechnicalGuide() {
         <h2>Type scale</h2>
         <p>
           Use Manrope Variable with system-ui and sans-serif as fallbacks. These are the desktop
-          defaults. Scale the lyrics to the space left by the open panels.
+          defaults. Scale the lyrics to the space left by the open panels. The Pjevo wordmark has
+          custom lettering. Use the <a href="#logo">logo SVG</a> wherever it appears.
         </p>
         <div className="bg-table" role="region" aria-label="Typography measurements" tabIndex={0}>
           <table>

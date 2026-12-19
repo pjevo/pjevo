@@ -253,7 +253,7 @@
   width: 64%;
   max-width: 324px;
 }
-.bg-artwork figure + figure img {
+.bg-artwork figure + figure .bg-art img {
   width: 35%;
   max-width: 104px;
 }
@@ -294,6 +294,47 @@
 .bg-pairs dd {
   font-size: 15px;
   overflow-wrap: anywhere;
+}
+.bg-sidebar-size {
+  align-items: center;
+}
+.bg-sidebar-size dd {
+  justify-content: flex-start;
+}
+.bg-sidebar-size span {
+  padding: 12px 18px;
+  background: var(--sidebar);
+  border-radius: 12px;
+}
+.bg-artwork.bg-icons {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.bg-icon-preview {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 18px;
+  height: 156px;
+  border-radius: 17px 17px 0 0;
+  background: linear-gradient(135deg, #36383e, #25262a);
+}
+.bg-mobile-icons img:first-child {
+  border-radius: 22.5%;
+}
+.bg-mobile-icons img:last-child {
+  border-radius: 50%;
+}
+.bg-icons figcaption {
+  align-items: start;
+  flex-direction: column;
+  padding: 16px 18px 8px;
+}
+.bg-icon-source {
+  justify-content: flex-start;
+  margin-top: 12px;
+  font-size: 14px;
+  column-gap: 18px;
 }
 .bg-palette {
   display: grid;
@@ -649,7 +690,7 @@
   .bg-art img {
     width: 80%;
   }
-  .bg-artwork figure + figure img {
+  .bg-artwork figure + figure .bg-art img {
     width: 32%;
     max-width: 62px;
   }
@@ -696,6 +737,14 @@
   }
   .bg-lines {
     font-size: 7vw;
+  }
+}
+@media (max-width: 610px) {
+  .bg-artwork.bg-icons {
+    grid-template-columns: 1fr;
+  }
+  .bg-icon-preview {
+    height: 128px;
   }
 }
 @media (max-width: 480px) {

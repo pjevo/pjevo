@@ -17,20 +17,40 @@ startup effects. The library information dialog links to the guide in a new tab.
 
 ## Artwork
 
-`web/public/mark.svg` is the original waveform. The full logos use the same
-geometry as the sidebar, with a 35 px mark, 10 px gap and 27 px Manrope at
-its maximum weight with −1.55 px tracking. The SVGs contain outlined letters.
+`web/public/mark.svg` is the original waveform. The sidebar, guide and kit
+share `web/public/brand-assets/pjevo-logo-on-dark.svg`. The 128 × 40 viewBox
+keeps the original mark at 40 × 40. The custom P and j have rounded ends.
+The j stem and dot match the 5.1-unit bars. The e tilts up by 10 degrees.
+Use the full SVG at 112 × 35 px in the sidebar. Preserve the paths when
+exporting the monochrome version in `#101112`.
 The transparent PNGs are 1536 × 480 for the logo and 512 × 512 for the mark.
 Keep the usage notes and both backgrounds in sync when replacing artwork.
-Rebuild the download from `web/public` after an asset change.
+
+### Browser and app icons
+
+The favicon uses a larger version of the waveform for small tabs. The app
+icon uses 70% of the mark canvas so even the outer bars stay inside a
+circular mask. Apple and maskable PNGs have opaque, square backgrounds.
+Keep the manifest background in sync with Night in `tokens.css`.
+When the mark or background changes, run `node scripts/export-icons.cjs`
+from `web` with Sharp 0.35 available. Sharp is only needed for artwork exports.
+The regular build serves the checked-in assets.
+
+Rebuild the download from `web/public` after an asset change. Preserve the
+icon paths referenced by the manifest.
 
 ```sh
-zip -j -X -FS brand-assets/pjevo-logo-kit.zip mark.svg brand-assets/README.txt brand-assets/*.png brand-assets/*.svg
+zip -j -X -FS brand-assets/pjevo-logo-kit.zip mark.svg brand-assets/README.txt brand-assets/*.png brand-assets/*.svg favicon.svg favicon.ico apple-touch-icon.png ../src/brand/site.webmanifest
+zip -X brand-assets/pjevo-logo-kit.zip icons/*.png icons/*.svg
 unzip -t brand-assets/pjevo-logo-kit.zip
 ```
 
 The concert banner is separate from the logo kit. Its origin is documented
 in [ARTWORK.md](../../../ARTWORK.md).
+
+The approved wordmark is the rounded design with the tilted e. The guide
+shows it at sidebar size as well as enlarged. The earlier `#wordmarks`
+link now opens the official logo section.
 
 ## Live component examples
 

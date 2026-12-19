@@ -6,6 +6,7 @@ import { readyToPlay } from './creditPlay'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import '@fontsource-variable/manrope'
+import pjevoLogo from '/brand-assets/pjevo-logo-on-dark.svg?inline'
 import './app.css'
 import {
   AudioLines,
@@ -1555,8 +1556,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       )}
       <aside className={drawer ? 'sidebar drawer' : 'sidebar'}>
         <button className="brand" onClick={() => go('Home')}>
-          <img src="/mark.svg" alt="" />
-          Pjevo
+          <img src={pjevoLogo} width="112" height="35" alt="Pjevo" />
         </button>
         <nav>
           {tabs.map(([dest, Icon], i) =>
