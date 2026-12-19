@@ -2,7 +2,7 @@
 
 [Pjevo](https://pjevo.com) is a local karaoke app. Import a recording, adjust the lead and backing vocals independently, and sing along with timed lyrics. For duets and groups, assign vocal parts to players and follow each singer’s color.
 
-The default desktop setup runs on your computer without an account, hosted database, API key or Docker. You can connect a separate [recording provider](PROVIDERS.md#local-one-click-setup) for one-click requests. See [Accounts](ACCOUNTS.md) and [Hosted setup](infra/README.md) for shared installations.
+The default desktop setup runs on your computer without an account, hosted database, API key or Docker. You can connect independent catalogs using the [provider registry](PROVIDERS.md#local-one-click-setup) for one-click requests. See [Accounts](ACCOUNTS.md) and [Hosted setup](infra/README.md) for shared installations.
 
 ## Start singing
 
@@ -37,7 +37,7 @@ Pjevo stops taking new jobs and lets active downloads finish within their existi
 ## Add a song
 
 - **Import music** accepts a local audio file and optional UTF-8 `.lrc` file. Press **Create karaoke mix**, then follow progress under **Requests**. Recordings must be 150 MiB or smaller and at most 20 minutes long. Try a short MP3, M4A, FLAC or WAV first.
-- With a private recording provider configured, **Explore** and search use the music catalog. Choose **Videos** in search results to find audio from recorded videos. You can also paste a supported link into the main or queue search. **Request** adds one song and ignores playlist, radio and start-time parameters. Preparation starts without leaving the list. You can request several tracks in succession. Pjevo keeps the order of your clicks even if responses arrive out of order. Use **Save request only** to defer a download. If the recording is already in your library, choose **Sing**.
+- **Explore** and search use the connected catalogs. Choose **Videos** when a plugin supports video search. You can also paste a supported link into the main or queue search. **Request** adds one song when audio is available. Preparation starts without leaving the list. You can request several tracks in succession. Pjevo keeps the order of your clicks even if responses arrive out of order. Use **Save request only** to defer a download. If the recording is already in your library, choose **Sing**.
 - If the provider reports a recording as unavailable, Pjevo can try up to two alternate recordings within the same request. After a successful download, both links open the same song and the queue position stays intact. The song details link points to the alternate recording. Rate limits and network errors do not trigger this search.
 - **Requests → Attach audio** associates a local recording with an existing request. Use the same version of the recording as the lyric sheet for the best synchronization.
 - Only request recordings you have permission to retrieve, store and process. Check the provider’s terms and the rights for the recording. Availability varies by provider. If retrieval fails, retry or attach your own recording.
@@ -75,7 +75,7 @@ Pjevo honors a service's `Retry-After` delay when available. Without one it wait
 
 ## Finding lyrics and timing words
 
-Pjevo first uses a supplied LRC file. For catalog requests, the provider can supply matched lyrics with line or word timings. Pjevo checks the timing against the recording's duration. Local imports can also opt into [LRCLIB](https://lrclib.net/docs) with `PJEVO_LRCLIB=1`.
+Pjevo first uses a supplied LRC file. For catalog requests, the provider can supply matched lyrics with line or word timings. Pjevo checks the timing against the recording's duration. For local imports, enable `PJEVO_IMPORT_LYRICS=1` with a plugin that supports metadata-based lyric lookup.
 
 Verified synced lyrics take priority over any generated draft, including a large-model transcription. When connected and idle, Pjevo checks catalog recordings with missing or generated lyrics up to once a day. It checks again even if plain lyrics are cached. It skips manually edited lyrics, existing synced versions and songs whose previous version you restored. A different recording or an uncertain match leaves the current version in place.
 
@@ -138,7 +138,7 @@ Open **Queue** beside **Mix** in the expanded player or use the queue icon on th
 
 - Each browser remembers its own play queue. The library stores ordered queue events with random session IDs in SQLite. Everyone using this library contributes to the same recommendations.
 - **Often queued next** ranks songs by how often they followed this track, breaking ties by the most recent choice. Explicit adds, requests and reorders count. Automatic playback and repeated event deliveries do not increase the count. Reordering does not erase prior choices.
-- After locally learned matches, **From the music catalog** offers suggestions from the configured provider. The server caches successful lookups for 24 hours. Remaining ready library songs follow. They are also available offline. The current song and songs already queued are excluded.
+- After locally learned matches, **From the music catalog** offers suggestions from compatible plugins. The server caches successful lookups for 24 hours. Remaining ready library songs follow. They are also available offline. The current song and songs already queued are excluded.
 
 ## Feedback and repairs
 
@@ -181,7 +181,7 @@ Separation estimates which parts are lead and backing vocals. Doubled voices, ch
 
 ### Connected features
 
-With a [recording provider](PROVIDERS.md) enabled, Pjevo can look up charts, titles, artwork, recording details and related songs. The provider can receive search terms, recording IDs, titles, artists, albums and durations, including metadata for timed lyric lookups. Search terms appear in local URLs and browser history. Home caches chart results in the browser for 24 hours. Choose **Library** to limit search to local songs. Direct LRCLIB lookup for local imports is opt-in. The recording provider receives no queue history, votes, microphone audio or local recordings.
+With [recording providers](PROVIDERS.md) enabled, Pjevo can look up charts, titles, artwork, recording details and related songs. Compatible plugins can receive search terms, their own recording IDs, titles, artists, albums and durations. Only a resolver advertising the exact hostname receives a pasted link. Search terms appear in local URLs and browser history. Home caches chart results in the browser for 24 hours. Choose **Library** to limit search to local songs. Lyric lookup for local imports is opt-in. Plugins receive no queue history, votes, microphone audio or local recordings.
 
 For **Wrong words** and **Missing lyrics** reports on an unedited machine draft, Pjevo looks for a timed catalog replacement first. When a new verified sheet is available, Pjevo preserves the catalog wording. Otherwise GPT-6.3 Astra can check the local proposal against transcribed words and any matching reference text. The check sends lyric text, restricted to nearby lines when you include a timestamp. Audio, microphone input and the report note remain local. The app checks returned edits against the original word count and spelling or transcription evidence. Rate limits defer the full repair. Other online review failures allow the local proposal to proceed.
 
@@ -195,7 +195,7 @@ To disable **all** connected features, stop the server and run the following. Re
 PJEVO_OFFLINE=1 ./run.sh
 ```
 
-In this mode, the server blocks online search, remote suggestions, artwork lookups, downloads, LRCLIB and Codex calls. It still accepts song IDs as offline requests. You can import files, separate vocals, generate draft timings, edit lyrics and play songs. Restart with `./run.sh` to re-enable connected features.
+In this mode, the server blocks online search, remote suggestions, artwork lookups, downloads, plugin lyric lookups and Codex calls. It still accepts song IDs as offline requests. You can import files, separate vocals, generate draft timings, edit lyrics and play songs. Restart with `./run.sh` to re-enable connected features.
 
 ## Back up and restore
 
@@ -224,7 +224,7 @@ Use `./setup.sh` without `--demo` for an empty starter library or to rebuild wit
 
 ## Upgrading an existing library
 
-An upgrade from the built-in downloader needs the [standalone service](PROVIDERS.md#local-one-click-setup) to keep one-click acquisition enabled. Start the service and set its API address and token in the app environment before restarting with pending requests.
+To keep one-click requests when upgrading a connected library, follow the [registry migration guide](PROVIDERS.md#upgrading-older-libraries). Preserve the original recording namespace before restarting with pending requests.
 
 Keep the existing `data/` directory and launch with `Pjevo.command` or `./run.sh`. Open the same local address in your usual browser and refresh any open tabs. The app copies saved preferences, queue history and the current tab’s playback position to its new storage keys once. Existing Pjevo settings take precedence.
 
@@ -246,6 +246,7 @@ for component in server separator; do
 done
 cargo build --locked --manifest-path server/Cargo.toml
 python tools/pipeline_test.py
+python tools/registry_test.py
 python -B -m unittest discover -s tools -p '*_test.py'
 (cd web && node --experimental-strip-types --test test/*.test.mjs)
 ./run.sh --check
@@ -264,6 +265,7 @@ node e2e/nav-resume.mjs
 node e2e/mix-sliders.mjs
 node e2e/search-popularity.mjs
 node e2e/catalog-requests.mjs
+node e2e/soundtrack.mjs
 node e2e/priority.mjs
 node e2e/queue-sync.mjs
 # Requires the debug server binary. Uses an isolated offline library.
@@ -283,16 +285,18 @@ SPARSE=1 node e2e/suggestions.mjs
 | --- | --- | --- |
 | `PORT` | `4787` | HTTP port on 127.0.0.1 |
 | `PJEVO_DATA` | `data` | Private library directory. Each running server needs its own. |
-| `PJEVO_PROVIDER_API` | unset | Private recording provider origin for one-click acquisition |
+| `PJEVO_PROVIDERS` | automatic for the default desktop library | Path to the private [registry file](PROVIDERS.md#local-one-click-setup) |
+| `PJEVO_PROVIDERS_JSON` | unset | Inline registry as an alternative to the file |
+| `PJEVO_PROVIDER_API` | unset | Legacy single-service origin |
 | `PJEVO_PROVIDER_TOKEN` | unset | Shared secret for the service, held by the edge in hosted mode |
 | `PJEVO_PROVIDER_ORIGIN` | unset | Browser-only discovery with manual audio attachment |
-| `PJEVO_PROVIDER_PROFILE` | unset | Path to a private JSON file defining [catalog links](PROVIDERS.md#catalog-links) |
+| `PJEVO_PROVIDER_PROFILE` | unset | Path to a private [legacy migration profile](PROVIDERS.md#upgrading-older-libraries) |
 | `PJEVO_DOWNLOADS` | `2` | Number of concurrent recording downloads, from 1 to 4 |
 | `PJEVO_OFFLINE` | `0` | Set to `1` to turn off connected features |
 | `PJEVO_ASTRA` | `codex` | Automatic text review for wrong or missing lyrics. Options are `codex`, `api` and `off`. |
 | `PJEVO_TRANSCRIBE` | `1` | Set to `0` to skip automatic lyric drafting |
 | `PJEVO_WHISPER_LANGUAGE` | automatic | Set a language such as `hr` for Croatian when transcribing or aligning lyrics |
-| `PJEVO_LRCLIB` | `0` | Set to `1` for additional LRCLIB lookup on imports without supplied timings |
+| `PJEVO_IMPORT_LYRICS` | `0` | Set to `1` for metadata-based lyric lookup on imports without supplied timings |
 | `PJEVO_ACCELERATOR` | `auto` | Use Core ML for separation and Metal for Whisper when supported. Set `cpu` to disable both. |
 | `PJEVO_SINGER_DEVICE` | `auto` | Set to `cpu` for CPU singer detection while retaining GPU separation. |
 | `PJEVO_OVERLAP` | `1` | Set to `0` to finish each song before starting the next separation. |

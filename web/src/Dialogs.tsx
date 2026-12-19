@@ -16,13 +16,24 @@ import {
 import Feedback, { repairVersion, type Repair } from './Feedback'
 import { queueStatus } from './Preparation'
 import type { Song, Details, Line } from './types'
-import { api, canRetrySource, hasSyncedReplacement, send, videoLink, type Modal, type Page } from './api'
+import { api, asSong, canRetrySource, hasSyncedReplacement, send, type Modal, type Page } from './api'
+import {
+  acceptsLink,
+  audioPlugin,
+  canAcquire,
+  catalogName,
+  catalogSearch,
+  recordingLink,
+  supportsCatalog,
+  type Provider,
+} from './provider'
 type Props = {
   repair?: Repair
   tryFix: (song: Song) => void
   astra: boolean
   localOnly: boolean
-  canAcquire: boolean
+  catalog: Provider
+  importPreset?: Pick<Song, 'artist' | 'title'>
   hosted: boolean
   modal: Modal
   open: (m: Modal) => void
@@ -39,7 +50,8 @@ export default function Dialogs({
   tryFix,
   astra,
   localOnly,
-  canAcquire,
+  catalog,
+  importPreset,
   hosted,
   modal,
   open,
@@ -52,6 +64,7 @@ export default function Dialogs({
   remove,
 }: Props) {
   const song = 'song' in modal ? modal.song : undefined
+  const preset = modal.type === 'import' && !song ? importPreset : undefined
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(''),
     [check, setCheck] = useState(false),
@@ -107,8 +120,13 @@ export default function Dialogs({
     close()
     notify(msg)
   }
-  const cloud = canAcquire && !!song?.externalId && !canRetrySource(song)
-  const source = song?.catalogSource === 'video' ? 'video catalog' : 'music catalog'
+  const cloud = canAcquire(song?.externalId, song?.catalogSource) && !canRetrySource(song)
+  const source = catalogName(song?.externalId, song?.catalogSource) ??
+    (song?.catalogSource === 'video' ? 'the video catalog' : 'the music catalog')
+  const recording = song?.externalId && recordingLink(song.externalId, song.catalogSource)
+  const supplier = audioPlugin(song?.externalId, song?.catalogSource)?.name ?? source
+  const resolve = catalog.mode === 'service' && supportsCatalog('resolve')
+  const download = catalog.mode === 'service' && supportsCatalog('audio')
   const fields = (
     <>
       <label>
@@ -116,7 +134,7 @@ export default function Dialogs({
         <input
           maxLength={250}
           name="title"
-          defaultValue={song?.title}
+          defaultValue={song?.title ?? preset?.title}
           placeholder="Use the file title"
         />
       </label>
@@ -125,7 +143,7 @@ export default function Dialogs({
         <input
           maxLength={250}
           name="artist"
-          defaultValue={song?.artist === 'Unknown artist' ? '' : song?.artist}
+          defaultValue={song?.artist === 'Unknown artist' ? '' : song?.artist ?? preset?.artist}
           placeholder="Artist name"
         />
       </label>
@@ -154,12 +172,22 @@ export default function Dialogs({
         return
       }
       let item: Song
-      if (modal.type === 'request')
-        item = await send('requests', { url: body.get('url'), acquire: check })
-      else if (modal.type === 'acquire' && song)
+      if (modal.type === 'request') {
+        const q = String(body.get('url')).trim()
+        if (!acceptsLink(q)) throw Error('Use an HTTPS link from a connected catalog.')
+        const [recording] = await catalogSearch(new URLSearchParams({ q }))
+        if (!recording) throw Error('Couldn’t find this recording.')
+        if (check && !canAcquire(recording.externalId, recording.catalogSource))
+          throw Error('This catalog only supplies metadata. Save the request and attach audio.')
+        item = await send('requests', { ...asSong(recording), acquire: check })
+      } else if (modal.type === 'acquire' && song)
         item = await send('songs/' + song.id + '/retry', { acquire: cloud && check })
       else {
         if (song) body.set('requestId', song.id)
+        const link = String(body.get('catalogLink') ?? '').trim()
+        if (!link) body.delete('catalogLink')
+        else if (!acceptsLink(link)) throw Error('Use an HTTPS link from a connected catalog.')
+        else body.set('catalogLink', link)
         const lrc = body.get('lrc') as File
         if (lrc?.size) body.set('lyrics', await lrc.text())
         body.delete('lrc')
@@ -242,12 +270,12 @@ export default function Dialogs({
           <X />
         </button>
       </div>
-      {modal.type === 'request' && hosted && (
+      {modal.type === 'request' && !resolve && (
         <button className="btn primary" onClick={() => open({ type: 'import' })}>
           <FolderUp /> Import audio
         </button>
       )}
-      {modal.type === 'request' && !hosted && (
+      {modal.type === 'request' && resolve && (
         <>
           <form onSubmit={submit}>
             <label>
@@ -261,19 +289,15 @@ export default function Dialogs({
                 defaultValue={modal.url}
               />
             </label>
-            {localOnly ? (
-              <p>Save the song ID locally. You can attach your recording from Requests.</p>
-            ) : (
-              <p>
-                Save the request now and attach your own recording later. To start retrieval
-                immediately, confirm permission below.
-              </p>
-            )}
-            {canAcquire && rights}
+            <p>
+              Save the request now and attach your own recording later.
+              {download && ' To start retrieval immediately, confirm permission below.'}
+            </p>
+            {download && rights}
             {submitBtn(check ? price('Request and retrieve') : 'Request song')}
           </form>
           <div className="two">
-            {!localOnly && (
+            {(supportsCatalog('search') || supportsCatalog('charts')) && (
               <button className="btn" onClick={() => go('Explore')}>
                 <Search />
                 Explore
@@ -302,6 +326,12 @@ export default function Dialogs({
             />
           </label>
           <div className="two">{fields}</div>
+          {!song && resolve && (
+            <label>
+              Catalog link <small>Optional</small>
+              <input type="url" name="catalogLink" maxLength={1024} placeholder="Paste a song or video link" />
+            </label>
+          )}
           <label>
             Timed lyrics <small>Optional .lrc</small>
             <input type="file" name="lrc" accept=".lrc,.txt" />
@@ -317,13 +347,18 @@ export default function Dialogs({
           {submitBtn(price('Create karaoke mix'))}
         </form>
       )}
-      {modal.type === 'acquire' && song && (
+      {modal.type === 'acquire' && song && !cloud && !canRetrySource(song) && (
+        <button className="btn primary" onClick={() => open({ type: 'import', song })}>
+          <FolderUp /> Attach audio
+        </button>
+      )}
+      {modal.type === 'acquire' && song && (cloud || canRetrySource(song)) && (
         <form onSubmit={submit}>
           <h3>{song.title}</h3>
           {cloud ? (
             <>
               <p>
-                Pjevo will try to retrieve the track from the {source} and save the audio in your library.
+                Pjevo will try to retrieve the track from {supplier} and save the audio in your library.
                 If the source is unavailable, you can still attach a local audio file.
               </p>
               {rights}
@@ -364,14 +399,14 @@ export default function Dialogs({
               onUpdated={() => void refresh()}
             />
           )}
-          {canAcquire && song.externalId && (
+          {recording && (
             <a
               className="out"
               target="_blank"
               rel="noreferrer"
-              href={videoLink(song.externalId, song.catalogSource)}
+              href={recording}
             >
-              {song.requestedExternalId ? 'Open alternate recording in the' : 'Open in the'} {source}{' '}
+              {song.requestedExternalId ? 'Open alternate recording in' : 'Open in'} {source}{' '}
               <ExternalLink size={14} />
             </a>
           )}
@@ -476,10 +511,11 @@ export default function Dialogs({
       )}
       {modal.type === 'about' && (
         <>
-          {hosted || (!canAcquire && !localOnly) ? (
+          {hosted || catalog.mode === 'remote' ? (
             <p>
               {hosted && 'Your library and recordings are stored on the Pjevo server. '}
-              {!localOnly && 'Your browser sends searches to the configured catalog. '}
+              {catalog.mode === 'remote' && 'Your browser sends searches to the configured catalog. '}
+              {catalog.mode === 'service' && 'Pjevo sends searches to the connected catalogs. '}
               Import audio to prepare a karaoke mix.
             </p>
           ) : (
@@ -504,15 +540,21 @@ export default function Dialogs({
             <>
               <h3>Connected features</h3>
               <p>
-                The catalog provides song and video search, charts and
-                artwork. If local queue history has no more matches, Pjevo looks up related
-                songs by video ID or title and artist. For downloads it checks the catalog and
-                LRCLIB for timed or plain lyrics.
+                Connected providers can supply recordings, artwork, charts, recommendations
+                or lyrics. Available features depend on the provider.
                 {astra &&
                   ' For wrong or missing lyrics, GPT-6.3 Astra can review text online. Audio and feedback notes stay local.'}
               </p>
             </>
           )}
+            </>
+          )}
+          {!!catalog.plugins?.length && (
+            <>
+              <h3>Connected providers</h3>
+              {catalog.plugins.map((p) => (
+                <p key={p.id}><strong>{p.name}</strong> · {p.capabilities.join(', ')}</p>
+              ))}
             </>
           )}
           <a className="out" target="_blank" rel="noreferrer" href="/brand">

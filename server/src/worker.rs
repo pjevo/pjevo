@@ -17,8 +17,8 @@ pub fn offline() -> bool {
 pub fn transcribe() -> bool {
     env::var("PJEVO_TRANSCRIBE").is_ok_and(|v| v == "1")
 }
-pub fn lrclib() -> bool {
-    !offline() && env::var("PJEVO_LRCLIB").is_ok_and(|v| v == "1")
+pub fn import_lyrics() -> bool {
+    crate::providers::metadata_lyrics() && env::var("PJEVO_IMPORT_LYRICS").is_ok_and(|v| v == "1")
 }
 pub async fn run(
     cmd: &mut Command,
@@ -78,6 +78,7 @@ pub(crate) async fn run_reporting(
     // causing an intentional pause to be recorded as a failed song.
     #[cfg(unix)]
     cmd.process_group(0);
+    crate::providers::sanitize(cmd);
     let mut child = cmd
         .env_remove("PJEVO_PROVIDER_TOKEN")
         .env_remove("PJEVO_PROVIDER_PROFILE_JSON")
@@ -328,7 +329,7 @@ pub(crate) enum CatalogMatch {
 }
 
 /// Only query the connected catalogs for a recording explicitly requested through the provider.
-/// Files attached locally use their supplied timings or the offline transcription path.
+/// Local uploads have a separate, opt-in metadata-only path.
 pub(crate) async fn catalog_timings(app: &App, song: &Song) -> Result<Option<CatalogMatch>> {
     if !crate::providers::enabled() || song.external_id.is_none() {
         return Ok(None);
@@ -358,77 +359,6 @@ pub(crate) fn parse_match(payload: &[u8], duration: f64) -> Option<CatalogMatch>
     check_lines(&lines).ok()?;
     let credit = result["credit"].as_str()?.chars().take(300).collect();
     Some(CatalogMatch::Timed(lines, credit))
-}
-
-async fn lookup(app: &App, song: &Song) -> Result<Option<String>> {
-    if !lrclib() || song.artist == "Unknown artist" {
-        return Ok(None);
-    }
-    let mut url = url::Url::parse("https://lrclib.net/api/get")?;
-    url.query_pairs_mut()
-        .append_pair("artist_name", &song.artist)
-        .append_pair("track_name", &song.title)
-        .append_pair("duration", &song.duration.round().to_string());
-    let Some(bytes) = fetch(app, "lrclib", url.as_str(), "2000000", 8).await? else {
-        return Ok(None);
-    };
-    let data: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-    Ok(data["syncedLyrics"].as_str().map(str::to_string))
-}
-
-// Opt-in LRCLIB for local imports and artwork both use curl. Keep the
-// response status and Retry-After header even on a failed HTTP request.
-async fn fetch(
-    app: &App,
-    provider: &str,
-    url: &str,
-    size: &str,
-    secs: u64,
-) -> Result<Option<Vec<u8>>> {
-    if let Some(wait) = retry::saved(&app.conn.lock().unwrap(), provider)?
-        && wait.retry_at > now()
-    {
-        return Err(wait.into());
-    }
-    let Ok(bytes) = run(
-        Command::new("curl").args([
-            "-q",
-            "--silent",
-            "--include",
-            "--suppress-connect-headers",
-            "--max-time",
-            &secs.to_string(),
-            "--max-filesize",
-            size,
-            "-A",
-            "Pjevo/0.1.0 (https://pjevo.com)",
-            url,
-        ]),
-        "Media lookup",
-        secs + 2,
-        None,
-    )
-    .await
-    else {
-        return Ok(None);
-    };
-    let Some(split) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Ok(None);
-    };
-    let headers = String::from_utf8_lossy(&bytes[..split]);
-    match headers.split_whitespace().nth(1) {
-        Some("429") => Err(retry::record(
-            &app.conn.lock().unwrap(),
-            provider,
-            headers.lines().find_map(retry::after_header),
-        )?
-        .into()),
-        Some("200") => {
-            retry::recovered(&app.conn.lock().unwrap(), provider)?;
-            Ok(Some(bytes[split + 4..].to_vec()))
-        }
-        _ => Ok(None),
-    }
 }
 
 const LIMIT: f64 = 1200.;
@@ -753,13 +683,23 @@ async fn match_lyrics(app: &App, song: &Song) -> Result<Option<LyricContext>> {
                 }
             }
         }
-        if lines.is_empty()
-            && !use_catalog
-            && lrclib()
-            && let Some(text) = lookup(app, &d.song).await?
+        if lines.is_empty() && !use_catalog && import_lyrics() && d.song.artist != "Unknown artist"
         {
-            lines = parse_lrc(&text, duration);
-            credit = Some("Line timing · LRCLIB".to_owned());
+            // Metadata only. A catalog ID attached to an upload isn't
+            // authorization to disclose it or retrieve the recording.
+            let input = serde_json::json!({"title":d.song.title,"artist":d.song.artist,
+                "album":d.song.album,"duration":duration,"cooldowns":retry::cooldowns(app)?});
+            match crate::providers::request(app, "lyrics", &input, 22).await {
+                Ok(data) => {
+                    if let Some(CatalogMatch::Timed(timings, source)) = parse_match(&data, duration)
+                    {
+                        lines = timings;
+                        credit = Some(source);
+                    }
+                }
+                Err(e) if e.is::<Retry>() => return Err(e),
+                Err(_) => (),
+            }
         }
         if !lines.is_empty() {
             app.change(id, |d| {
@@ -1231,6 +1171,7 @@ async fn separate(app: &App, id: &str, tmp: &Path) -> Result<()> {
     }
     #[cfg(unix)]
     cmd.process_group(0);
+    crate::providers::sanitize(&mut cmd);
     let mut child = cmd
         .env_remove("PJEVO_PROVIDER_TOKEN")
         .env_remove("PJEVO_PROVIDER_PROFILE_JSON")

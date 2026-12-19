@@ -205,10 +205,10 @@ class Hosted(unittest.TestCase):
         self.session()
         self.http("/api/search?q=fixture", status=503)
         self.http("/api/requests", {
-            "url": "https://music.catalog.example/watch?v=fixture0001", "acquire": False,
+            "externalId": "fixture0001", "acquire": False,
         }, status=503)
         self.http("/api/requests", {
-            "url": "https://music.catalog.example/watch?v=fixture0001",
+            "externalId": "fixture0001",
             "title": "Unavailable", "acquire": True,
         }, status=503)
         _, songs = self.http("/api/songs")
@@ -239,7 +239,7 @@ class Hosted(unittest.TestCase):
                 b'Content-Type: audio/flac\r\n\r\n' + recordings[take] + b"\r\n"
             )
             for name, value in {
-                "catalogLink": "https://music.catalog.example/watch?v=fixture0001",
+                "catalogId": "fixture0001",
                 "title": take, "artist": "Test artist",
             }.items():
                 body += (

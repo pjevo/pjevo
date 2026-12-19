@@ -213,6 +213,7 @@ async function run(browser, width) {
     for (const [provider, name] of [
       ['music', 'Music catalog'],
       ['lrclib', 'LRCLIB'],
+      ['plugin:archive:limit:music', 'archive'],
     ]) {
       Object.assign(drift, { hasSource: true, hasDecoded: true, retry: retry(provider, -1) })
       await delayed.getByText('Timed lyrics paused · ' + name + ' rate limit').waitFor()

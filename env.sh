@@ -3,7 +3,7 @@
 # Keep exported settings from older launchers, including custom data paths
 # and offline mode. Explicit Pjevo settings always win, even when empty.
 if env | grep '^CHORUS_' >/dev/null; then
-    for _pjevo_key in ACCELERATOR ASTRA CHECKPOINT DATA DOWNLOADS LRCLIB MODELS OFFLINE \
+    for _pjevo_key in ACCELERATOR ASTRA CHECKPOINT DATA DOWNLOADS MODELS OFFLINE \
         OVERLAP REPAIR_PROGRESS SINGER_DEVICE SPLIT THREADS TRANSCRIBE WHISPER_DEVICE \
         WHISPER_LANGUAGE WORKER_IDLE_SECONDS; do
         if ! printenv "PJEVO_$_pjevo_key" >/dev/null && _pjevo_value="$(printenv "CHORUS_$_pjevo_key")"; then

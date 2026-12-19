@@ -64,7 +64,7 @@ function song([id, title, artist, base, light]: string[], i: number): Song {
     album: 'After Dark',
     duration,
     cover: 'data:image/svg+xml,' + encodeURIComponent(art),
-    externalId: 'sample' + String(i).padStart(5, '0'),
+    externalId: 'sample-' + i,
     liked: i % 3 === 0,
     createdAt: Date.now() - i * 60000,
     playedAt: i % 2 ? null : Date.now() - i * 120000,
@@ -274,8 +274,8 @@ export function previewFetch(key: string): typeof fetch {
   if (key === 'lyrics/no-lyrics') library[0].hasLyrics = false
   if (key === 'cover/missing-cover') library[0].cover = null
   if (key === 'soundtrack/mixed')
-    soundtrack[0].tracks.slice(0, 3).forEach(({ externalId, title, artist }, i) => {
-      Object.assign(library[i + 4], { externalId, title, artist })
+    soundtrack[0].tracks.slice(0, 3).forEach(({ title, artist }, i) => {
+      Object.assign(library[i + 4], { title, artist })
     })
   const catalog: SearchResult[] = all
     .slice(6)
@@ -359,7 +359,7 @@ export function previewFetch(key: string): typeof fetch {
       return json({ items, nextCursor: null })
     }
     if (path === 'requests' || path === 'import') {
-      const externalId = body.url ? new URL(body.url).searchParams.get('v') : null
+      const externalId = body.externalId ?? body.catalogId ?? null
       const sample = all.find((s) => s.externalId === externalId) ?? all[7]
       const created = {
         ...sample,

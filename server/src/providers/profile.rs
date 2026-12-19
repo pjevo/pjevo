@@ -40,7 +40,7 @@ struct Wire {
     video_label: String,
 }
 
-fn valid_host(host: &str) -> bool {
+pub(super) fn valid_host(host: &str) -> bool {
     host.len() <= 247
         && host.contains('.')
         && host.split('.').all(|label| {
@@ -63,11 +63,10 @@ fn parse(data: &[u8]) -> Result<Profile> {
     let domain = &profile.domain;
     ensure!(
         valid_host(domain)
-            && profile.short_domain.as_ref().is_none_or(|s| valid_host(s)
-                && s != domain
-                && s != &format!("music.{domain}")
-                && s != &format!("www.{domain}")
-                && s != &format!("m.{domain}")),
+            && profile
+                .short_domain
+                .as_ref()
+                .is_none_or(|s| valid_host(s) && s != domain),
         "Invalid catalog domains"
     );
     if let Some(w) = &profile.wire {
@@ -121,13 +120,6 @@ pub(super) fn configured_links() -> Option<Links> {
     PROFILE.get().map(|p| Links {
         domain: p.domain.clone(),
         short_domain: p.short_domain.clone(),
-    })
-}
-
-pub(crate) fn links() -> Links {
-    configured_links().unwrap_or_else(|| Links {
-        domain: "catalog.example".into(),
-        short_domain: Some("short.example".into()),
     })
 }
 
@@ -371,7 +363,7 @@ mod tests {
             assert!(parse(json!({"domain":value}).to_string().as_bytes()).is_err());
         }
         assert!(parse(br#"{"domain":"example.test","token":"unexpected"}"#).is_err());
-        assert!(parse(br#"{"domain":"example.test","shortDomain":"music.example.test"}"#).is_err());
+        assert!(parse(br#"{"domain":"example.test","shortDomain":"example.test"}"#).is_err());
         assert!(parse(br#"{"domain":"example.test"}"#).is_ok());
     }
 

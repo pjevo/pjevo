@@ -1,115 +1,119 @@
-# Recording providers
+# Recording provider registry
 
-Pjevo handles accounts, credits, the durable queue, audio storage and karaoke processing. An optional provider can supply search results, artwork, audio and synced lyrics. The app builds and runs without a provider. The browser never receives an acquisition credential.
+Pjevo owns the library, account credits, processing queue and audio pipeline. Plugins run as independent services. The registry lists the services an operator trusts. Each plugin describes what it can do, interprets its own links and translates its upstream data into [the v1 protocol](#private-provider-v1).
 
-| Configuration | Mode in GET /api/health | User flow |
+| Configuration | Mode in `GET /api/health` | User flow |
 | --- | --- | --- |
-| `PJEVO_PROVIDER_API` and a private token | `service` | Search or paste a link, then select **Request** once |
-| `PJEVO_PROVIDER_ORIGIN` only | `remote` | Search a compatible browser catalog and attach your own audio |
-| Neither setting, or `PJEVO_OFFLINE=1` | `disabled` | Browse the library, use local recommendations and import recordings |
+| `PJEVO_PROVIDERS` file or `PJEVO_PROVIDERS_JSON` | `service` when enabled | Search across catalogs, paste a link or request audio when available |
+| `PJEVO_PROVIDER_API` with `PJEVO_PROVIDER_TOKEN` | `service` | Compatibility with a single service using recording IDs |
+| `PJEVO_PROVIDER_ORIGIN` | `remote` | Search a browser catalog and attach your own audio |
+| No provider or `PJEVO_OFFLINE=1` | `disabled` | Use local songs, recommendations and file imports |
 
-The two provider settings are mutually exclusive. The optional public app address `PJEVO_PUBLIC_ORIGIN` and any HTTPS provider addresses must be canonical origins on separate hosts, with no trailing slash, path or credentials. The server validates configuration before opening the library. Existing songs, audio and lyrics stay in the same library. Before upgrading a connected desktop, configure the service below or let pending acquisitions finish first.
+Choose one configuration. The app rejects conflicting settings before opening the library. Offline mode suppresses discovery and requests.
 
 ## Local one-click setup
 
-Build [Pjevo](README.md#install-from-source) and install a service implementing the [private provider protocol](#private-provider-v1). The provider runs independently and is not included in this repository. For a local setup, create a shared secret once and keep it outside both checkouts.
+1. Build [Pjevo](README.md#install-from-source). Install the plugin separately and start its service. Give each service a unique random token with 32–128 ASCII letters, digits, underscores or hyphens. For example, create an owner-only file once with the following commands.
 
-```sh
-mkdir -p "$HOME/.config/pjevo"
-(umask 077; set -C; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$HOME/.config/pjevo/provider.token")
-```
+   ```sh
+   mkdir -p "$HOME/.config/pjevo"
+   (umask 077; set -C; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$HOME/.config/pjevo/studio.token")
+   ```
 
-In a separate terminal, configure the service to accept the token as a bearer credential. Start the service using its own launcher on `127.0.0.1:4792` or substitute its actual port below. A Python provider with a `tools/service.py` entry point might use the following commands in its own checkout.
+2. Save the registry in `~/.config/pjevo/providers.json`. Use the plugin's exact manifest ID, its origin and an absolute token path. The second entry shows how to add a separate lyrics service later. Change its settings and enable it when ready.
 
-```sh
-export PJEVO_PROVIDER_TOKEN="$(cat "$HOME/.config/pjevo/provider.token")"
-.venv/bin/python -B tools/service.py
-```
+   ```json
+   {
+     "providers": [
+       {
+         "id": "studio",
+         "endpoint": "http://127.0.0.1:4792",
+         "priority": 1,
+         "tokenFile": "/absolute/path/to/studio.token"
+       },
+       {
+         "id": "songbook",
+         "endpoint": "https://lyrics.example.org",
+         "enabled": false,
+         "tokenEnv": "SONGBOOK_TOKEN"
+       }
+     ]
+   }
+   ```
 
-In the Pjevo checkout, start the app with the same token. If the service supports public recording links, configure [catalog links](#catalog-links) before starting Pjevo.
+3. Run `./run.sh --check` to validate the installed files and configuration without starting services. Run `./run.sh` and inspect `provider.plugins` in [app health](http://localhost:4787/api/health). Only successfully discovered plugins appear. Pjevo also supports an operator-installed executable at `~/.config/pjevo/ensure-providers` to start or check local services before launch. The registry cannot specify commands.
 
-```sh
-curl -fsS http://127.0.0.1:4792/health
-export PJEVO_PROVIDER_API=http://127.0.0.1:4792
-export PJEVO_PROVIDER_TOKEN="$(cat "$HOME/.config/pjevo/provider.token")"
-./run.sh
-```
+The launcher automatically uses this file and optional executable for the default desktop library. An explicit provider setting, a different library, hosted mode or offline mode bypasses that lookup. For another installation, point `PJEVO_PROVIDERS` at a file or set `PJEVO_PROVIDERS_JSON` to its JSON contents. The server also supports `pjevo check-providers` with explicit settings.
 
-### Catalog links
+## Registry rules
 
-Set `PJEVO_PROVIDER_PROFILE` to the path of a JSON file outside the repository. The profile describes the public hosts for song links. Keep the provider API address and credentials separate. The following example uses reserved domain names for testing.
+- A registry can contain up to 16 entries in 64 KiB. Each ID must be unique. IDs, namespaces and playlist references start with a lowercase ASCII letter, use lowercase letters, digits and internal hyphens and have at most 48 characters.
+- Entries default to enabled with priority 100. Lower numbers run first, with file order breaking ties. Valid priorities are 1–65535. Disabled plugins require no credential and receive no traffic.
+- Use a separate canonical HTTPS origin without a path, credentials or trailing slash, or `http://127.0.0.1:<port>`. Set exactly one of `tokenFile` or `tokenEnv` on each enabled service. Keep tokens out of source, browser configuration and Terraform. A [hosted gateway](infra/README.md#optional-provider) using private bindings can supply the registry and apply each credential at the edge.
+- Restart Pjevo after changing settings or an active manifest. Discovery runs concurrently with a four-second deadline per service. The server retries missing or invalid manifests every 60 seconds. Other plugins and local playback remain available.
+- Each plugin owns a namespace, by default its ID. Pjevo stores `namespace~rawId` and sends only the raw ID back to the owner. Set the same `namespace` on trusted mirrors only when they use identical recording IDs. Keep this identity stable across upgrades.
+- When migrating a catalog whose existing IDs have no prefix, set `"legacyIds": true` on its entry **before** the first registry launch. Only one entry can designate the unprefixed namespace. Its mirrors inherit that setting. Existing recordings and saved requests keep their IDs.
 
-```json
-{"domain":"catalog.example","shortDomain":"short.example"}
-```
+Search and suggestions query eligible plugins in parallel. Pjevo combines results by priority and removes duplicate recording IDs within a namespace. Audio and artwork stay in the recording's namespace. A compatible mirror can supply audio if the primary fails. A plugin that advertises both `lyrics` and `metadataLyrics` can match other catalogs by title, artist, album and duration without receiving their recording IDs. Set `PJEVO_IMPORT_LYRICS=1` to allow that lookup for local imports without supplied timings.
 
-```sh
-export PJEVO_PROVIDER_PROFILE="$HOME/.config/pjevo/profile.json"
-```
+## Catalog links
 
-Use lowercase domain names without a scheme, port or path. The short domain is optional. Pjevo uses the example domains when there is no profile. The app shares link settings with the browser through `GET /api/health`. The catalog cannot override the hosts in its search results.
+Pjevo sends a pasted HTTPS link only to resolvers that advertise its exact hostname. The resolver must return one recording and reject ambiguous input. Pjevo never uses the pasted link as a network destination. To link back to a source, advertise a public HTTPS template per surface with one `{id}` placeholder on an advertised host.
 
-For example, `https://music.catalog.example/watch?v=example0001` selects a song and `https://www.catalog.example/watch?v=example0001` selects a video. Both identify the same recording. The server validates links and sends only the recording ID and surface to the private provider.
+Optional `recordings` map up to 256 curated playlist references to exact raw IDs. Each entry contains `externalId` and an optional `catalogSource` of `music` or `video`. These mappings, names, IDs, capabilities, namespaces, surfaces and public links are visible to clients through app health. The private endpoint, token and token location stay on the server. Without a mapping, the playlist can match a unique local artist and title or offer search or file import.
 
-### Persistent desktop configuration
+### Upgrading older libraries
 
-When the default desktop library has a local provider configured, `./run.sh` reads `$HOME/.config/pjevo/profile.json` if present, even in offline mode. An explicit `PJEVO_PROVIDER_PROFILE` path or `PJEVO_PROVIDER_PROFILE_JSON` value takes precedence. Set only one. Direct server invocations need an explicit setting.
+Back up the library and install the new provider before switching the app. Preserve the old catalog's identity with `legacyIds`. A registry-native installation gets its public link settings from the manifest.
 
-An older provider can supply a `wire` object alongside the domains. This maps its recording fields and surface names to the public API. The following example illustrates the expected keys with a fictional provider.
+An older library may also need a private profile to translate stored fields, credits, aliases and retry data. The default launcher reads `~/.config/pjevo/profile.json` even offline. Direct launches can use `PJEVO_PROVIDER_PROFILE` for the path or `PJEVO_PROVIDER_PROFILE_JSON` for its contents. Use the original provider's profile. Missing or conflicting mappings stop migration. Keep the profile for cache compatibility, and restore the backup before returning to an older binary.
 
-```json
-{
-  "domain": "catalog.example",
-  "wire": {
-    "idField": "clipId",
-    "requestedField": "requestedClipId",
-    "sourceField": "clipSource",
-    "limitedField": "clipLimited",
-    "videoSurface": "clips",
-    "musicSurface": "tracks",
-    "musicLimit": "tracks",
-    "musicLabel": "Example Music",
-    "videoLabel": "Example Video"
-  }
-}
-```
-
-Back up an older library before upgrading. Use the profile from its original provider on first startup. Pjevo checks each linked recording against its indexed ID and migrates metadata, request aliases, credits and retry state in a transaction. Missing or conflicting mappings stop the migration. Keep the profile for subsequent requests and cache compatibility. Restore the backup before returning to an older binary.
-
-For the default local library, the launcher can read the endpoint from `.runtime/provider/api` and the shared token from `.runtime/provider/token`. Keep that directory private (0700) and both files owner-only (0600). If you install a trusted executable at `.runtime/provider/ensure`, the launcher runs it before the app to start or verify the independent service. It must exit successfully for the app to start. The executable receives the two provider environment variables. The service runs independently and can stay up through app restarts.
-
-An explicit provider API or browser origin, a different library path, hosted mode or offline mode bypasses this desktop configuration. `./run.sh --check` checks the installation without starting the provider.
+Without a registry, the default desktop launcher can still read the old `.runtime/provider/api` and `.runtime/provider/token` files and run `.runtime/provider/ensure`. Use the registry for link resolution and multiple catalogs.
 
 ### Requesting a song
 
-Use a recording you have permission to retrieve and process. In Explore or Search, press **Request**. The song joins the play queue immediately. The server can finish the job after the browser closes. The service streams download progress and the original audio-only bytes. Pjevo checks the identity, type and length before saving the recording. It decodes the recording and checks its duration, then looks up timed lyrics while preparing the vocals. Matched catalog and LRCLIB timings take precedence over a generated draft. A supplied LRC or a manual edit stays protected. Without a verified match the existing local transcription setting applies. The idle catalog pass can upgrade drafts later.
+Choose **Request** in Explore or Search for a recording you have permission to retrieve and process. Pjevo adds it to the queue, validates the incoming audio stream and looks for synced lyrics. The job continues after the browser closes. A supplied LRC or a manual edit stays protected. Local transcription can supply a draft if no match exists.
 
-With accounts enabled, one transaction reserves 10 credits when the server schedules a new acquisition. Repeating the request for the same recording reuses the job. A successful job spends the reservation, a rate limit keeps it pending, and a terminal failure releases it. Pjevo can reuse an existing source on retry. If the recording is unavailable, the user can attach a local file instead.
-
-For hosted use, run the provider independently behind HTTPS and follow [the private Cloudflare connection instructions](infra/README.md#one-click-requests). The Worker supplies the token. The app container has a private relay and no general internet access. Leave `PJEVO_PROVIDER_ORIGIN` unset for this setup. No token belongs in frontend variables, Terraform or model worker configuration.
+A new billable request reserves 10 credits in the same transaction that schedules acquisition. Repeated submissions reuse the job. Success spends the reservation, a rate limit keeps it pending and a terminal failure releases it. Cooldowns are scoped to a plugin and its operation or reported limit. The user can retry a saved source or attach a local file.
 
 ## Private provider v1
 
-The example setup uses an unauthenticated `GET /health` for a readiness check. Pjevo calls the endpoints below with bearer authentication and JSON POST bodies up to 16 KiB. It sends a search query or recording identifiers and lookup metadata. The provider receives no Pjevo cookies, account identifiers, uploaded audio, report notes or callback URLs. `surface` selects `music` or `video`.
+Serve `GET /v1/manifest` as JSON with a maximum size of 32 KiB. The desktop client sends no token for discovery. A private gateway can authenticate its internal binding. A music catalog might advertise the following manifest.
+
+```json
+{
+  "protocolVersion": 1,
+  "id": "studio",
+  "name": "Studio",
+  "transport": "private-post",
+  "capabilities": ["search", "resolve", "audio", "lyrics", "artwork"],
+  "surfaces": ["music"],
+  "domains": ["catalog.example"],
+  "links": {"music": "https://catalog.example/tracks/{id}"},
+  "recordings": {"sample-1": {"externalId": "track123"}}
+}
+```
+
+Every operation below uses a bearer-authenticated JSON POST of at most 16 KiB including `"protocolVersion": 1`. Advertise only supported capabilities. The provider receives no Pjevo cookies, account identifiers, uploaded audio, report notes or callback URLs. A surface is either `music` or `video`.
 
 | Endpoint | Input | Result |
 | --- | --- | --- |
 | `/v1/search` | `q`, `surface` | Up to 150 query characters, or `__pjevo_global_top__` for charts. Returns recording rows |
-| `/v1/resolve` | `externalId`, `surface` | Matching recording row in an array |
+| `/v1/resolve` | `url` | A single matching recording row in an array |
 | `/v1/suggestions` | `externalId` if known, `title`, `artist` | Array of related recordings |
 | `/v1/alternates` | `externalId`, `catalogSource`, `title`, `artist`, `duration`, `cooldowns` | Object with a `candidates` array of matching alternatives |
 | `/v1/artwork` | `externalId` | Image bytes served through the app origin |
 | `/v1/audio` | `externalId`, `surface`, `alternate` | Progress frames followed by a metadata frame and up to 150 MiB of audio |
-| `/v1/lyrics` | `externalId`, `title`, `album`, `artist`, `duration`, `cooldowns` | Synced lines and credit, optional plain context or a no-match result |
+| `/v1/lyrics` | `externalId` when known, `title`, `album`, `artist`, `duration`, `cooldowns` | Synced lines and credit, optional plain context or a no-match result |
 
-Search and resolution return arrays of recording rows. A row contains an 11-character `externalId` using letters, digits, underscores or hyphens, plus `title` and `artist`. Optional fields include `duration` in seconds, `viewCount` and `countKind` (`plays` or `views`). Set `catalogSource` to `video` for video alternatives and omit it for songs. When an alternate succeeds, Pjevo retains the original ID as `requestedExternalId` for future lookups.
+Search and resolution return arrays of recording rows. A row contains an `externalId` of 1–96 ASCII letters, digits, underscores or hyphens, plus `title` and `artist`. Optional fields include `duration` in seconds, `viewCount` and `countKind` (`plays` or `views`). Set `catalogSource` to `video` for video alternatives and omit it for songs. When an alternate succeeds, Pjevo retains the original ID as `requestedExternalId` for future lookups.
 
 The audio response consists of LF-terminated JSON frames. After zero or more `{"progress":42}` frames the service sends a single `{"externalId":"abcdefghijk","size":12345,"meta":{"vcodec":"none","ext":"webm"}}` frame followed by exactly that many raw bytes. A terminal error frame contains `error` with `unavailable`, `rate_limited` or `failed` and no audio. HTTP 429 or a rate limit frame can carry a retry delay. A busy service, network error or invalid transfer never triggers an alternate recording search.
 
 For a matched lyric sheet, return `lyrics` as an ordered array of lines with `start`, `end` and `text`, plus a `credit` identifying the source. Times are in seconds and cannot exceed the recording duration. For example, a short timed result could be
 
 ```json
-{"lyrics":[{"start":1.5,"end":3.0,"text":"First line"}],"credit":"Music catalog · Source: Example"}
+{"lyrics":[{"start":1.5,"end":3.0,"text":"First line"}],"credit":"Example"}
 ```
 
 See the [pipeline tests](tools/pipeline_test.py) for working examples of metadata, rate limits and audio transfer.
@@ -128,6 +132,7 @@ The browser catalog supports music and video discovery without a private API tok
   "id": "example",
   "name": "Example catalog",
   "capabilities": ["search", "resolve", "charts"],
+  "domains": ["catalog.example"],
   "surfaces": ["music", "video"]
 }
 ```
@@ -135,10 +140,10 @@ The browser catalog supports music and video discovery without a private API tok
 | Request | Input |
 | --- | --- |
 | `GET /v1/search` | `q` and `surface` |
-| `GET /v1/resolve` | `url` containing a single canonical video link |
+| `GET /v1/resolve` | `url` containing a single recording link on an advertised domain |
 | `GET /v1/charts` | `surface=music` |
 
-Return an array or an object containing `items`. Resolution can also return one item. The browser checks that a resolved item matches the requested video ID. Example response
+Return an array or an object containing `items`. Resolution must return a single item. A sample result follows.
 
 ```json
 {
@@ -154,9 +159,9 @@ Return an array or an object containing `items`. Resolution can also return one 
 }
 ```
 
-The current ID format is an 11-character video ID. Duration is in seconds. Optional `cover` URLs must use the catalog's HTTPS origin. Each JSON response is limited to 512 KiB after decompression. One 15-second deadline covers manifest and lookup. The browser retains up to 100 distinct results. Unsupported capabilities and lookup errors never trigger a desktop search.
+Use the same raw ID format as a private catalog. Duration is in seconds. Optional `cover` URLs must use the catalog's HTTPS origin. Each JSON response is limited to 512 KiB after decompression. One 15-second deadline covers manifest and lookup. The browser retains up to 100 distinct results. Unsupported capabilities and lookup errors never trigger a desktop search.
 
-**Attach audio** opens a file picker. Cancelling leaves the library and wallet unchanged. The browser submits a recording to Pjevo through `POST /api/import` with `file`, `title`, `artist` and either `catalogLink` or an existing `requestId`. The catalog receives no audio. The server checks for a concurrent import and reserves request credits in the same transaction that queues the recording. The catalog cannot supply an audio URL. Other identifier systems would need a separate identity adapter.
+**Attach audio** opens a file picker. Cancelling leaves the library and wallet unchanged. The browser submits a recording to Pjevo through `POST /api/import` with `file`, `title`, `artist` and either `catalogId` with optional `catalogSource` or an existing `requestId`. The catalog receives no audio. The server checks for a concurrent import and reserves request credits in the same transaction that queues the recording. The catalog cannot supply an audio URL.
 
 When processing fails, **Retry** uses the stored recording if it is still available. **Attach audio** lets you replace it or supply a missing recording. A failed job releases its credit hold. A retry reserves credits when the server queues it.
 
@@ -175,15 +180,12 @@ The pipeline suite runs against a simulated HTTP service. It uses a temporary li
 
 ```sh
 source ./env.sh
+python -B tools/registry_test.py
+python -B tools/provider_integration_test.py
 python -B tools/pipeline_test.py
 python -B tools/hosted_test.py
 ```
 
 Set `PJEVO_TEST_SERVER` to use an isolated binary. The hosted tests use temporary libraries and a loopback storage fixture. The browser test in `web/e2e/hosted-catalog.mjs` uses Playwright, a built web bundle and simulated responses for both origins.
 
-The optional [provider integration test](tools/provider_integration_test.py) expects a Python service with the interfaces used by its test doubles. It exercises the real service handler while replacing upstream calls. Set `PJEVO_TEST_PROVIDER` to the absolute path of that checkout. If the service uses custom field names, point `PJEVO_TEST_PROFILE` at a test profile using the example domains.
-
-```sh
-export PJEVO_TEST_PROVIDER=/absolute/path/to/provider
-"$PJEVO_TEST_PROVIDER/.venv/bin/python" -B tools/provider_integration_test.py
-```
+The [registry tests](tools/registry_test.py) cover routing, priority, namespaces, failure isolation and credential handling. The [hosted request contract](tools/provider_integration_test.py) covers search, resolution, synced lyrics, streamed audio, duplicate requests and wallet accounting. An independent plugin can subclass its `HostedProvider` fixture to run the same checks against a real HTTP handler with simulated upstream calls. Keep that adapter in the plugin repository.

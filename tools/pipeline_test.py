@@ -62,6 +62,13 @@ class Provider(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
 
+    def do_GET(self):
+        if self.path != "/v1/manifest":
+            return self.send_error(404)
+        return self.reply({"id":"fixture","name":"Fixture","protocolVersion":1,
+                           "capabilities":["search","resolve","suggestions","audio","artwork","lyrics","alternates"],
+                           "surfaces":["music","video"],"domains":["catalog.example"],"transport":"private-post"})
+
     def do_POST(self):
         if self.headers.get("Authorization") != "Bearer " + self.server.token:
             return self.send_error(401)
@@ -71,6 +78,9 @@ class Provider(BaseHTTPRequestHandler):
             return self.send_error(400)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         event, wait, limited = gates(self.server.root)
+        if self.path == "/v1/resolve" and "url" in body:
+            body["externalId"] = body["url"].rsplit("/", 1)[-1]
+            body["surface"] = "music"
         if self.path in ("/v1/search", "/v1/resolve"):
             if body.get("surface") not in ("video", "music"):
                 return self.send_error(400)
@@ -294,6 +304,8 @@ class PipelineFixture(unittest.TestCase):
         self.addCleanup(stop)
         self.assertTrue(select.select([server.stderr], [], [], 10)[0], "Server startup timeout")
         address = server.stderr.readline().strip()
+        if address.startswith("Some provider manifests"):
+            address = server.stderr.readline().strip()
         self.assertIn("http://127.0.0.1:", address)
         self.port = int(address.rsplit(":", 1)[1])
 
@@ -321,12 +333,36 @@ class PipelineFixture(unittest.TestCase):
         self.fail({n: (s["stage"], s.get("lyricsStage"), s.get("error")) for n, s in rows.items()})
 
     def request(self, n):
-        return self.api("requests", {"url": f"https://music.catalog.example/watch?v=pipeline00{n}",
+        return self.api("requests", {"externalId": f"pipeline00{n}",
                                      "title": f"Recording {n}", "artist": "Test",
                                      "duration": 1, "acquire": n != 6})
 
     def events(self, kind):
         return list(map(int, (self.root / kind).read_text().splitlines()))
+
+
+@unittest.skipUnless(__name__ == "__main__", "Manual integration test")
+class LinkResolution(PipelineFixture):
+    def start_server(self):
+        self.env["PJEVO_PROVIDERS_JSON"] = json.dumps({"providers": [{
+                "id":"fixture","legacyIds":True,"tokenEnv":"PJEVO_PROVIDER_TOKEN",
+                "endpoint":self.env.pop("PJEVO_PROVIDER_API")}]})
+        super().start_server()
+
+    def test_music_link_resolution_and_cached_suggestions(self):
+        for gate in ("allow-2", "finish"):
+            (self.root / gate).touch()
+        hit, = self.api("search?q=https%3A%2F%2Fcatalog.example%2Ftracks%2Fpipeline002")
+        self.assertEqual(hit["externalId"], "pipeline002")
+        self.assertNotIn("catalogSource", hit)
+        self.assertEqual(self.events("resolve"), [2])
+        song_id = self.request(2)["id"]
+        self.until(lambda r: r[2]["status"] == "ready")
+        self.assertEqual(self.events("music"), [2])
+        for _ in range(2):
+            related, = self.api("suggestions?after=" + song_id)["items"]
+            self.assertEqual(related["externalId"], "pipeline005")
+        self.assertEqual(self.events("suggestions"), [2])
 
 
 @unittest.skipUnless(__name__ == "__main__", "Manual integration test")
@@ -410,8 +446,7 @@ class Pipeline(PipelineFixture):
         hit, = self.api("search?q=Recording&source=video")
         self.assertEqual(self.events("search"), [0])
         self.assertEqual(hit["catalogSource"], "video")
-        url = f"https://www.catalog.example/watch?v={hit['externalId']}"
-        request = {"url": url, "acquire": True, "title": hit["title"],
+        request = {"externalId": hit["externalId"], "catalogSource": "video", "acquire": True, "title": hit["title"],
                    "artist": hit["artist"], "duration": hit["duration"]}
         song_id = self.api("requests", request)["id"]
         row = self.until(lambda r: r[0]["status"] == "ready")[0]
@@ -424,21 +459,6 @@ class Pipeline(PipelineFixture):
         for kind in ("fetch", "video", "decode", "lyrics", "separate"):
             self.assertEqual(self.events(kind), [0])
         self.assertFalse((self.root / "draft").exists())
-
-    def test_music_link_resolution_and_cached_suggestions(self):
-        for gate in ("allow-2", "finish"):
-            (self.root / gate).touch()
-        hit, = self.api("search?q=https%3A%2F%2Fmusic.catalog.example%2Fwatch%3Fv%3Dpipeline002")
-        self.assertEqual(hit["externalId"], "pipeline002")
-        self.assertNotIn("catalogSource", hit)
-        self.assertEqual(self.events("resolve"), [2])
-        song_id = self.request(2)["id"]
-        self.until(lambda r: r[2]["status"] == "ready")
-        self.assertEqual(self.events("music"), [2])
-        for _ in range(2):
-            related, = self.api("suggestions?after=" + song_id)["items"]
-            self.assertEqual(related["externalId"], "pipeline005")
-        self.assertEqual(self.events("suggestions"), [2])
 
     def test_invalid_provider_audio_never_publishes(self):
         for n, fault in [(0, "wrong-id"), (2, "truncated")]:
@@ -488,7 +508,7 @@ class Pipeline(PipelineFixture):
     def test_alternate_skips_existing_and_saved_only_requests(self):
         for gate in ("blocked-0", "allow-2", "finish"):
             (self.root / gate).touch()
-        saved = self.api("requests", {"url": "https://short.example/pipeline001",
+        saved = self.api("requests", {"externalId": "pipeline001",
                                       "title": "Saved", "artist": "Test", "acquire": False})
         original = self.request(0)
         rows = self.until(lambda r: 2 in r and r[2]["status"] == "ready")

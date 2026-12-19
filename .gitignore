@@ -21,6 +21,9 @@
 *.secret
 secrets*.json
 provider-profile*.json
+registry.json
+providers.json
+providers.local*.json
 .dev.vars*
 *.flac
 *.mp3

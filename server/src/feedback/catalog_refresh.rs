@@ -22,7 +22,7 @@ fn eligible(d: &Details) -> bool {
         && d.song
             .external_id
             .as_deref()
-            .is_some_and(|v| valid_id(v) && v.len() == 11)
+            .is_some_and(crate::providers::valid_external_id)
 }
 
 fn due(app: &App, at: u64) -> Result<Option<Details>> {
@@ -33,7 +33,7 @@ fn due(app: &App, at: u64) -> Result<Option<Details>> {
         "SELECT s.id FROM songs s JOIN acquisition a ON a.id=s.id
           LEFT JOIN catalog_checks h ON h.song=s.id
           WHERE COALESCE(h.checked_at,0)<=?1
-            AND length(s.video)=11
+            AND length(s.video) BETWEEN 1 AND 145
             AND json_extract(s.body,'$.status')='ready'
             AND NOT COALESCE(json_extract(s.body,'$.lyricsEdited'),0)
             AND (json_extract(s.body,'$.lyricsDraft') OR json_array_length(s.body,'$.lyrics')=0)

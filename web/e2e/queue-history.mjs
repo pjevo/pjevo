@@ -29,7 +29,7 @@ function song(i) {
     title: 'Fixture ' + i,
     artist: 'Sample Artist',
     album: 'Test Album',
-    externalId: 'ex' + String(i).padStart(9, '0'),
+    externalId: 'ex-' + i,
     cover: null,
     duration: 60,
     createdAt: 1000,

@@ -26,7 +26,7 @@ struct Recording {
 impl Recording {
     fn new(song: &Song) -> Option<Self> {
         let external_id = song.external_id.as_ref()?;
-        if !valid_id(&song.id) || external_id.len() != 11 || !valid_id(external_id) {
+        if !valid_id(&song.id) || !crate::providers::valid_external_id(external_id) {
             return None;
         }
         Some(Self {

@@ -128,7 +128,8 @@ impl Limits {
             && (service
                 || match retry.provider.as_str() {
                     "video" | "music" | "artwork" => false,
-                    "lrclib" => crate::worker::lrclib(),
+                    "lrclib" => false,
+                    key if key.starts_with("plugin:") => false,
                     _ => true,
                 })
         {

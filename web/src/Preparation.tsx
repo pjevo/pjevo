@@ -18,14 +18,19 @@ import {
 } from 'lucide-react'
 import type { Repair } from './Feedback'
 import type { Retry, Song } from './types'
+import { isAudioRetry, pluginName } from './provider'
 import { ProgressTrack } from './progress'
 import './preparation.css'
 
-const providers = {
-  video: 'Video catalog',
-  music: 'Music catalog',
-  lrclib: 'LRCLIB',
-  astra: 'GPT-6.3 Astra',
+const providers = new Map([
+  ['video', 'Video catalog'],
+  ['music', 'Music catalog'],
+  ['lrclib', 'LRCLIB'],
+  ['astra', 'GPT-6.3 Astra'],
+])
+
+function providerName(id: string) {
+  return pluginName(id) ?? providers.get(id) ?? id
 }
 
 // Active requests are polled already. Only the server starts another attempt,
@@ -41,9 +46,9 @@ function retryTime({ retryAt }: Retry) {
   return 'Auto-retry in ' + time
 }
 
-export function RetryStatus({ retry }: { retry: Retry }) {
+export function RetryStatus({ retry, download }: { retry: Retry; download?: boolean }) {
   const step =
-    retry.provider === 'video'
+    isAudioRetry(retry.provider) || download
       ? 'Download'
       : retry.provider === 'astra'
         ? 'Lyric review'
@@ -51,7 +56,7 @@ export function RetryStatus({ retry }: { retry: Retry }) {
   return (
     <div className="prepHeader prepRetry">
       <strong>
-        {step} paused · {providers[retry.provider]} rate limit
+        {step} paused · {providerName(retry.provider)} rate limit
       </strong>
       <span
         title={'Attempt ' + retry.attempt + ' · ' + new Date(retry.retryAt).toLocaleString()}
@@ -64,7 +69,7 @@ export function RetryStatus({ retry }: { retry: Retry }) {
 }
 
 export function estimate(s: Song) {
-  if (s.retry) return providers[s.retry.provider] + ' · ' + retryTime(s.retry)
+  if (s.retry) return providerName(s.retry.provider) + ' · ' + retryTime(s.retry)
   if (s.stage === 'Waiting for disk space') return 'Resumes with 5 GiB free'
   if (s.stage === 'Waiting for repairs') return 'After repairs'
   if (s.etaSeconds == null) return 'Estimating…'
@@ -350,7 +355,8 @@ export function Preparation({
   prioritizing: string
 }) {
   const finished = s.status === 'ready'
-  const pausedDownload = s.retry?.provider === 'video'
+  const pausedDownload = !!s.retry && (isAudioRetry(s.retry.provider) ||
+    (s.stage === 'Retrieving audio' && !s.hasSource && !s.hasDecoded))
   const afterRepairs = s.stage === 'Waiting for repairs'
   const p = afterRepairs || s.retry ? 'Queued' : s.stage
   const queued = p === 'Queued' || p === 'Waiting for disk space'
@@ -449,7 +455,7 @@ export function Preparation({
   return (
     <section className="prep" aria-label={'Processing ' + s.title}>
       {s.retry ? (
-        <RetryStatus retry={s.retry} />
+        <RetryStatus retry={s.retry} download={pausedDownload} />
       ) : (
         <div className="prepHeader">
           <strong>

@@ -21,7 +21,7 @@ function requests(order) {
       const position = order.indexOf(id) + 1
       return {
         id,
-        externalId: 'fixture000' + id,
+        externalId: 'fixture-' + id,
         title: titles[id],
         artist: 'Fixture',
         duration: 180,

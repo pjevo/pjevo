@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { ArrowUpRight, AudioLines, Captions, Disc3, FileAudio, SquarePlay, X } from 'lucide-react'
 import type { Details } from './types'
-import { hasSyncedReplacement, videoLink } from './api'
+import { hasSyncedReplacement } from './api'
+import { catalogName, recordingLink } from './provider'
 import './RecordingCredits.css'
 
 // Local copies of the services' site icons. The two monochrome marks are
@@ -33,22 +34,23 @@ function providers(details: Details): Credit[] {
   )
 
   const musicLyrics = /Music catalog/i.test(text)
+  const name = catalogName(details.externalId, details.catalogSource)
   const recording = details.externalId
-    ? videoLink(details.externalId, details.catalogSource)
+    ? recordingLink(details.externalId, details.catalogSource)
     : undefined
-  const musicLink = details.catalogSource === 'video' ? undefined : recording
-  if (recording && !musicLink)
-    rows.push({ name: 'Video catalog', role: 'Linked recording', url: recording })
-  if (musicLink || musicLyrics) {
+  const musicTrack = details.externalId && details.catalogSource !== 'video'
+  if (details.externalId && !musicTrack)
+    rows.push({ name: name ?? 'Video catalog', role: 'Linked recording', url: recording })
+  if (musicTrack || musicLyrics) {
     const lyrics = context ? 'Lyric reference' : 'Timed lyrics'
     rows.push({
-      name: 'Music catalog',
+      name: (musicTrack && name) || 'Music catalog',
       role: !musicLyrics
         ? 'Linked recording'
-        : musicLink
+        : musicTrack
           ? 'Song link and ' + lyrics.toLowerCase()
           : lyrics,
-      url: musicLink,
+      url: musicTrack ? recording : undefined,
     })
   }
   if (track) rows.push({ name: 'Jamendo', role: 'Recording', icon: jamendo, url: track })
@@ -159,7 +161,7 @@ export default function RecordingCredits({
   expanded: boolean
   onOpen: () => void
 }) {
-  const credits = useMemo(() => providers(details), [details])
+  const credits = providers(details)
   const button = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!expanded || !button.current?.matches(':focus-visible')) return
@@ -192,7 +194,7 @@ export default function RecordingCredits({
 }
 
 export function CreditsDetails({ details, close }: { details: Details; close: () => void }) {
-  const credits = useMemo(() => providers(details), [details])
+  const credits = providers(details)
   return (
     <aside
       id="cp-recording-sources"

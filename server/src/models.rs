@@ -149,6 +149,7 @@ impl Session {
     async fn start(mut cmd: Command) -> Result<Self> {
         #[cfg(unix)]
         cmd.process_group(0);
+        crate::providers::sanitize(&mut cmd);
         let mut child = cmd
             .env_remove("PJEVO_PROVIDER_TOKEN")
             .env_remove("PJEVO_PROVIDER_PROFILE_JSON")

@@ -27,7 +27,7 @@ async fn candidates(app: &App, original: &Song) -> Result<Vec<Song>> {
     for row in rows {
         let Some(video) = row["externalId"]
             .as_str()
-            .filter(|v| v.len() == 11 && valid_id(v))
+            .filter(|v| crate::providers::valid_external_id(v))
         else {
             continue;
         };

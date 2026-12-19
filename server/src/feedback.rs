@@ -196,6 +196,7 @@ fn public_job(row: &rusqlite::Row<'_>) -> Result<Job> {
         r.retry_at <= now()
             || match r.provider.as_str() {
                 "video" | "music" | "lrclib" => !crate::providers::enabled(),
+                s if s.starts_with("plugin:") => !crate::providers::enabled(),
                 "astra" => !crate::providers::astra_enabled(),
                 _ => false,
             }
@@ -911,6 +912,7 @@ const CURRENT_REPAIRS: &str = "
       AND r.rowid = (SELECT MAX(rowid) FROM repairs WHERE song = r.song)
       AND (r.status='processing' OR
            (NOT ?2 AND json_extract(r.body,'$.job.retry.provider') IN ('video','music','lrclib')) OR
+           (NOT ?2 AND json_extract(r.body,'$.job.retry.provider') LIKE 'plugin:%') OR
            (NOT ?3 AND json_extract(r.body,'$.job.retry.provider')='astra') OR
            MAX(COALESCE(json_extract(r.body,'$.job.retry.retryAt'),0),COALESCE(p.retry_at,0)) <= ?1)";
 
@@ -1090,7 +1092,11 @@ async fn generate(app: &App, item: &Repair, d: &Details) -> Result<(Version, Str
         "song":d, "reasons":item.job.reasons, "note":item.note, "position":item.position,
         "folder":folder, "output":output.0, "allowLookup":false,"allowCatalog":allow_catalog
     });
-    body["cooldowns"] = crate::retry::cooldowns(app)?;
+    let mut limits = crate::retry::cooldowns(app)?;
+    if let Some(values) = limits.as_object_mut() {
+        values.retain(|key, _| !key.starts_with("plugin:"));
+    }
+    body["cooldowns"] = limits;
     if !item.part_positions.is_empty() {
         // Use the word-aligned sheet as evidence only, never as an edit to stored lyrics.
         let mut aligned = d.clone();

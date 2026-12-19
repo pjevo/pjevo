@@ -7,7 +7,7 @@ import { chromium, webkit } from 'playwright'
 const root = path.resolve(process.env.BUNDLE || path.join(import.meta.dirname, '../dist'))
 const origin = 'http://127.0.0.1:53297'
 const tracks = Array.from({ length: 22 }, (_, i) => ({
-  externalId: 'fixture' + String(i).padStart(4, '0'),
+  externalId: 'fixture-' + i,
   title: 'Track ' + i,
   artist: 'Fixture',
   cover: null,
@@ -55,11 +55,9 @@ async function run(browser, mobile) {
     if (req.method() === 'POST' && p === '/api/queue/events') return reply({ ok: true })
     if (req.method() === 'POST' && p === '/api/requests') {
       const body = req.postDataJSON()
-      const i = tracks.findIndex(
-        (r) => body.url === 'https://music.catalog.example/watch?v=' + r.externalId,
-      )
+      const i = tracks.findIndex((r) => body.externalId === r.externalId)
       posts.push(i)
-      if (i < 0 || !body.acquire) errors.push('Invalid request')
+      if (i < 0 || !body.acquire || 'url' in body || 'cover' in body) errors.push('Invalid request')
       if (i === 10) await first
       if (i === 11)
         return route.fulfill({ status: 503, json: { error: 'Fixture unavailable' } })
@@ -89,6 +87,7 @@ async function run(browser, mobile) {
     await page.getByRole('link', { name: 'Explore', exact: true }).click()
     await button('Queen').click()
     await row(10).waitFor()
+    assert.equal(await page.locator('.search input').getAttribute('placeholder'), 'Search songs and artists')
     await page.evaluate(() => document.fonts.ready)
     const scroll = await row(10).evaluate((el) => {
       el.scrollIntoView({ block: 'center' })
@@ -115,7 +114,7 @@ async function run(browser, mobile) {
       page.waitForResponse(
         (r) =>
           r.url() === origin + '/api/requests' &&
-          r.request().postDataJSON().url.endsWith(tracks[9].externalId),
+          r.request().postDataJSON().externalId === tracks[9].externalId,
       ),
       action(9).click(),
     ])

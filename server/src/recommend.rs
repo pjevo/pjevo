@@ -169,6 +169,8 @@ pub struct Options {
 #[serde(rename_all = "camelCase")]
 struct Track {
     external_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_source: Option<String>,
     title: String,
     artist: String,
     cover: Option<String>,
@@ -207,8 +209,7 @@ fn public_tracks(bytes: &[u8]) -> Result<Vec<Track>> {
         let Ok(mut t) = serde_json::from_value::<Track>(row) else {
             continue;
         };
-        if !valid_id(&t.external_id)
-            || t.external_id.len() != 11
+        if !crate::providers::valid_external_id(&t.external_id)
             || t.title.trim().is_empty()
             || t.title.len() > 1024
             || t.artist.len() > 1024
@@ -216,6 +217,7 @@ fn public_tracks(bytes: &[u8]) -> Result<Vec<Track>> {
         {
             continue;
         }
+        t.catalog_source = t.catalog_source.filter(|source| source == "video");
         if t.view_count.is_none() {
             t.count_kind = None;
         }
@@ -266,7 +268,10 @@ async fn remote(app: &App, s: &Song) -> Result<Vec<Track>> {
         return Ok(vec![]);
     }
     let payload = seed(s)?;
-    let key = format!("radio-v3:{payload}");
+    let key = format!(
+        "radio-v4:{}:{payload}",
+        crate::providers::catalog_cache_key()
+    );
     if let Some(rows) = cached(&app.conn.lock().unwrap(), &s.id, &key)? {
         return Ok(rows);
     }
@@ -380,7 +385,7 @@ impl LibraryView {
             .chain(opts.after.as_deref())
         {
             ensure!(
-                valid_id(id) && excluded.len() <= 1000,
+                crate::providers::valid_external_id(id) && excluded.len() <= 1000,
                 "Invalid exclusion list"
             );
             excluded.insert(id.to_string());

@@ -6,22 +6,54 @@ import { chromium, webkit } from 'playwright'
 
 const root = path.resolve(process.env.BUNDLE || path.join(import.meta.dirname, '../dist'))
 const origin = 'http://127.0.0.1:53286'
-const shared = 'https://www.tracks.example/watch?v=example0001&list=RDexample0001&start_radio=1'
-const shorts = 'https://www.tracks.example/shorts/queueTrack1?si=example'
+const shared = 'https://tracks.example/share?p=selected'
+const queuedLink = 'https://tracks.example/playlist-item/23'
+const alias = 'https://go.example/favorite?t=15'
+const index = {
+  id: 'index',
+  name: 'Tracks',
+  namespace: 'sound',
+  legacyIds: false,
+  capabilities: ['search', 'resolve'],
+  domains: ['tracks.example', 'go.example'],
+  surfaces: ['music', 'video'],
+  links: {
+    music: 'https://tracks.example/recording/{id}',
+    video: 'https://tracks.example/clip/{id}',
+  },
+}
+const archive = {
+  ...index,
+  id: 'archive',
+  name: 'Archive',
+  capabilities: ['audio'],
+  surfaces: [],
+  domains: [],
+  links: {},
+}
+const discovery = {
+  ...index,
+  id: 'discovery',
+  namespace: 'info',
+  name: 'Discovery',
+  domains: ['info.example'],
+  links: {},
+}
 const track = (externalId, title, catalogSource) => ({
   externalId,
   title,
-  catalogSource,
+  ...(catalogSource && { catalogSource }),
   artist: 'Fixture',
   cover: null,
   duration: 123,
 })
-const direct = track('example0001', 'Shared recording', 'video')
-const queued = track('queueTrack1', 'Queue recording', 'video')
-const video = track('searchWeb01', 'Video result', 'video')
-const music = track('musicTest01', 'Music result')
-const watch = (s) => 'https://www.tracks.example/watch?v=' + s.externalId
-const songLink = (s) => 'https://music.tracks.example/watch?v=' + s.externalId
+const direct = track('sound~5', 'Shared recording', 'video')
+const queued = track('sound~queue-track', 'Queue recording', 'video')
+const video = track('sound~item-33', 'Video result', 'video')
+const music = track('sound~song', 'Music result')
+const upload = track('info~5', 'Clip without audio', 'video')
+const request = ({ cover, ...row }) => ({ ...row, acquire: true })
+const musicAlias = 'https://tracks.example/recording/5'
 
 async function run(browser, mobile) {
   const page = await browser.newPage({
@@ -37,6 +69,18 @@ async function run(browser, mobile) {
     errors = []
   page.setDefaultTimeout(6000)
   page.on('pageerror', (e) => errors.push(e.message))
+  await page.addInitScript(() => {
+    const fetch = window.fetch
+    window.uploads = []
+    window.fetch = function (url, init) {
+      if (url === '/api/import') {
+        window.uploads.push(Object.fromEntries(Array.from(init.body.entries(), ([k, v]) =>
+          [k, v instanceof File ? v.name : v],
+        )))
+      }
+      return fetch.call(this, url, init)
+    }
+  })
   await page.route('**/*', (route) => {
     const req = route.request()
     const { origin: host, pathname: p, searchParams } = new URL(req.url())
@@ -51,7 +95,7 @@ async function run(browser, mobile) {
           offline: false,
           provider: {
             mode: 'service',
-            links: { domain: 'tracks.example', shortDomain: 'go.example' },
+            plugins: [archive, index, discovery],
           },
         })
       if (p === '/api/repairs') return reply([])
@@ -63,10 +107,9 @@ async function run(browser, mobile) {
         const q = searchParams.get('q'),
           source = searchParams.get('source')
         lookups.push([q, source])
-        if (q === shared) return reply([direct])
-        // The URL should identify a regular video even if the lookup lacks a source tag.
-        if (q === shorts) return reply([{ ...queued, catalogSource: undefined }])
-        if (q === 'Fixture') return reply(source === 'video' ? [video] : [music])
+        if ([shared, alias, musicAlias].includes(q)) return reply([direct])
+        if (q === queuedLink) return reply([queued])
+        if (q === 'Fixture') return reply(source === 'video' ? [video, upload] : [music])
         return reply([])
       }
     }
@@ -74,7 +117,7 @@ async function run(browser, mobile) {
       if (p === '/api/queue/events') return reply({ ok: true })
       if (p === '/api/requests') {
         const body = req.postDataJSON()
-        posts.push([body.url, body.acquire])
+        posts.push(body)
         const found = [direct, queued, video, music].find((s) => s.title === body.title)
         const song = {
           ...found,
@@ -82,6 +125,11 @@ async function run(browser, mobile) {
           status: 'processing',
           stage: 'Queued',
         }
+        songs.push(song)
+        return reply(song)
+      }
+      if (p === '/api/import') {
+        const song = { ...upload, id: 'import' + songs.length, status: 'processing', stage: 'Queued' }
         songs.push(song)
         return reply(song)
       }
@@ -94,36 +142,40 @@ async function run(browser, mobile) {
   const search = page.locator('.search input')
   try {
     await page.goto(origin)
+    await search.fill('https://tracks.example.other.test/a')
+    await page.getByText('Use an HTTPS link from a connected catalog.').waitFor()
+    await page.waitForTimeout(500)
+    assert.ok(!lookups.some(([q]) => q.includes('other.test')))
     await search.fill(shared)
     await page.getByRole('heading', { name: 'Video audio' }).waitFor()
     await result(direct).click()
     await button('Request details').waitFor()
-    assert.deepEqual(posts, [[watch(direct), true]])
+    assert.deepEqual(posts, [request(direct)])
     assert.ok(lookups.some(([q]) => q === shared))
     await button('Request details').click()
-    const link = page.getByRole('link', { name: 'Open in the video catalog', exact: true })
-    assert.equal(await link.getAttribute('href'), watch(direct))
+    const link = page.getByRole('link', { name: 'Open in Tracks', exact: true })
+    assert.equal(await link.getAttribute('href'), 'https://tracks.example/clip/5')
     await button('Close dialog').click()
 
-    // A Music alias and a short share link both resolve to the existing request.
-    await search.fill(songLink(direct))
+    // Both aliases go through the resolver, then match the existing request.
+    await search.fill(musicAlias)
     await page.getByRole('heading', { name: 'Your request' }).waitFor()
     await button('Play queue').click()
     await page.locator('.sq-tabs').getByRole('button', { name: 'Search' }).click()
     const field = page.getByLabel('Search songs for queue')
-    const alias = 'https://go.example/' + direct.externalId + '?t=15'
     await field.fill(alias)
     await page.locator('.sq-search-pane').getByText('In your library').waitFor()
     assert.ok(
       await page.getByRole('button', { name: /^Requested Shared recording/ }).isDisabled(),
     )
-    assert.ok(!lookups.some(([q]) => q === alias || q === songLink(direct)))
-    await field.fill(shorts)
+    for (const link of [alias, musicAlias])
+      assert.ok(lookups.some(([q, source]) => q === link && !source))
+    await field.fill(queuedLink)
     const pane = page.locator('.sq-search-pane')
     await pane.getByText('Videos', { exact: true }).waitFor()
     await button('Request Queue recording').click()
     await page.getByRole('button', { name: /^Requested Queue recording/ }).waitFor()
-    assert.deepEqual(posts.at(-1), [watch(queued), true])
+    assert.deepEqual(posts.at(-1), request(queued))
     await button('Close queue').click()
 
     await search.fill('Fixture')
@@ -142,6 +194,17 @@ async function run(browser, mobile) {
     await page.reload()
     await result(video).waitFor()
     assert.equal(await button('Videos').getAttribute('aria-pressed'), 'true')
+    await page.getByText('Fixture · Discovery', { exact: true }).waitFor()
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      result(upload).filter({ hasText: 'Attach audio' }).click(),
+    ])
+    await chooser.setFiles({ name: 'track.wav', mimeType: 'audio/wav', buffer: Buffer.from('mock') })
+    await result(upload).filter({ hasText: /Processing|Queued/ }).waitFor()
+    assert.deepEqual(await page.evaluate(() => window.uploads), [{
+      file: 'track.wav', catalogId: upload.externalId, catalogSource: 'video',
+      title: upload.title, artist: upload.artist,
+    }])
     await result(video).click()
     await result(video).filter({ hasText: 'Processing' }).waitFor()
     await button('Music catalog').click()
@@ -150,12 +213,24 @@ async function run(browser, mobile) {
     assert.ok(lookups.some(([q, source]) => q === 'Fixture' && source === null))
     await result(music).click()
     await result(music).filter({ hasText: 'Processing' }).waitFor()
-    assert.deepEqual(posts, [
-      [watch(direct), true],
-      [watch(queued), true],
-      [watch(video), true],
-      [songLink(music), true],
-    ])
+    assert.deepEqual(posts, [direct, queued, video, music].map(request))
+
+    await page.goto(origin + '/?dialog=import')
+    const form = page.getByRole('dialog')
+    await form.getByLabel('Audio file').setInputFiles({
+      name: 'local.wav', mimeType: 'audio/wav', buffer: Buffer.from('mock'),
+    })
+    const fieldLink = form.getByLabel(/Catalog link/)
+    await fieldLink.fill('https://elsewhere.example/share')
+    await button('Create karaoke mix').click()
+    await form.getByText('Use an HTTPS link from a connected catalog.').waitFor()
+    assert.deepEqual(await page.evaluate(() => window.uploads), [])
+    await fieldLink.fill(shared)
+    await button('Create karaoke mix').click()
+    await form.waitFor({ state: 'hidden' })
+    assert.deepEqual(await page.evaluate(() => window.uploads), [{
+      file: 'local.wav', title: '', artist: '', catalogLink: shared,
+    }])
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ engine: browser.browserType().name(), mobile, pass: true }))
   } finally {

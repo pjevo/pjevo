@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Search, LoaderCircle, X } from 'lucide-react'
-import { match, matchesVideo, linkId, catalogSource } from './api'
-import { catalogSearch } from './provider'
+import { match, matchesVideo } from './api'
+import { acceptsLink, catalogSearch, looksLikeLink, supportsCatalog } from './provider'
 import type { Song, SearchResult } from './types'
 import type { QueueView } from './navigation'
 import { rememberPopularity, searchOrder, SearchSort } from './Popularity'
@@ -28,31 +28,30 @@ export default function QueueSearch({
 }: Props) {
   const box = useRef<HTMLInputElement>(null)
   const { text, local: offline } = view
-  const [results, setResults] = useState<SearchResult[]>([])
+  const [lookup, setLookup] = useState<{ term: string; rows: SearchResult[] }>()
   const [status, setStatus] = useState('')
   const [attempt, setAttempt] = useState(0)
   const term = text.trim()
-  const link = /^https?:\/\//i.test(term)
-  const vid = link ? linkId(term) : ''
-  const source = vid ? catalogSource(term) : undefined
-  const provider = source === 'video' ? 'Videos' : 'Music catalog'
-  const recording = source === 'video' ? 'video' : 'song'
-  const valid = !link || /^[a-zA-Z0-9_-]{11}$/.test(vid)
+  const results = lookup?.term === term ? lookup.rows : []
+  const link = looksLikeLink(term)
+  const links = supportsCatalog('resolve')
+  const valid = !link || acceptsLink(term)
+  const videoSearch = !supportsCatalog('search', 'music') && supportsCatalog('search', 'video')
+  const video = link ? results[0]?.catalogSource === 'video' : videoSearch
   const local = offline || localOnly
   // Keep the result order stable as requests become library items.
   const [initial, setInitial] = useState(() => new Set(library.map((s) => s.id)))
-  const stored = !!vid && library.some((s) => matchesVideo(s, vid) && initial.has(s.id))
-  const remote = !local && term.length >= 2 && valid && !stored
+  const remote = !local && term.length >= 2 && (link ? valid : supportsCatalog('search'))
   const matches = library.filter(
     (s) =>
       (!term
         ? s.status === 'ready'
-        : (initial.has(s.id) || local) && (link ? matchesVideo(s, vid) : match(s, term))) &&
+        : (initial.has(s.id) || local) && (link ? matchesVideo(s, results[0]?.externalId) : match(s, term))) &&
       (s.status === 'ready' || s.status === 'processing' || (!!s.externalId && !local)),
   )
   const hits = term && !link ? searchOrder(matches, view.order) : matches
   const known = new Set(hits.flatMap((s) => [s.externalId, s.requestedExternalId]).filter(Boolean))
-  const online = results.filter((s) => !known.has(s.externalId) && (!vid || s.externalId === vid))
+  const online = results.filter((s) => !known.has(s.externalId))
   function query(value: string) {
     setInitial(new Set(library.map((s) => s.id)))
     changeView({ ...view, text: value })
@@ -64,16 +63,18 @@ export default function QueueSearch({
       box.current?.focus({ preventScroll: true })
   }, [])
   useEffect(() => {
-    setResults([])
+    setLookup(undefined)
     setStatus(remote ? 'loading' : '')
     if (!remote) return
     const c = new AbortController()
     const timer = setTimeout(async () => {
       try {
-        const list = await catalogSearch(new URLSearchParams({ q: term }), c.signal)
+        const params = new URLSearchParams({ q: term })
+        if (videoSearch && !link) params.set('source', 'video')
+        const list = await catalogSearch(params, c.signal)
         if (!c.signal.aborted) {
           rememberPopularity(list)
-          setResults(list)
+          setLookup({ term, rows: list })
           setStatus('done')
         }
       } catch {
@@ -84,7 +85,7 @@ export default function QueueSearch({
       clearTimeout(timer)
       c.abort()
     }
-  }, [term, remote, attempt])
+  }, [term, remote, attempt, videoSearch, link])
   return (
     <div className="sq-find">
       <div className="sq-search-head">
@@ -93,7 +94,7 @@ export default function QueueSearch({
           <input
             ref={box}
             aria-label="Search songs for queue"
-            placeholder={local ? 'Search your library' : 'Song, artist or link'}
+            placeholder={local ? 'Search your library' : links ? 'Song, artist or link' : 'Song or artist'}
             maxLength={1024}
             value={text}
             onChange={(e) => query(e.target.value)}
@@ -154,23 +155,25 @@ export default function QueueSearch({
           )}
         </>
       )}
-      {!valid ? (
-        <p className="sq-hint">Paste a link to a song or video.</p>
+      {(local || !links) && link ? (
+        <p className="sq-hint">Search by title or artist.</p>
+      ) : !valid ? (
+        <p className="sq-hint">Paste an HTTPS link from a connected catalog.</p>
       ) : remote && status === 'loading' ? (
         <p className="sq-hint" role="status">
           <LoaderCircle size={15} className="spin" />
-          {link ? 'Looking up this ' + recording + '…' : 'Searching the music catalog…'}
+          {link ? 'Looking up this recording…' : 'Searching the catalog…'}
         </p>
       ) : remote && status === 'error' ? (
         <p className="sq-hint" role="alert">
-          {link ? 'Couldn’t load that ' + recording + '.' : 'Music catalog search failed.'}{' '}
+          {link ? 'Couldn’t load that recording.' : 'Catalog search failed.'}{' '}
           <button onClick={() => setAttempt((a) => a + 1)}>Try again</button>
         </p>
       ) : remote && online.length ? (
         <>
-          <div className="sq-caption">{provider}</div>
+          <div className="sq-caption">{video ? 'Videos' : 'Music catalog'}</div>
           {searchOrder(online, view.order, library).map((s) =>
-            renderItem({ ...s, source: 'catalog', catalogSource: s.catalogSource ?? source }),
+            renderItem({ ...s, source: 'catalog' }),
           )}
         </>
       ) : (
@@ -179,7 +182,7 @@ export default function QueueSearch({
             {!term
               ? 'Search for a song to add to your queue.'
               : link && remote
-                ? 'Couldn’t find that ' + recording + '.'
+                ? 'Couldn’t find that recording.'
                 : !local && term.length < 2
                   ? 'Type at least two characters to search the music catalog.'
                   : 'No matching songs.'}

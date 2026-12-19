@@ -7,7 +7,7 @@ import { chromium, webkit } from 'playwright'
 const root = path.resolve(process.env.BUNDLE || path.join(import.meta.dirname, '../dist'))
 const origin = 'http://127.0.0.1:53290'
 const track = (id, title, viewCount) => ({
-  externalId: 'fixture000' + id,
+  externalId: 'fixture-' + id,
   title,
   artist: 'Daleka Obala',
   duration: 40,

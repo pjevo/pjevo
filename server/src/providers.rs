@@ -1,10 +1,16 @@
 //! Server-to-server provider v1. The endpoint and credentials are operator
 //! configuration. Clients can supply recording IDs, never a fetch URL.
 mod profile;
+mod registry;
 use crate::{library::*, retry, worker};
 use anyhow::{Context, Result, bail, ensure};
 use axum::body::Bytes;
-pub(crate) use profile::{cache_credit, links, load_profile, migrate_library, normalize_record};
+pub(crate) use profile::{cache_credit, load_profile, migrate_library, normalize_record};
+use registry::Plugin;
+pub(crate) use registry::{
+    can_acquire, can_resolve, catalog_cache_key, check_registry, initialize, metadata_lyrics,
+    sanitize, valid_external_id,
+};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -24,7 +30,7 @@ pub fn hosted() -> bool {
 }
 
 pub fn enabled() -> bool {
-    !worker::offline() && env::var_os("PJEVO_PROVIDER_API").is_some()
+    !worker::offline() && (env::var_os("PJEVO_PROVIDER_API").is_some() || registry::available())
 }
 
 pub fn remote_origin() -> Option<String> {
@@ -43,7 +49,9 @@ pub fn config() -> Value {
     } else {
         json!({"mode":"disabled"})
     };
-    if let Some(public) = profile::configured_links() {
+    if registry::configured() && !worker::offline() {
+        config["plugins"] = registry::public();
+    } else if let Some(public) = profile::configured_links() {
         config["links"] = json!(public);
     }
     config
@@ -69,11 +77,11 @@ fn check_endpoint(origin: &str, public: Option<&str>, token: Option<&str>) -> Re
         .is_some_and(|s| s.parse::<u16>().is_ok_and(|p| p > 0 && p.to_string() == s));
     ensure!(
         (local || crate::origin::https_origin(origin)) && public != Some(origin),
-        "Use a separate canonical HTTPS origin or http://127.0.0.1:<port> for PJEVO_PROVIDER_API"
+        "Use a separate canonical HTTPS origin or http://127.0.0.1:<port> for each provider"
     );
     ensure!(
         token.is_some_and(|s| (32..=128).contains(&s.len()) && valid_token(s)),
-        "PJEVO_PROVIDER_TOKEN must be 32–128 URL-safe characters"
+        "Provider tokens must be 32–128 URL-safe characters"
     );
     Ok(())
 }
@@ -122,27 +130,42 @@ async fn line(input: &mut Reader) -> Result<Vec<u8>> {
 // request body out of argv, disable ambient proxy/config and never redirect.
 async fn start(
     app: &App,
+    plugin: Option<&Plugin>,
     operation: &str,
     request: &Value,
     seconds: u64,
     limit: u64,
 ) -> Result<(Child, Reader)> {
     ensure!(enabled(), "Provider unavailable");
-    let origin = env::var("PJEVO_PROVIDER_API")?;
-    let payload = profile::encode(request)?;
+    let (origin, token, payload) = if let Some(p) = plugin {
+        if let Some(wait) = retry::saved(&app.conn.lock().unwrap(), &p.scope(operation))?
+            && wait.retry_at > now()
+        {
+            return Err(wait.into());
+        }
+        (
+            p.endpoint().to_owned(),
+            p.token().map(str::to_owned),
+            serde_json::to_string(request)?,
+        )
+    } else {
+        (
+            env::var("PJEVO_PROVIDER_API")?,
+            env::var("PJEVO_PROVIDER_TOKEN").ok(),
+            profile::encode(request)?,
+        )
+    };
     ensure!(payload.len() <= 16_384, "Provider request too large");
     let mut config = format!("data-raw = {}\n", serde_json::to_string(&payload)?);
-    if origin != RELAY {
-        let token = env::var("PJEVO_PROVIDER_TOKEN")?;
+    if let Some(token) = token {
         config.push_str(&format!("header = \"Authorization: Bearer {token}\"\n"));
     }
     let mut cmd = Command::new("curl");
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd
-        .env_remove("PJEVO_PROVIDER_TOKEN")
-        .env_remove("PJEVO_PROVIDER_PROFILE_JSON")
-        .env_remove("PJEVO_PROVIDER_PROFILE")
+        .env_clear()
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
         .args([
             "-q",
             "--silent",
@@ -195,6 +218,11 @@ async fn start(
         after = retry::after_header(&String::from_utf8_lossy(&header)).or(after);
     }
     if status == "429" {
+        if let Some(p) = plugin {
+            return Err(
+                retry::record(&app.conn.lock().unwrap(), &p.scope(operation), after)?.into(),
+            );
+        }
         let scope = match operation {
             "audio" | "alternates" => "video",
             "artwork" => "artwork",
@@ -207,24 +235,45 @@ async fn start(
         status == "200",
         "Provider {operation} unavailable (HTTP {status})"
     );
+    if let Some(p) = plugin {
+        retry::recovered(&app.conn.lock().unwrap(), &p.scope(operation))?;
+    }
     Ok((child, input))
 }
 
 pub async fn request(app: &App, operation: &str, body: &Value, seconds: u64) -> Result<Vec<u8>> {
+    ensure!(enabled(), "Provider unavailable");
+    if registry::configured() {
+        return registry::request(app, operation, body, seconds).await;
+    }
+    ensure!(
+        body["externalId"].as_str().is_none_or(valid_id),
+        "No matching catalog"
+    );
+    request_one(app, None, operation, body, seconds).await
+}
+
+async fn request_one(
+    app: &App,
+    plugin: Option<&Plugin>,
+    operation: &str,
+    body: &Value,
+    seconds: u64,
+) -> Result<Vec<u8>> {
     let limit = if operation == "artwork" {
         5_000_000
     } else {
         2_000_000
     };
     timeout(Duration::from_secs(seconds + 2), async {
-        let (mut child, input) = start(app, operation, body, seconds, limit).await?;
+        let (mut child, input) = start(app, plugin, operation, body, seconds, limit).await?;
         let mut bytes = vec![];
         input.take(limit + 1).read_to_end(&mut bytes).await?;
         ensure!(
             bytes.len() as u64 <= limit && child.wait().await?.success(),
             "Incomplete provider response"
         );
-        if operation != "artwork" {
+        if plugin.is_none() && operation != "artwork" {
             profile::decode(&mut bytes)?;
         }
         Ok(bytes)
@@ -259,7 +308,7 @@ impl Thumbnails {
 }
 
 pub async fn artwork(app: &App, video: &str) -> Result<Bytes> {
-    ensure!(video.len() == 11 && valid_id(video), "Invalid recording ID");
+    ensure!(valid_external_id(video), "Invalid recording ID");
     if let Some(image) = app.thumbnails.lock().unwrap().get(video) {
         return Ok(image);
     }
@@ -273,16 +322,17 @@ pub async fn artwork(app: &App, video: &str) -> Result<Bytes> {
         return Err(wait.into());
     }
     let bytes = request(app, "artwork", &json!({"externalId":video}), 8).await?;
-    ensure!(
-        bytes.starts_with(b"\xff\xd8\xff")
-            || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-            || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")),
-        "Invalid artwork"
-    );
+    ensure!(valid_image(&bytes), "Invalid artwork");
     retry::recovered(&app.conn.lock().unwrap(), "artwork")?;
     let image = Bytes::from(bytes);
     app.thumbnails.lock().unwrap().put(video, &image);
     Ok(image)
+}
+
+fn valid_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
 }
 
 #[derive(Debug)]
@@ -313,12 +363,50 @@ pub async fn audio(app: &App, song: &Song, target: &Path) -> Result<Value> {
     let id = song
         .external_id
         .as_deref()
-        .filter(|v| v.len() == 11 && valid_id(v))
+        .filter(|v| valid_external_id(v))
         .context("Invalid recording ID")?;
     let request = json!({"externalId":id, "surface":surface(song.catalog_source.as_deref()==Some("video")),
         "alternate":song.requested_external_id.is_some()});
-    let (mut child, mut input) =
-        start(app, "audio", &request, 230, AUDIO_LIMIT + 1024 * 1024).await?;
+    if !registry::configured() {
+        ensure!(valid_id(id), "No matching catalog");
+        return audio_one(app, song, target, None, id, &request).await;
+    }
+    let mut error = None;
+    for plugin in registry::candidates("audio", &request) {
+        let raw = plugin.raw(id).context("Invalid catalog")?;
+        let mut body = request.clone();
+        body["externalId"] = json!(raw);
+        body["protocolVersion"] = json!(1);
+        match audio_one(app, song, target, Some(&plugin), raw, &body).await {
+            Ok(meta) => return Ok(meta),
+            Err(e) => registry::prefer_error(&mut error, e),
+        }
+    }
+    if error.is_none()
+        && let Some(scope) = registry::missing_manifest(id)
+    {
+        return Err(retry::record(&app.conn.lock().unwrap(), &scope, Some(65))?.into());
+    }
+    Err(error.unwrap_or_else(|| anyhow::anyhow!("No matching audio provider")))
+}
+
+async fn audio_one(
+    app: &App,
+    song: &Song,
+    target: &Path,
+    plugin: Option<&Plugin>,
+    id: &str,
+    request: &Value,
+) -> Result<Value> {
+    let (mut child, mut input) = start(
+        app,
+        plugin,
+        "audio",
+        request,
+        230,
+        AUDIO_LIMIT + 1024 * 1024,
+    )
+    .await?;
     for _ in 0..4096 {
         let mut frame: Value = serde_json::from_slice(&line(&mut input).await?)
             .context("Invalid recording response")?;
@@ -334,7 +422,9 @@ pub async fn audio(app: &App, song: &Song, target: &Path) -> Result<Value> {
             Some("rate_limited") => {
                 return Err(retry::record(
                     &app.conn.lock().unwrap(),
-                    "video",
+                    &plugin
+                        .map(|p| p.scope("audio"))
+                        .unwrap_or_else(|| "video".into()),
                     frame["retryAfter"].as_u64(),
                 )?
                 .into());
@@ -342,15 +432,22 @@ pub async fn audio(app: &App, song: &Song, target: &Path) -> Result<Value> {
             Some(_) => bail!("Recording retrieval failed."),
             None => (),
         }
-        normalize_record(&mut frame)?;
+        if plugin.is_none() {
+            normalize_record(&mut frame)?;
+        }
         let size = validate_audio(&frame, id)?;
-        let mut file = tokio::fs::File::create_new(target).await?;
+        // Each attempt gets its own scratch file in the job's temporary
+        // directory. Never publish a partial transfer or reuse its bytes.
+        let scratch = target.with_file_name(uid());
+        let mut file = tokio::fs::File::create_new(&scratch).await?;
         let received = tokio::io::copy(&mut input.take(size + 1), &mut file).await?;
         ensure!(
             received == size && child.wait().await?.success(),
             "Incomplete recording transfer"
         );
         file.flush().await?;
+        drop(file);
+        tokio::fs::hard_link(&scratch, target).await?;
         return Ok(frame["meta"].take());
     }
     bail!("Too many download updates")

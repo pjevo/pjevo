@@ -61,8 +61,6 @@ import {
   match,
   matchesVideo,
   canRetrySource,
-  linkId,
-  catalogSource,
   asSong,
   type Page,
   type Modal,
@@ -70,7 +68,18 @@ import {
 import type { Song, SearchResult } from './types'
 import { Byline, rememberPopularity, searchOrder, SearchSort } from './Popularity'
 import Dialogs from './Dialogs'
-import { catalogImageCors, catalogSearch, configureProvider, providerFromHealth, type Provider } from './provider'
+import {
+  acceptsLink,
+  canAcquire,
+  catalogImageCors,
+  catalogName,
+  catalogSearch,
+  configureProvider,
+  looksLikeLink,
+  providerFromHealth,
+  supportsCatalog,
+  type Provider,
+} from './provider'
 import Queue from './Queue'
 import { useUpNext, type Action } from './useUpNext'
 import { reasonLabels, repairTitles, type Repair } from './Feedback'
@@ -196,8 +205,12 @@ function App({layout}: {layout?: LibraryLayout}) {
   const [catalog, setCatalog] = useState<Provider>({ mode: 'disabled' })
   const [hosted, setHosted] = useState(false)
   const localOnly = catalog.mode === 'disabled'
-  const canAcquire = catalog.mode === 'service'
-  const chartKey = ['chart-v3', catalog.mode, catalog.origin, catalog.links?.domain, catalog.links?.shortDomain].join(':')
+  const music = supportsCatalog('search', 'music')
+  const videos = supportsCatalog('search', 'video')
+  const charts = supportsCatalog('charts', 'music')
+  const links = supportsCatalog('resolve')
+  const explore = music || videos || charts
+  const chartKey = JSON.stringify(catalog, (key, value) => key === 'recordings' ? undefined : value)
   const [playlistSupport, setPlaylistSupport] = useState(false)
   const library = usePlaylistStore(playlistSupport)
   const [songs, setSongs] = useState<Song[]>([]),
@@ -206,6 +219,7 @@ function App({layout}: {layout?: LibraryLayout}) {
   const { route, navigate } = useNavigation()
   const { page, q, genre, scope, sort } = route
   const modal = useMemo(() => resolveModal(route, songs), [route, songs])
+  const [importPreset, setImportPreset] = useState<Pick<Song, 'artist' | 'title'>>()
   const [drawer, setDrawer] = useState(false)
   const [token, setToken] = useState(0),
     [playing, setPlaying] = useState(false)
@@ -224,8 +238,13 @@ function App({layout}: {layout?: LibraryLayout}) {
   const [repairs, setRepairs] = useState<Repair[]>([])
   const [repairPlay, setRepairPlay] = useState(0)
   const [elapsed, setElapsed] = useState(0)
-  const [results, setResults] = useState<SearchResult[]>([]),
-    [searchState, setSearchState] = useState(''),
+  const [lookup, setLookup] = useState<{
+    query: string
+    videoSearch: boolean
+    catalog: Provider
+    rows: SearchResult[]
+  }>()
+  const [searchState, setSearchState] = useState(''),
     [suggested, setSuggested] = useState<SearchResult[]>([])
   const [narrow, setNarrow] = useState(window.innerWidth < 641)
   useEffect(() => {
@@ -384,23 +403,23 @@ function App({layout}: {layout?: LibraryLayout}) {
     if (loaded) saveStore('current', active?.id)
   }, [active?.id, loaded])
   const term = q.trim(),
-    isLink = /^https?:\/\//i.test(term),
+    isLink = looksLikeLink(term),
     searching = !!term && !isLink
-  const linkVideo = isLink ? linkId(term) : ''
-  const videoSearch = searching && scope === 'Videos'
-  const knownLink = linkVideo && songs.find((s) => matchesVideo(s, linkVideo))
+  const validLink = isLink && acceptsLink(term)
+  const videoSearch = videos && (!music || (searching && scope === 'Videos'))
+  const searchLibrary = (!music && !videos) || scope === 'Library'
   const query =
-    localOnly || !!knownLink
-      ? ''
-      : isLink
-        ? linkVideo
-          ? term
-          : ''
-        : searching && scope !== 'Library'
-          ? term
-          : !term && page === 'Explore'
-            ? genre
-            : ''
+    validLink || (searching && !searchLibrary)
+      ? term
+      : !term && page === 'Explore' && (music || videos)
+        ? genre
+        : ''
+  const results =
+    lookup?.query === query && lookup.videoSearch === videoSearch && lookup.catalog === catalog
+      ? lookup.rows
+      : []
+  const resolved = validLink ? results[0] : undefined
+  const knownLink = resolved && songs.find((s) => matchesVideo(s, resolved.externalId))
   const recent = ready.filter((s) => s.playedAt).sort((a, b) => b.playedAt! - a.playedAt!)
   // On first use, recover the last known play of each song. From here on
   // preserve every turn in this browser, including repeat performances.
@@ -448,7 +467,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       )
     : []
   useEffect(() => {
-    setResults([])
+    setLookup(undefined)
     setSearchState('')
     if (!query) return
     const c = new AbortController()
@@ -456,11 +475,11 @@ function App({layout}: {layout?: LibraryLayout}) {
     const id = setTimeout(async () => {
       try {
         const params = new URLSearchParams({ q: query })
-        if (videoSearch) params.set('source', 'video')
+        if (videoSearch && !isLink) params.set('source', 'video')
         const r = await catalogSearch(params, c.signal)
         if (!c.signal.aborted) {
           rememberPopularity(r)
-          setResults(r)
+          setLookup({ query, videoSearch, catalog, rows: r })
           setSearchState(
             r.length
               ? ''
@@ -472,7 +491,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       } catch (e) {
         if (!c.signal.aborted)
           setSearchState(
-            isLink ? (e as Error).message : 'Search is unavailable. Try a song link instead.',
+            isLink ? (e as Error).message : 'Search is unavailable. Try again later.',
           )
       }
     }, 380)
@@ -486,11 +505,11 @@ function App({layout}: {layout?: LibraryLayout}) {
     setFinding(false)
   }, [catalog])
   useEffect(() => {
-    if (localOnly || suggested.length || (page !== 'Home' && page !== 'Explore') || term || genre)
+    if (!charts || suggested.length || (page !== 'Home' && page !== 'Explore') || term || genre)
       return
     const c = new AbortController()
-    const cached = getStore<{ list: SearchResult[]; at: number } | null>(chartKey, null)
-    if (cached?.list.length && Date.now() - cached.at < 86400000) {
+    const cached = getStore<{ key: string; list: SearchResult[]; at: number } | null>('chart-v4', null)
+    if (cached?.key === chartKey && cached.list?.length && Date.now() - cached.at < 86400000) {
       setSuggested(cached.list)
       return
     }
@@ -501,14 +520,14 @@ function App({layout}: {layout?: LibraryLayout}) {
         rememberPopularity(list)
         setFinding(false)
         setSuggested(list)
-        saveStore(chartKey, { list, at: Date.now() })
+        saveStore('chart-v4', { key: chartKey, list, at: Date.now() })
       })
       .catch(() => {})
       .finally(() => {
         if (!c.signal.aborted) setFinding(false)
       })
     return () => c.abort()
-  }, [page, term, genre, reload, localOnly, chartKey, suggested.length])
+  }, [page, term, genre, reload, charts, chartKey, suggested.length])
   function go(dest: Page) {
     setDrawer(false)
     navigate({ ...pageRoute(dest), sort }, 'push', true)
@@ -525,7 +544,8 @@ function App({layout}: {layout?: LibraryLayout}) {
       true,
     )
   }
-  function open(m: Modal) {
+  function open(m: Modal, preset?: Pick<Song, 'artist' | 'title'>) {
+    setImportPreset(preset)
     setDrawer(false)
     if (m.type === 'queue') {
       navigate({ ...route, dialog: undefined, queue: { tab: 'up', text: '', local: false } })
@@ -686,7 +706,9 @@ function App({layout}: {layout?: LibraryLayout}) {
     // file creates no pending row and consumes no credits until import succeeds.
     let upload: FormData | undefined
     const retrySource = canRetrySource(existing)
-    if (!canAcquire && !retrySource) {
+    const target = existing ?? r
+    const retrieve = canAcquire(target.externalId, target.catalogSource)
+    if ((!retrieve || audio) && !retrySource) {
       if (!audio) {
         const picker = document.createElement('input')
         picker.type = 'file'
@@ -705,7 +727,10 @@ function App({layout}: {layout?: LibraryLayout}) {
       upload = new FormData()
       upload.set('file', audio)
       if (existing) upload.set('requestId', existing.id)
-      else upload.set('catalogLink', asSong(r).url)
+      else {
+        upload.set('catalogId', id)
+        if (r.catalogSource) upload.set('catalogSource', r.catalogSource)
+      }
       upload.set('title', r.title)
       upload.set('artist', r.artist)
     }
@@ -716,7 +741,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     const response = upload
       ? api<Song>('import', { method: 'POST', body: upload })
       : existing
-        ? send<Song>('songs/' + existing.id + '/retry', { acquire: canAcquire && !retrySource })
+        ? send<Song>('songs/' + existing.id + '/retry', { acquire: retrieve && !retrySource })
         : send<Song>('requests', { ...asSong(r), acquire })
     const commit = Promise.allSettled([requestTail.current, response]).then(([, result]) => {
       if (result.status === 'rejected') throw result.reason
@@ -873,7 +898,9 @@ function App({layout}: {layout?: LibraryLayout}) {
     const found = songs.find((s) => matchesVideo(s, r.externalId))
     const on = isPlaying(found)
     const submitting = busy.has(r.externalId)
-    const attach = !canAcquire && !canRetrySource(found) &&
+    const target = found ?? r
+    const attach = !canAcquire(target.externalId, target.catalogSource) &&
+      !canRetrySource(found) &&
       found?.status !== 'ready' && found?.status !== 'processing'
     const canJoin = found?.status === 'processing' && !upcoming.includes(found.id)
     return (
@@ -891,6 +918,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             {songTitle(r.title, on)}
             <Byline
               track={r}
+              catalog={catalogName(r.externalId, r.catalogSource)}
               listenedMs={searching ? found?.listenedMs : undefined}
               status={
                 found?.status === 'processing' &&
@@ -1018,7 +1046,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             </div>
             <div className="info">
               <strong>{s.title}</strong>
-              <Byline track={s} />
+              <Byline track={s} catalog={catalogName(s.externalId, s.catalogSource)} />
               {s.requestedExternalId && <small>Alternate recording</small>}
             </div>
           </button>
@@ -1050,7 +1078,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               <button className="btn compact" onClick={() => open({ type: 'import', song: s })}>
                 Attach audio
               </button>
-              {((s.externalId && canAcquire) || canRetrySource(s)) && (
+              {(canAcquire(s.externalId, s.catalogSource) || canRetrySource(s)) && (
                 <button
                   className="btn compact light"
                   onClick={() => open({ type: 'acquire', song: s })}
@@ -1131,7 +1159,8 @@ function App({layout}: {layout?: LibraryLayout}) {
             {knownLink.status === 'ready' ? (
               <div className="linkResult">
                 {online({
-                  externalId: linkVideo,
+                  externalId: resolved.externalId,
+                  catalogSource: resolved.catalogSource,
                   cover: knownLink.cover,
                   title: knownLink.title,
                   artist: knownLink.artist,
@@ -1143,13 +1172,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             )}
           </>
         )
-      if (!linkVideo)
-        return (
-          <Empty title="Paste a song or video link" icon={SquarePlay}>
-            <p>Choose a single song or video.</p>
-          </Empty>
-        )
-      if (localOnly && hosted)
+      if (!links)
         return (
           <Empty title="Search the library or import audio" icon={HardDrive}>
             <button className="btn" onClick={() => open({ type: 'import' })}>
@@ -1157,25 +1180,22 @@ function App({layout}: {layout?: LibraryLayout}) {
             </button>
           </Empty>
         )
-      if (localOnly)
+      if (!validLink)
         return (
-          <Empty title="Offline mode" icon={HardDrive}>
-            <button className="btn" onClick={() => open({ type: 'request', url: term })}>
-              Save link for later
-            </button>
+          <Empty title="Paste a song or video link" icon={SquarePlay}>
+            <p>Use an HTTPS link from a connected catalog.</p>
           </Empty>
         )
-      const match = results.find((r) => r.externalId === linkVideo)
       return (
         <>
-          <h1>{catalogSource(term) ? 'Video audio' : 'Song from the catalog'}</h1>
-          {match ? (
+          <h1>{resolved?.catalogSource === 'video' ? 'Video audio' : 'Song from the catalog'}</h1>
+          {resolved ? (
             <>
-              <div className="linkResult">{online(match)}</div>
-              {canAcquire && <button
+              <div className="linkResult">{online(resolved)}</div>
+              {canAcquire(resolved.externalId, resolved.catalogSource) && <button
                 className="btn compact"
-                disabled={busy.has(match.externalId)}
-                onClick={() => request(match, false)}
+                disabled={busy.has(resolved.externalId)}
+                onClick={() => request(resolved, false)}
               >
                 Save request only
               </button>}
@@ -1191,8 +1211,10 @@ function App({layout}: {layout?: LibraryLayout}) {
         <>
           <h1>Search results</h1>
           <div className="pills searchFilters">
-            {!localOnly &&
-              (['All', 'Library', 'Music catalog', 'Videos'] as const).map((a) => (
+            {(music || videos) &&
+              (['All', 'Library', 'Music catalog', 'Videos'] as const).filter((a) =>
+                (a !== 'Videos' || videos) && (a !== 'Music catalog' || music),
+              ).map((a) => (
                 <button
                   key={a}
                   aria-pressed={a === scope}
@@ -1207,7 +1229,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               change={(order) => navigate({ ...route, order }, 'push', true)}
             />
           </div>
-          {(localOnly || scope === 'Library' || scope === 'All') && (
+          {(searchLibrary || scope === 'All') && (
             <>
               <h2>In your library</h2>
               {filtered.length ? (
@@ -1217,7 +1239,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               )}
             </>
           )}
-          {!localOnly && scope !== 'Library' && (
+          {!searchLibrary && (
             <>
               <h2 className="sectionTitle">
                 {videoSearch ? 'Video audio' : 'Music catalog'}
@@ -1250,6 +1272,8 @@ function App({layout}: {layout?: LibraryLayout}) {
           upcoming={upcoming}
           row={row}
           online={online}
+          search={music || videos ? search : undefined}
+          importAudio={(track) => open({ type: 'import' }, track)}
           play={(first, order) => play(first, true, false, order)}
           append={appendPlaylist}
         />
@@ -1267,7 +1291,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               {recent.slice(0, 3).map((song) => row(song))}
             </section>
           )}
-          {!localOnly && (
+          {explore && (
             <section>
               <button className="titleLink" onClick={() => go('Explore')}>
                 Discover music
@@ -1284,7 +1308,7 @@ function App({layout}: {layout?: LibraryLayout}) {
           )}
         </>
       )
-    if (localOnly && page === 'Explore')
+    if (!explore && page === 'Explore')
       return (
         <Empty icon={HardDrive} title={hosted ? "Catalog unavailable" : "Offline mode"}>
           <button className="btn" onClick={() => go('Songs')}>
@@ -1297,7 +1321,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         <>
           <h1>Explore</h1>
           <div className="pills">
-            {['Suggestions', ...artists].map((p, i) => (
+            {['Suggestions', ...(music || videos ? artists : [])].map((p, i) => (
               <button
                 className={genre === (i ? p : '') ? 'chosen' : ''}
                 key={p}
@@ -1307,8 +1331,10 @@ function App({layout}: {layout?: LibraryLayout}) {
               </button>
             ))}
           </div>
-          <h2>{genre || 'Global top music videos'}</h2>
-          {resultsList(genre ? results : suggested)}
+          <h2>{genre || (charts ? 'Global chart' : 'Search by artist')}</h2>
+          {genre || charts
+            ? resultsList(genre ? results : suggested)
+            : <p className="quiet">Choose an artist above or search for a song.</p>}
         </>
       )
     if (page === 'Requests')
@@ -1413,7 +1439,6 @@ function App({layout}: {layout?: LibraryLayout}) {
       <Queue
         key={chartKey}
         localOnly={localOnly}
-        canAcquire={canAcquire}
         view={route.queue!}
         changeView={(view) => navigate({ ...route, queue: view }, 'replace')}
         active={active}
@@ -1450,7 +1475,8 @@ function App({layout}: {layout?: LibraryLayout}) {
           tryFix={tryFix}
           key={modal.type + (route.dialog?.id ?? '')}
           localOnly={localOnly}
-          canAcquire={canAcquire}
+          catalog={catalog}
+          importPreset={importPreset}
           hosted={hosted}
           modal={modal}
           open={open}
@@ -1476,13 +1502,13 @@ function App({layout}: {layout?: LibraryLayout}) {
       <Search />
       <input
         placeholder={
-          hosted && localOnly ? 'Search songs and artists' : narrow
+          !links ? 'Search songs and artists' : narrow
             ? 'Search or paste a song link'
             : 'Search songs, artists or paste a song link'
         }
         ref={input}
         value={q}
-        aria-label={hosted && localOnly ? 'Search songs and artists' : 'Search songs, artists or paste a song link'}
+        aria-label={links ? 'Search songs, artists or paste a song link' : 'Search songs and artists'}
         maxLength={1024}
         onChange={(e) => search(e.target.value)}
       />
@@ -1560,7 +1586,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         </button>
         <nav>
           {tabs.map(([dest, Icon], i) =>
-            localOnly && dest === 'Explore' ? null : (
+            !explore && dest === 'Explore' ? null : (
               <div key={dest}>
                 {i === 3 && <div className="navLabel">Your library</div>}
                 {dest === 'Crno-bijeli svijet' && (

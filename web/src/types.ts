@@ -1,5 +1,5 @@
 export type Retry = {
-  provider: 'video' | 'music' | 'lrclib' | 'astra'
+  provider: string
   retryAt: number
   attempt: number
 }

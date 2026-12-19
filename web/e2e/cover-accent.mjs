@@ -8,7 +8,7 @@ const bundle = path.resolve(process.env.BUNDLE || path.join(import.meta.dirname,
 const origin = 'http://127.0.0.1:53294'
 const tracks = ['red', 'blue', 'broken', 'red', null, 'slow', 'blue'].map((color, i) => ({
   id: 's' + i,
-  externalId: 'fx' + String(i).padStart(9, '0'),
+  externalId: 'fx-' + i,
   title: 'Fixture ' + i,
   artist: 'Sample Artist',
   album: 'Album',
@@ -24,10 +24,10 @@ const tracks = ['red', 'blue', 'broken', 'red', null, 'slow', 'blue'].map((color
   stage: 'Ready',
   error: null,
 }))
-// Match by video ID even when titles or covers differ. The exact-title
-// duplicate has a different video ID and must remain unhighlighted.
+// Match by recording ID even when titles or covers differ. The exact-title
+// duplicate has a different recording ID and must remain unhighlighted.
 const searchResults = [6, 0, 6].map((i, index) => ({
-  externalId: index === 2 ? 'other000006' : tracks[i].externalId,
+  externalId: index === 2 ? 'other-6' : tracks[i].externalId,
   title: index === 2 ? tracks[i].title : 'Fixture video ' + i,
   artist: tracks[i].artist,
   cover: tracks[i === 6 ? 0 : 6].cover,

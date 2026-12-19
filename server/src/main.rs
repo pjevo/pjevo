@@ -30,7 +30,6 @@ use serde_json::{Value, json};
 use std::{env, fs, path::PathBuf};
 use tokio::{io::AsyncWriteExt, process::Command};
 use tower_http::services::{ServeDir, ServeFile};
-use url::Url;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -40,6 +39,11 @@ async fn main() -> anyhow::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [] => {}
+        [cmd] if cmd == "check-providers" => {
+            providers::validate()?;
+            providers::check_registry()?;
+            return Ok(());
+        }
         [cmd, id] if cmd == "analyze-vocals" => {
             println!("{}", vocals::analyze_one(&data, id).await?);
             return Ok(());
@@ -63,7 +67,7 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         _ => anyhow::bail!(
-            "Usage: pjevo [analyze-vocals SONG_ID | repair-lead SONG_ID SECONDS | repair-catalog SONG_ID [--queued JOB_ID]]"
+            "Usage: pjevo [check-providers | analyze-vocals SONG_ID | repair-lead SONG_ID SECONDS | repair-catalog SONG_ID [--queued JOB_ID]]"
         ),
     }
     let port = env::var("PORT")
@@ -73,6 +77,7 @@ async fn main() -> anyhow::Result<()> {
     let port = socket.local_addr()?.port();
     let policy = origin::Policy::new(port)?;
     providers::validate()?;
+    providers::initialize().await?;
     blob::endpoint()?;
     let app = Library::open(&data)?;
     let routes = Router::new()
@@ -202,7 +207,7 @@ async fn health(State(app): State<App>) -> Json<Value> {
         "hosted": providers::hosted(),
         "provider": providers::config(),
         "astra": providers::astra_enabled(),
-        "lrclib": worker::lrclib(),
+        "importLyrics": worker::import_lyrics(),
         "transcribe": worker::transcribe(),
         "version": env!("CARGO_PKG_VERSION"),
         "modelWorkers": app.models.status(),
@@ -218,6 +223,19 @@ fn require_provider() -> Result<()> {
     }
     Ok(())
 }
+fn require_audio(song: &Song) -> Result<()> {
+    let surface = providers::surface(song.catalog_source.as_deref() == Some("video"));
+    if !song
+        .external_id
+        .as_deref()
+        .is_some_and(|id| providers::can_acquire(id, surface))
+    {
+        return Err(ApiError::bad(
+            "Audio unavailable for this recording. Attach audio instead.",
+        ));
+    }
+    Ok(())
+}
 fn visible_song(mut song: Song) -> Song {
     if song
         .cover
@@ -227,7 +245,7 @@ fn visible_song(mut song: Song) -> Song {
         song.cover = song
             .external_id
             .as_deref()
-            .filter(|id| providers::enabled() && id.len() == 11 && valid_id(id))
+            .filter(|id| providers::enabled() && providers::valid_external_id(id))
             .map(providers::cover);
     }
     song
@@ -470,8 +488,10 @@ async fn retry(
     let c = conn.transaction()?;
     let mut d = find(&c, &id)?.context("Song not found")?;
     let acquire = input.is_some_and(|Json(s)| s.acquire);
-    if acquire || !worker::has_audio_source(&app.dir.join(&id)) {
+    let missing_source = !worker::has_audio_source(&app.dir.join(&id));
+    if acquire || missing_source {
         require_provider()?;
+        require_audio(&d.song)?;
     }
     match d.song.status.as_str() {
         "requested" if !acquire => {
@@ -488,7 +508,7 @@ async fn retry(
     }
     // Retrying a failed local attachment does not turn its existing source
     // into an authorized catalog acquisition.
-    if acquire && d.song.external_id.is_some() && !worker::has_audio_source(&app.dir.join(&id)) {
+    if acquire && missing_source {
         c.execute("INSERT OR IGNORE INTO acquisition(id) VALUES (?)", [&id])?;
     }
     accounts::request(&c, &id)?;
@@ -502,50 +522,43 @@ async fn retry(
 const CATALOG_LINK_ERROR: &str =
     "Paste an HTTPS link to a single song or video from the connected catalog";
 
-fn parse_catalog_link(raw: &str) -> Option<(String, bool)> {
-    let raw = raw.trim();
-    if !raw.get(..8)?.eq_ignore_ascii_case("https://")
-        || raw.contains('\\')
-        || raw.chars().any(char::is_control)
-    {
-        return None;
+async fn resolve_link(app: &App, raw: &str) -> Result<Value> {
+    let url = raw.trim();
+    if !providers::can_resolve(url) {
+        return Err(ApiError::bad(CATALOG_LINK_ERROR));
     }
-    let url = Url::parse(raw).ok()?;
-    if url.scheme() != "https"
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
-    let host = url.host_str()?;
-    let path = url.path().strip_suffix('/').unwrap_or(url.path());
-    let mut ids = url.query_pairs().filter(|(k, _)| k == "v");
-    let links = providers::links();
-    let music = host.strip_prefix("music.") == Some(links.domain.as_str());
-    let video = host == links.domain
-        || host
-            .strip_prefix("www.")
-            .or_else(|| host.strip_prefix("m."))
-            == Some(links.domain.as_str());
-    let id = if links.short_domain.as_deref() == Some(host) {
-        path.strip_prefix('/')?.to_owned()
-    } else if (music || video) && path == "/watch" {
-        ids.next()?.1.into_owned()
-    } else if video {
-        let (kind, id) = path.strip_prefix('/')?.split_once('/')?;
-        if !matches!(kind, "shorts" | "live" | "embed")
-            || (kind == "embed" && matches!(id, "videoseries" | "live_stream"))
-        {
-            return None;
+    let _slot = app.search.acquire().await?;
+    let out = providers::request(app, "resolve", &json!({"url":url}), 22)
+        .await
+        .map_err(ApiError::external)?;
+    let mut rows = search_rows(&out, false)?;
+    rows.pop().ok_or_else(|| ApiError::bad(CATALOG_LINK_ERROR))
+}
+
+// Only registered plugins interpret external links. A search result already
+// carries its canonical identity, so requesting it requires no second lookup.
+async fn recording(
+    app: &App,
+    url: Option<String>,
+    id: Option<String>,
+    source: Option<String>,
+) -> Result<(String, bool)> {
+    match (url, id, source.as_deref()) {
+        (Some(url), None, None) => {
+            let row = resolve_link(app, &url).await?;
+            Ok((
+                row["externalId"]
+                    .as_str()
+                    .context(CATALOG_LINK_ERROR)?
+                    .into(),
+                row["catalogSource"] == "video",
+            ))
         }
-        id.to_owned()
-    } else {
-        return None;
-    };
-    // A mix or playlist parameter does not change the selected recording.
-    // Reject ambiguous links with a second video ID.
-    (ids.next().is_none() && valid_id(&id) && id.len() == 11).then_some((id, !music))
+        (None, Some(id), None | Some("music" | "video")) if providers::valid_external_id(&id) => {
+            Ok((id, source.as_deref() == Some("video")))
+        }
+        _ => Err(ApiError::bad(CATALOG_LINK_ERROR)),
+    }
 }
 fn clean(v: Option<String>) -> Option<String> {
     v.map(|s| {
@@ -558,8 +571,11 @@ fn clean(v: Option<String>) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct NewRequest {
-    url: String,
+    url: Option<String>,
+    external_id: Option<String>,
+    catalog_source: Option<String>,
     title: Option<String>,
     artist: Option<String>,
     duration: Option<f64>,
@@ -568,7 +584,7 @@ struct NewRequest {
 }
 async fn artwork(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
     require_provider()?;
-    if id.len() != 11 || !valid_id(&id) {
+    if !providers::valid_external_id(&id) {
         return Err(ApiError::not_found());
     }
     let image = providers::artwork(&app, &id)
@@ -584,12 +600,12 @@ async fn artwork(State(app): State<App>, Path(id): Path<String>) -> Result<Respo
 
 async fn request(State(app): State<App>, body: Incoming<NewRequest>) -> Result<Json<Song>> {
     let Json(p) = body?;
-    let (id, regular) = parse_catalog_link(&p.url).context(CATALOG_LINK_ERROR)?;
     let title = clean(p.title);
     let artist = clean(p.artist);
     if p.acquire || providers::hosted() {
         require_provider()?;
     }
+    let (id, regular) = recording(&app, p.url, p.external_id, p.catalog_source).await?;
     let mut conn = app.conn.lock().unwrap();
     let c = conn.transaction()?;
     let mut d = if let Some(mut d) = find_video(&c, &id)? {
@@ -618,6 +634,7 @@ async fn request(State(app): State<App>, body: Incoming<NewRequest>) -> Result<J
         d.song.duration = duration;
     }
     if p.acquire {
+        require_audio(&d.song)?;
         accounts::request(&c, &d.song.id)?;
         c.execute(
             "INSERT OR IGNORE INTO acquisition(id) VALUES (?)",
@@ -645,12 +662,13 @@ fn search_rows(bytes: &[u8], regular: bool) -> Result<Vec<Value>> {
     rows.retain(|row| {
         row["externalId"]
             .as_str()
-            .is_some_and(|id| id.len() == 11 && valid_id(id))
+            .is_some_and(providers::valid_external_id)
             && row["title"].is_string()
             && row["artist"].is_string()
     });
     rows.truncate(100);
     for row in &mut rows {
+        let is_video = regular || row["catalogSource"] == "video";
         let cover = providers::cover(row["externalId"].as_str().unwrap());
         if let Some(fields) = row.as_object_mut() {
             fields.retain(|key, _| {
@@ -661,7 +679,7 @@ fn search_rows(bytes: &[u8], regular: bool) -> Result<Vec<Value>> {
             });
         }
         row["cover"] = json!(cover);
-        if regular {
+        if is_video {
             row["catalogSource"] = json!("video");
         }
     }
@@ -672,35 +690,21 @@ async fn search(State(app): State<App>, Query(search): Query<Search>) -> Result<
     let Some(q) = clean(Some(search.q.clone())) else {
         return Ok(Json(json!([])));
     };
+    if q.contains("://") {
+        return Ok(Json(Value::Array(vec![
+            resolve_link(&app, &search.q).await?,
+        ])));
+    }
+    if q.chars().count() > 150 {
+        return Err(ApiError::bad("Use a search term up to 150 characters"));
+    }
     let _slot = app.search.acquire().await?;
-    let (operation, body, regular, wanted) = if q.contains("://") {
-        let (id, regular) = parse_catalog_link(&search.q).context(CATALOG_LINK_ERROR)?;
-        (
-            "resolve",
-            json!({"externalId":id, "surface":providers::surface(regular)}),
-            regular,
-            Some(id),
-        )
-    } else {
-        if q.chars().count() > 150 {
-            return Err(ApiError::bad("Use a search term up to 150 characters"));
-        }
-        let regular = search.source.as_deref() == Some("video");
-        (
-            "search",
-            json!({"q":q, "surface":providers::surface(regular)}),
-            regular,
-            None,
-        )
-    };
-    let out = providers::request(&app, operation, &body, 22)
+    let regular = search.source.as_deref() == Some("video");
+    let body = json!({"q":q,"surface":providers::surface(regular)});
+    let out = providers::request(&app, "search", &body, 22)
         .await
         .map_err(ApiError::external)?;
-    let mut rows = search_rows(&out, regular)?;
-    if let Some(id) = wanted {
-        rows.retain(|row| row["externalId"] == id);
-    }
-    Ok(Json(Value::Array(rows)))
+    Ok(Json(Value::Array(search_rows(&out, regular)?)))
 }
 async fn review(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
     if !providers::astra_enabled() {
@@ -822,7 +826,7 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
     let (mut title, mut artist, mut file_title, mut request_id) = (None, None, None, None);
     use sha2::{Digest, Sha256};
     let mut fingerprint = accounts::owner().map(|_| Sha256::new());
-    let mut catalog_link = None;
+    let (mut link, mut catalog_id, mut catalog_source) = (None, None, None);
     while let Some(mut f) = form.next_field().await? {
         let field = f.name().unwrap_or("").to_string();
         match field.as_str() {
@@ -861,7 +865,8 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
                     return Err(ApiError::bad("The selected file is empty"));
                 }
             }
-            "title" | "artist" | "requestId" | "catalogLink" | "lyrics" => {
+            "title" | "artist" | "requestId" | "catalogLink" | "catalogId" | "catalogSource"
+            | "lyrics" => {
                 let mut bytes = Vec::new();
                 while let Some(chunk) = f.chunk().await? {
                     if bytes.len() + chunk.len()
@@ -876,9 +881,9 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
                     "title" => title = clean(Some(s)),
                     "artist" => artist = clean(Some(s)),
                     "requestId" => request_id = clean(Some(s)),
-                    "catalogLink" => {
-                        catalog_link = Some(parse_catalog_link(&s).context(CATALOG_LINK_ERROR)?)
-                    }
+                    "catalogLink" => link = Some(s),
+                    "catalogId" => catalog_id = Some(s),
+                    "catalogSource" => catalog_source = Some(s),
                     _ => {
                         if !s.trim().is_empty() {
                             if worker::parse_lrc(&s, 86400.).is_empty() {
@@ -897,6 +902,11 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
     if !worker::has_audio_source(&staging.0) {
         return Err(ApiError::bad("Choose an audio file"));
     }
+    let catalog_link = if link.is_some() || catalog_id.is_some() || catalog_source.is_some() {
+        Some(recording(&app, link, catalog_id, catalog_source).await?)
+    } else {
+        None
+    };
     let mut conn = app.conn.lock().unwrap();
     let c = conn.transaction()?;
     // Plain imports have no provider identifier. Fingerprint the stream once
@@ -1227,52 +1237,8 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn ids() {
-        assert_eq!(
-            parse_catalog_link("https://music.catalog.example/watch?v=abcdefghijk&list=42"),
-            Some(("abcdefghijk".into(), false))
-        );
-        for value in [
-            "https://short.example/abcdefghijk?si=x",
-            "https://www.catalog.example/watch?v=abcdefghijk",
-            "https://catalog.example/watch?list=RDabc&v=abcdefghijk&start_radio=1",
-            "https://m.catalog.example/watch?v=abcdefghijk&t=60",
-            "https://www.catalog.example/shorts/abcdefghijk/?si=foo",
-            "https://catalog.example/embed/abcdefghijk?list=123",
-            "https://m.catalog.example/live/abcdefghijk#t=60",
-        ] {
-            assert_eq!(
-                parse_catalog_link(value),
-                Some(("abcdefghijk".into(), true))
-            );
-        }
-        assert_eq!(
-            parse_catalog_link("https://short.example/-B_12gHIJ8Z"),
-            Some(("-B_12gHIJ8Z".into(), true))
-        );
-        for value in [
-            "http://music.catalog.example/watch?v=abcdefghijk",
-            "https://www.catalog.example.attacker.test/watch?v=abcdefghijk",
-            "https://short.example/abcdefghijk@evil.com/abc",
-            "https://short.example/../../etc",
-            "https://catalog.example/watch?v=abc",
-            "https://catalog.example/watch?v=abcdefghi.j",
-            "https://catalog.example/watch?v=abcdefghijk&v=lmnopqrstuv",
-            "https://catalog.example/playlist?list=abcdefghijk",
-            "https://catalog.example/shorts/abcdefghijk/other",
-            "https://short.example/abcdefghijk?v=lmnopqrstuv",
-            "https://www.catalog.example/embed/videoseries?list=abcdefghijk",
-            "https://m.catalog.example:8080/watch?v=abcdefghijk",
-            "https://example.com@catalog.example/watch?v=abcdefghijk",
-            "file:///etc/passwd",
-            "https://www.catalog.example@127.0.0.1/watch?v=abcdefghijk",
-        ] {
-            assert!(parse_catalog_link(value).is_none(), "{value}");
-        }
-    }
-    #[test]
     fn source_is_attached_to_search_results_without_changing_popularity() {
-        let payload = br#"[{"externalId":"abcdefghijk","title":"Clip","artist":"Artist","viewCount":123,"countKind":"views"},{"externalId":"invalid","title":"Bad","artist":"Artist"}]"#;
+        let payload = br#"[{"externalId":"abcdefghijk","title":"Clip","artist":"Artist","viewCount":123,"countKind":"views"},{"externalId":"bad/id","title":"Bad","artist":"Artist"}]"#;
         let regular = search_rows(payload, true).unwrap();
         assert_eq!(regular.len(), 1);
         assert_eq!(regular[0]["catalogSource"], "video");
@@ -1291,11 +1257,9 @@ mod tests {
             let app = Library::open(&folder.0)?;
             let body = |regular| {
                 Ok(Json(NewRequest {
-                    url: if regular {
-                        format!("https://catalog.example/shorts/{id}?list=RD{id}")
-                    } else {
-                        format!("https://music.catalog.example/watch?v={id}")
-                    },
+                    url: None,
+                    external_id: Some(id.to_string()),
+                    catalog_source: Some(providers::surface(regular).to_owned()),
                     title: Some("Fixture".into()),
                     artist: None,
                     duration: None,

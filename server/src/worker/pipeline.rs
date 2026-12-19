@@ -25,7 +25,7 @@ pub(crate) fn eligible_download(app: &Library, song: &Song) -> bool {
         && song
             .external_id
             .as_deref()
-            .is_some_and(|v| v.len() == 11 && valid_id(v))
+            .is_some_and(crate::providers::valid_external_id)
         && !app.dir.join(&song.id).join("source").is_file()
 }
 

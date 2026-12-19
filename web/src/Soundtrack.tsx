@@ -1,6 +1,8 @@
-import { ListPlus, Play } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { FolderUp, ListPlus, Music2, Play, Search } from 'lucide-react'
+import { Fragment, useState, type ReactNode } from 'react'
 import type { SearchResult, Song } from './types'
+import { runtime } from './api'
+import { soundtrackLookup } from './playlists/recordings'
 import soundtrack from './playlists/crno-bijeli-svijet.json'
 
 type Props = {
@@ -10,6 +12,8 @@ type Props = {
   upcoming: string[]
   row: (song: Song) => ReactNode
   online: (track: SearchResult) => ReactNode
+  search?: (term: string) => void
+  importAudio: (track: Pick<Song, 'title' | 'artist'>) => void
   play: (first: Song, order: string[]) => void
   append: (ids: string[]) => void
 }
@@ -25,23 +29,53 @@ const seasons = [1, 2, 3, 4].map((n) => ({
 const filters = ['All', 'Ready', 'Episode titles'] as const
 
 export default function Soundtrack({
-  title, songs, activeId, upcoming, row, online, play, append,
+  title, songs, activeId, upcoming, row, online, search, importAudio, play, append,
 }: Props) {
   const [filter, setFilter] = useState<(typeof filters)[number]>('All')
-  const byVideo = new Map(songs.map((s) => [s.externalId, s]))
-  for (const song of songs) {
-    if (song.requestedExternalId) byVideo.set(song.requestedExternalId, song)
-  }
-  const groups = filter === 'Episode titles' ? seasons : soundtrack
+  const lookup = soundtrackLookup(songs)
+  const groups = (filter === 'Episode titles' ? seasons : soundtrack).map(({ name, tracks }) => ({
+    name,
+    tracks: tracks.map((track) => ({ track, ...lookup(track) })),
+  }))
   const tracks = groups.flatMap((group) => group.tracks)
-  const available = tracks
-    .map((track) => byVideo.get(track.externalId))
-    .filter((song): song is Song => song?.status === 'ready')
+  const ready = new Map<string, Song>()
+  for (const { song } of tracks) {
+    if (song?.status === 'ready') ready.set(song.id, song)
+  }
+  const available = [...ready.values()]
   const ids = available.map((song) => song.id)
   const additions = ids.filter((id) => id !== activeId && !upcoming.includes(id))
   const minutes = Math.round(
-    tracks.reduce((n, t) => n + (byVideo.get(t.externalId)?.duration || t.duration), 0) / 60,
+    tracks.reduce((n, { track, song }) => n + (song?.duration || track.duration), 0) / 60,
   )
+  function render({ track, song, recording }: (typeof tracks)[number]) {
+    if (song && (song.status === 'ready' || !recording)) return row(song)
+    const { title, artist, duration } = track
+    if (recording) return online({ ...recording, title, artist, duration, cover: song?.cover ?? null })
+    return (
+      <div className="songRow">
+        <div className="rowTitle grow">
+          <div className="thumb">
+            <span className="art fallback"><Music2 size={26} /></span>
+          </div>
+          <div className="info">
+            <strong>{title}</strong>
+            <small>{artist}</small>
+          </div>
+        </div>
+        <span className="time">{runtime(duration)}</span>
+        {search ? (
+          <button className="btn compact" onClick={() => search(title + ' ' + artist)}>
+            <Search /> Search
+          </button>
+        ) : (
+          <button className="btn compact" onClick={() => importAudio({ title, artist })}>
+            <FolderUp /> Import audio
+          </button>
+        )}
+      </div>
+    )
+  }
   return (
     <>
       <h1>{title}</h1>
@@ -83,18 +117,12 @@ export default function Soundtrack({
       {filter === 'Ready' && !available.length && (
         <p className="quiet">Songs will appear here as they finish processing.</p>
       )}
-      {filter === 'Ready' ? available.map(row) : groups.map((group) => (
+      {filter === 'Ready' ? available.map((song) => row(song)) : groups.map((group) => (
         <section key={group.name}>
           <h2 className="sectionTitle">{group.name}</h2>
-          {group.tracks.map((track) => {
-            const song = byVideo.get(track.externalId)
-            if (song?.status === 'ready') return row(song)
-            return online({
-              ...track,
-              catalogSource: track.catalogSource === 'video' ? 'video' : undefined,
-              cover: song?.cover ?? null,
-            })
-          })}
+          {group.tracks.map((entry) => (
+            <Fragment key={entry.track.ref}>{render(entry)}</Fragment>
+          ))}
         </section>
       ))}
     </>

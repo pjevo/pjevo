@@ -28,7 +28,7 @@ import {
   ListX,
 } from 'lucide-react'
 import { canRetrySource, matchesVideo, runtime } from './api'
-import { catalogImageCors } from './provider'
+import { canAcquire, catalogImageCors, catalogName } from './provider'
 import type { Action } from './useUpNext'
 import { useSuggestions, type Suggestion as QueueSuggestion } from './useSuggestions'
 import { queueStatus } from './Preparation'
@@ -51,7 +51,6 @@ type Props = {
   library: Song[]
   embedded: boolean
   localOnly: boolean
-  canAcquire: boolean
   playing: boolean
   busy: ReadonlySet<string>
   notice: string
@@ -93,7 +92,6 @@ export default function Queue({
   library,
   embedded,
   localOnly,
-  canAcquire,
   playing,
   busy,
   notice,
@@ -303,7 +301,8 @@ export default function Queue({
       local?.status !== 'ready' &&
       (requestError || (failed && (local.error || 'Preparation failed')))
     function buttonState() {
-      const attach = !canAcquire && !canRetrySource(local)
+      const target = local ?? s
+      const attach = !canAcquire(target.externalId, target.catalogSource) && !canRetrySource(local)
       if (pending) return { label: attach ? 'Uploading…' : 'Requesting…', Icon: LoaderCircle, locked: true }
       if (attach && externalId && local?.status !== 'ready' && !processing)
         return { label: 'Attach audio', Icon: FolderUp, locked: false }
@@ -350,7 +349,11 @@ export default function Queue({
                 {hint}
               </small>
             ) : (
-              <Byline track={s} listenedMs={search ? local?.listenedMs : undefined} />
+              <Byline
+                track={s}
+                catalog={s.source === 'catalog' ? catalogName(externalId, s.catalogSource) : undefined}
+                listenedMs={search ? local?.listenedMs : undefined}
+              />
             )}
           </span>
         </Title>

@@ -10,9 +10,10 @@ const manifest = {
   protocolVersion: 1,
   capabilities: ['search', 'resolve', 'charts'],
   surfaces: ['video', 'music'],
+  domains: ['tunes.example'],
 }
 const video = {
-  externalId: '123456789ab',
+  externalId: 'demo~clip_4',
   title: 'Song',
   artist: 'Artist',
   duration: 123,
@@ -62,11 +63,12 @@ test('only an explicitly configured service enables hosted acquisition', () => {
 test('service keeps the same-origin API contract and disabled performs no fetch', async (t) => {
   configureProvider({ mode: 'service' })
   const request = t.mock.method(globalThis, 'fetch', async () => Response.json([video]))
-  const signal = new AbortController().signal
-  assert.deepEqual(await catalogSearch(params, signal), [video])
+  const controller = new AbortController()
+  assert.deepEqual(await catalogSearch(params, controller.signal), [video])
   const [url, options] = request.mock.calls[0].arguments
   assert.equal(url, '/api/search?q=a+%26+b&source=video')
-  assert.equal(options.signal, signal)
+  controller.abort()
+  assert.ok(options.signal.aborted)
   configureProvider({ mode: 'disabled' })
   assert.deepEqual(await catalogSearch(params), [])
   assert.equal(request.mock.callCount(), 1)
@@ -89,25 +91,31 @@ test('search and charts use advertised surfaces and only send the expected field
   ])
 })
 
-test('resolve strips sharing parameters and accepts only the requested recording', async (t) => {
-  const calls = provider(t, manifest, video, [{ ...video, externalId: 'other123456' }])
+test('browser-only resolve requires a manifest domain and uses the returned surface', async (t) => {
+  const calls = provider(t, manifest, { ...video, surface: 'video' }, [video, video])
   const resolve = (q) => catalogSearch(new URLSearchParams({ q }))
-  await assert.rejects(resolve('https://other.example/watch?v=' + video.externalId), /single video/)
-  assert.deepEqual(await resolve('https://short.example/' + video.externalId + '?si=private'), [
+  const link = 'https://tunes.example/a?piece=favorite'
+  await assert.rejects(resolve('https://other.example/song'), /HTTPS link/)
+  assert.deepEqual(await resolve(link), [
     { ...video, catalogSource: 'video' },
   ])
-  const music = 'https://music.catalog.example/watch?v=' + video.externalId
-  assert.deepEqual(await resolve(music + '&list=private'), [])
+  await assert.rejects(resolve(link), /single recording/)
   assert.deepEqual(calls, [
     origin + '/v1/manifest',
-    origin + '/v1/resolve?url=' + encodeURIComponent('https://www.catalog.example/watch?v=' + video.externalId),
-    origin + '/v1/resolve?url=' + encodeURIComponent(music),
+    origin + '/v1/resolve?url=' + encodeURIComponent(link),
+    origin + '/v1/resolve?url=' + encodeURIComponent(link),
   ])
+})
+
+test('a browser catalog without domains cannot receive a pasted URL', async (t) => {
+  const calls = provider(t, { ...manifest, domains: undefined })
+  await assert.rejects(catalogSearch(new URLSearchParams({ q: 'https://tunes.example/a' })), /HTTPS/)
+  assert.deepEqual(calls, [origin + '/v1/manifest'])
 })
 
 test('normalizes DTOs, discards untrusted URLs and rejects malformed or duplicate recordings', async (t) => {
   const cover = origin + '/artwork/abc.jpg'
-  const external = { externalId: 'abcdefg_123', title: 'Song', artist: 'Artist', surface: 'video' }
+  const external = { externalId: 'abc-3', title: 'Song', artist: 'Artist', surface: 'video' }
   const unsafe = [
     'https://other.example/art',
     'http://catalog.example/art',
@@ -125,7 +133,7 @@ test('normalizes DTOs, discards untrusted URLs and rejects malformed or duplicat
     { ...external, cover, viewCount: 123, countKind: 'views', audio: origin + '/untrusted' },
     { ...video, catalogSource: 'video' },
     { ...video, title: 'Duplicate' },
-    ...unsafe.map((cover, i) => ({ ...video, externalId: 'abcde_1234' + i, cover, viewCount: -1 })),
+    ...unsafe.map((cover, i) => ({ ...video, externalId: 'abc_' + i, cover, viewCount: -1 })),
   ])
   const rows = await catalogSearch(params)
   assert.deepEqual(rows[0], {

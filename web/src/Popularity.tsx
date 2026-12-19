@@ -80,16 +80,18 @@ export function SearchSort({
 export function Byline({
   track,
   status,
+  catalog,
   listenedMs,
 }: {
   track: Track & { artist: string }
   status?: string
+  catalog?: string
   listenedMs?: number
 }) {
   const count = label(track) ?? localTime(listenedMs)
   return (
-    <small className="songByline" title={status}>
-      <span>{status ? status.replace(/^About /, '') : track.artist}</span>
+    <small className="songByline" title={status ?? catalog}>
+      <span>{status ? status.replace(/^About /, '') : track.artist + (catalog ? ' · ' + catalog : '')}</span>
       {count && <span> · {count}</span>}
     </small>
   )

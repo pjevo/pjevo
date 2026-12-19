@@ -178,7 +178,7 @@ pub fn stage(data: &FsPath, id: &str, queued: Option<&str>, input: impl Read) ->
         anyhow::anyhow!("Expected one JSON object with externalId, lyrics and credit on stdin")
     })?;
     ensure!(
-        valid_id(&input.external_id) && input.external_id.len() == 11,
+        crate::providers::valid_external_id(&input.external_id),
         "Invalid external ID"
     );
     ensure!(

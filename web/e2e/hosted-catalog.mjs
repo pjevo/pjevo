@@ -12,11 +12,12 @@ const track = (externalId, title) => ({
   title,
   artist: 'Fixture',
   duration: 123,
-  cover: 'https://images.example/vi/' + externalId + '/default.jpg',
+  cover: 'https://images.example/cover/' + externalId + '.jpg',
 })
-const chart = track('hostChart01', 'Hosted chart')
-const music = track('musicTest01', 'Hosted result')
-const video = track('queueTrack1', 'Queue result')
+const chart = track('chart', 'Hosted chart')
+const music = track('library~song-5', 'Hosted result')
+const video = track('queue-23', 'Queue result')
+const share = 'https://tracks.example/clip?record=23'
 const queued = {
   id: 'imported',
   externalId: music.externalId,
@@ -58,11 +59,11 @@ async function run(browser, mode) {
     localStorage.setItem('pjevo.chart-v2', JSON.stringify({
       at: Date.now(),
       list: [{
-        externalId: 'staleSong01',
+        externalId: 'stale',
         title: 'Stale chart',
         artist: 'Fixture',
         duration: 100,
-        cover: 'https://images.example/vi/staleSong01/default.jpg',
+        cover: 'https://images.example/cover/stale.jpg',
       }],
     }))
     // Playwright may omit multipart file bytes in network events. Check the original body too.
@@ -128,6 +129,7 @@ async function run(browser, mode) {
           protocolVersion: 1,
           capabilities: ['search', 'resolve', 'charts'],
           surfaces: ['video', 'music'],
+          domains: ['tracks.example'],
         })
       if (p === '/v1/charts' && searchParams.get('surface') === 'music')
         return respond({ items: [chart] })
@@ -135,9 +137,8 @@ async function run(browser, mode) {
         if (searchParams.get('q') === 'Fixture') return respond([music])
         if (searchParams.get('q') === 'broken') return respond({ error: 'Offline' }, 503)
       }
-      if (p === '/v1/resolve' &&
-          searchParams.get('url') === 'https://www.catalog.example/watch?v=' + video.externalId)
-        return respond(video)
+      if (p === '/v1/resolve' && searchParams.get('url') === share)
+        return respond({ ...video, surface: 'video' })
     }
     // Includes Pjevo search/acquisition, external artwork hosts and disabled provider calls.
     errors.push(req.method() + ' ' + req.url())
@@ -180,14 +181,14 @@ async function run(browser, mode) {
       assert.equal(page.url(), resultsURL)
       assert.deepEqual(await page.evaluate(() => window.uploads), [{
         file: { name: 'fixture.wav', size: wav.length },
-        catalogLink: 'https://music.catalog.example/watch?v=' + music.externalId,
+        catalogId: music.externalId,
         title: music.title,
         artist: music.artist,
       }])
       await button('Play queue').click()
       await page.locator('.sq-up .sq-song b').filter({ hasText: music.title }).waitFor()
       const field = await openQueueSearch()
-      await field.fill('https://short.example/' + video.externalId + '?si=private')
+      await field.fill(share)
       const pane = page.locator('.sq-search-pane')
       await pane.getByText(video.title, { exact: true }).waitFor()
       await pane.getByRole('button', { name: /Attach audio/i }).waitFor()
