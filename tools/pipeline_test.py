@@ -872,7 +872,10 @@ class Pipeline(PipelineFixture):
         self.assertLess(rows[4]["etaSeconds"], rows[1]["etaSeconds"])
         self.api("songs/" + songs[0]["id"] + "/prioritize", {}, 400)
         (self.root / "allow-4").touch()
-        rows = self.until(lambda r: r[3]["status"] == "failed" and r[5].get("hasSource"))
+        # The server reports Reading audio before the probe process starts.
+        # Wait for the blocked probe as well as the independent downloads.
+        rows = self.until(lambda r: r[3]["status"] == "failed" and r[5].get("hasSource")
+                          and len(events("decode")) >= 2)
         self.assertTrue(rows[3]["error"])
         self.assertNotIn("Private provider diagnostic", rows[3]["error"])
         self.assertFalse(rows[4]["hasDecoded"])

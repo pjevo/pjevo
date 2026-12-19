@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import requests
 import soundfile as sf
 
-from workers import remote, transfer
+from workers import acquisition, remote, transfer
 
 BLOCK = 8 * 1024**2
 STEMS = ("original", "lead", "backing", "instrumental")
@@ -114,7 +114,8 @@ async def recording_tags(folder):
 
 
 class Attempt:
-    def __init__(self, client, models, job):
+    def __init__(self, client, models, job, providers=None):
+        self.providers = providers or {}
         for key in ("id", "attempt"):
             transfer.check(re.fullmatch("[a-f0-9]{32}", job[key]))
         self.base = job["id"] + "/" + job["attempt"] + "/"
@@ -154,12 +155,23 @@ class Attempt:
     async def process(self, folder):
         sheet = self.job.get("sheet") or {}
         repair = self.job.get("repair")
-        expected = set(STEMS) if repair else {"source"}
+        request = self.job.get("acquire")
+        expected = set(STEMS) if repair else (set() if request else {"source"})
+        transfer.check(not (repair and request))
         transfer.check(set(self.job["inputs"]) == expected)
         files = {}
         for name, size in self.job["inputs"].items():
             dest = folder / (name + ".flac" if repair else "source")
             await asyncio.to_thread(self.client.read, self.base + "input/" + name, dest, size)
+        if request:
+            async def progress(n):
+                if not n or time.monotonic() - self.last >= 0.6:
+                    await self.stage("Retrieving audio", n * .05, downloadProgress=n)
+
+            failure = await acquisition.acquire(self.providers, request, folder / "source", progress)
+            if failure:
+                await self.client.post(self.base + "acquisition-error", **failure)
+                return
         out = folder / "result"
         out.mkdir()
         if repair:
@@ -178,6 +190,9 @@ class Attempt:
                         "-ar", "44100", "-c:a", "pcm_f32le", "original.wav")
             duration = sf.info(folder / "original.wav").duration
             transfer.check(0 < duration <= 1200)
+            if request:
+                size = await asyncio.to_thread(self.client.write, self.base + "output/source", folder / "source")
+                await self.client.post(self.base + "acquired", size=size)
             tags = await recording_tags(folder)
             if not sheet.get("lyricsEdited") and abs(self.job.get("duration", 0) - duration) > 0.1:
                 lookup = await self.client.post(self.base + "decoded", duration=duration, tags=tags)
@@ -208,10 +223,13 @@ class Attempt:
                 files[name] = folder / (name + ".flac")
 
             async with asyncio.TaskGroup() as work:
-                work.create_task(self.infer("parts", folder, out, {"task": "parts"}, split))
                 transcript = work.create_task(speech())
-                for name in STEMS:
-                    work.create_task(encode(name))
+                encoders = {name: work.create_task(encode(name)) for name in STEMS}
+                # Doubles and harmony must sum to the published PCM24 backing.
+                # Raw separation can exceed full scale before the volume filter.
+                await encoders["lead"]
+                await encoders["backing"]
+                await self.infer("parts", folder, out, {"task": "parts"}, ["lead.flac", "backing.flac"])
             fields = dict(transcript.result(), duration=duration, tags=tags)
             if (out / "singers.json").is_file():
                 fields["singers"] = json.loads((out / "singers.json").read_text())
@@ -259,6 +277,12 @@ async def main():
     if not os.access(os.getenv("PJEVO_SPLIT", ""), os.X_OK):
         raise SystemExit("Run setup and build the separator first.")
     client = Client(os.environ["PJEVO_WORKER_URL"], remote.credentials())
+    try:
+        providers = acquisition.commands()
+    except (OSError, ValueError):
+        print("Invalid acquisition configuration. Provider jobs disabled.", flush=True)
+        providers = {}
+    print(f"Processor ready with {len(providers)} acquisition providers", flush=True)
     models = {role: remote.Model(role) for role in transfer.ROLES}
     ready = asyncio.Event()
     listener = asyncio.create_task(events(client, ready))
@@ -271,9 +295,9 @@ async def main():
             try:
                 if shutil.disk_usage(tempfile.gettempdir()).free < 3 * 1024**3:
                     raise OSError("Insufficient scratch space")
-                job = await client.post("claim")
+                job = await client.post("claim", acquisitionProviders=list(providers))
                 if not job.get("idle"):
-                    attempt = Attempt(client, models, job)
+                    attempt = Attempt(client, models, job, providers)
                     try:
                         await attempt.run()
                     except Exception as error:

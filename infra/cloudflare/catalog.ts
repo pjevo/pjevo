@@ -10,6 +10,7 @@ type Plugin = {
   domains: string[]
   surfaces: string[]
   capabilities: string[]
+  audioDelivery?: "processor"
   links?: Doc
   recordings?: Doc
 }
@@ -58,9 +59,6 @@ export class Catalog {
     const legacy = this.config.plugins.find((p) => p.legacyIds)
     const all = await Promise.all(
       active.map(async (cfg) => {
-        // Retry only missing manifests. Service settings change with a release.
-        const loaded = this.cache?.list.find((p) => p.id === cfg.id)
-        if (loaded) return loaded
         try {
           const res = await relay(
             this.db.env,
@@ -86,6 +84,7 @@ export class Catalog {
             namespace,
             legacyIds: namespace === (legacy?.namespace ?? legacy?.id),
             capabilities: m.capabilities,
+            audioDelivery: m.audioDelivery === "processor" ? "processor" : undefined,
             surfaces: m.surfaces ?? [],
             domains: (m.domains ?? []).filter((d: string) => /^[a-z0-9.-]+$/.test(d)),
           }
@@ -151,8 +150,15 @@ export class Catalog {
         (!s.externalId || owns(p, s.externalId)),
     )
   }
-  private limit(p: Plugin, op: string, seconds: unknown): never {
-    const key = "plugin:" + (p.id || "default") + ":" + op
+  async acquisition(s: Doc) {
+    const [p] = await this.eligible("audio", s)
+    if (p?.audioDelivery !== "processor") return
+    const externalId = s.externalId.split("~").pop()
+    check(raw.test(externalId))
+    return { provider: p.id, externalId, surface: surface(s) }
+  }
+  cooldown(provider: string, op: string, seconds: unknown) {
+    const key = "plugin:" + (provider || "default") + ":" + op
     const date = typeof seconds === "string" ? Date.parse(seconds) : NaN
     const value = Number(seconds)
     const retry =
@@ -163,7 +169,7 @@ export class Catalog {
           : 60
     const delay = Math.max(2, Math.min(86400, retry))
     const until = this.db.put("cooldown", key, Date.now() + delay * 1000)
-    throw new Retry(key, until)
+    return new Retry(key, until)
   }
   async call(p: Plugin, op: string, args: Doc) {
     const key = "plugin:" + (p.id || "default") + ":" + op,
@@ -179,7 +185,7 @@ export class Catalog {
         body: JSON.stringify({ ...args, protocolVersion: 1 }),
       }),
     )
-    if ([429, 503].includes(res.status)) this.limit(p, op, res.headers.get("Retry-After"))
+    if ([429, 503].includes(res.status)) throw this.cooldown(p.id, op, res.headers.get("Retry-After"))
     check(res.ok, "Catalog failed", 502)
     return res
   }
@@ -261,7 +267,7 @@ export class Catalog {
         if (data?.lyrics?.length)
           return { lyrics: lines(data.lyrics, s.duration || 1200), credit: text(data.credit, 300) }
         if (data?.rateLimit || data?.error === "rate_limited")
-          this.limit(p, "lyrics", data.rateLimit?.retryAfter ?? data.retryAfter)
+          throw this.cooldown(p.id, "lyrics", data.rateLimit?.retryAfter ?? data.retryAfter)
         if (text(data?.context)) plain = { context: text(data.context, 32000), credit: text(data.credit) }
       } catch (e) {
         if (e instanceof Retry) limit = e
@@ -300,7 +306,7 @@ export class Catalog {
             check(++count <= 2048)
             const meta = JSON.parse(new TextDecoder().decode(Uint8Array.from(frame, (c) => c.charCodeAt(0))))
             frame = ""
-            if (meta.error === "rate_limited") this.limit(p, "audio", meta.retryAfter)
+            if (meta.error === "rate_limited") throw this.cooldown(p.id, "audio", meta.retryAfter)
             if (meta.error === "unavailable") {
               unavailable = true
               throw new Error()

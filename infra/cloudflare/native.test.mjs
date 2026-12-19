@@ -98,9 +98,9 @@ function processor(mf, path, body = {}, headers = worker) {
     body: JSON.stringify(body),
   })
 }
-async function claim(mf) {
+async function claim(mf, capabilities = {}) {
   for (let n = 0; n < 80; n++) {
-    const job = await json(processor(mf, "claim"))
+    const job = await json(processor(mf, "claim", capabilities))
     if (!job.idle) return job
     await delay(50)
   }
@@ -694,4 +694,86 @@ test("Large uploads stream past chunk boundaries and deduplicate on the same byt
   assert.equal(await (await range("bytes=-2")).text(), "CD")
   for (const field of ["bytes=-", "bytes=-0", "bytes=4-1", "bytes=99999999-"])
     assert.equal((await range(field)).status, 416)
+})
+
+test("Processor acquisition requires a matching lease and saves the source exactly once", async (t) => {
+  const calls = []
+  const mf = await preview(
+    t,
+    undefined,
+    undefined,
+    {
+      ...env,
+      PJEVO_PROVIDER_SERVICES: JSON.stringify({ studio: { worker: "audio-source" } }),
+      PJEVO_PROVIDER_TOKENS_JSON: JSON.stringify({ studio: "x".repeat(44) }),
+    },
+    undefined,
+    {
+      CATALOG_0: async (req) => {
+        const op = new URL(req.url).pathname.split("/").pop()
+        calls.push(op)
+        if (op === "manifest")
+          return Response.json({
+            id: "studio",
+            name: "Studio",
+            protocolVersion: 1,
+            transport: "private-post",
+            capabilities: ["audio", "lyrics"],
+            audioDelivery: "processor",
+          })
+        assert.equal(op, "lyrics")
+        return Response.json({ lyrics: [{ start: 0, end: 1, text: "Line" }], credit: "Example" })
+      },
+    },
+  )
+  const a = await browser(mf)
+  await register(a)
+  const add = (id) =>
+    a.send("requests", {
+      externalId: "studio~" + id,
+      title: "Test",
+      duration: 20,
+      acquire: true,
+      acquireCommand: "ignored",
+      catalogSource: "video",
+    })
+  const supported = { acquisitionProviders: ["studio"] }
+  const base = (job) => job.id + "/" + job.attempt + "/"
+  const first = await add("one")
+  await delay(250)
+  assert.equal((await json(processor(mf, "claim"))).idle, true)
+  assert.equal((await json(processor(mf, "claim", { acquisitionProviders: ["other"] }))).idle, true)
+  await json(processor(mf, "claim", { acquisitionProviders: ["../studio"] }), 400)
+  const job = await claim(mf, supported)
+  assert.deepEqual(job.acquire, { provider: "studio", externalId: "one", surface: "video" })
+  assert.deepEqual(job.inputs, {})
+  assert.equal(job.sheet.lyrics[0].text, "Line")
+  const lease = base(job)
+  await json(processor(mf, lease + "acquired", { size: 4 }), 422)
+  await json(processor(mf, lease + "finish", {}), 409)
+  await put(mf, "/processor/v2/" + lease + "output/lead/0", worker, Buffer.from("data"), 400)
+  await json(processor(mf, lease + "acquisition-error", { error: "rate_limited", retryAfter: 2 }))
+  assert.equal((await json(processor(mf, "claim", supported))).idle, true)
+  const next = base(await claim(mf, supported))
+  assert.notEqual(next, lease)
+  await put(mf, "/processor/v2/" + lease + "output/source/0", worker, Buffer.from("data"), 409)
+  await put(mf, "/processor/v2/" + next + "output/source/0", worker, Buffer.from("data"))
+  await json(processor(mf, next + "acquired", { size: 3 }), 422)
+  await json(processor(mf, next + "acquired", { size: 4 }))
+  await json(processor(mf, next + "acquired", { size: 4 }), 409)
+  await json(processor(mf, next + "fail"))
+  const replay = await claim(mf)
+  assert.equal(replay.acquire, undefined)
+  assert.deepEqual(replay.inputs, { source: 4 })
+  const files = await putOutputs(mf, base(replay))
+  await json(processor(mf, base(replay) + "finish", { files, duration: 20 }))
+  assert.equal((await a.send("songs/" + first.id)).status, "ready")
+  const unapproved = await add("two")
+  const denied = await claim(mf, supported)
+  await json(processor(mf, base(denied) + "acquisition-error", { error: "denied" }))
+  assert.equal((await a.send("songs/" + unapproved.id)).status, "failed")
+  const balance = await a.send("account/balance")
+  assert.equal(balance.reserved, 0)
+  assert.equal(balance.available, 90)
+  assert.ok(!calls.includes("audio"))
 })

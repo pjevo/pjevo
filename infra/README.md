@@ -83,6 +83,18 @@ make remote-worker
 
 The agent connects to `/processor/v2/events` for wakeups, also checks once per minute and claims one job at a time. Every download, progress report and output checks the worker ID and current attempt. The lease lasts two minutes and renews every 25 seconds. Each extra machine needs its own ID and independent random token in `PROCESSORS`. Rotate or revoke credentials by releasing the updated secret. The earlier `/processor/v1` gateway remains available separately with `make legacy-remote-worker`.
 
+### Processor audio providers
+
+Install the provider on a trusted processor before enabling processor delivery in its hosted manifest. The agent reads `~/.config/pjevo/acquisition.json` or `PJEVO_ACQUISITION_CONFIG` at startup. Keep this regular file owner-only (mode 0600) outside both source control and the hosted registry. Each key is a provider ID and each value is a fixed local argument list. For example, an operator might install the following configuration.
+
+```json
+{"studio": ["/opt/studio/bin/acquire", "/etc/studio/approved.json"]}
+```
+
+Only install trusted commands. They run as the processor user with a temporary working directory, a limited environment and no shell. No commands or paths are accepted from the service. The helper receives a single JSON object on stdin with `protocolVersion` 1, an unscoped `externalId` and a `surface` of `music` or `video`. It must check local permission for that exact ID. Return [audio frames](../PROVIDERS.md#private-provider-v1) on stdout with integer progress, matching ID, `meta.vcodec` set to `none`, and exactly the declared bytes. Return a single error frame for a refusal. Exit cleanly after the response. The agent enforces 16 KiB per frame, 128 frames, 150 MiB and a four-minute helper timeout.
+
+Processors advertise installed IDs on claim. A matching processor downloads and decodes once, uploads the verified source to private R2 under its lease, then processes the local copy. Subsequent attempts can use the stored source on any processor. A missing processor leaves the job queued. The `denied` and `unavailable` errors release the hold without substituting a different recording. The `rate_limited` error defers acquisition for the provider. Other failures use the normal retry budget. Existing upload, repair and service-streamed jobs need no helper.
+
 ## Storage and recovery
 
 - Source audio is limited to 150 MiB and recordings to 20 minutes. Browser uploads and agent outputs use checksummed chunks up to 8 MiB each. Catalog sources stream directly to R2. Private object names are opaque under `audio/`. The database tracks pending chunks for cleanup after a day. Active files are removed from that cleanup set during publication.
