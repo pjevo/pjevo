@@ -1,0 +1,235 @@
+/* This stylesheet is only loaded inside a component frame. */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff30 transparent;
+}
+body {
+  --playing-accent: var(--cover-accent, var(--brand-accent));
+}
+/* Native modal dialogs normally escape an inert ancestor. */
+body[inert] dialog {
+  display: none !important;
+}
+#root {
+  min-height: 100dvh;
+  display: grid;
+  align-content: center;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-x: clip;
+}
+#root > div {
+  --playing-accent: var(--cover-accent, var(--brand-accent));
+}
+#root .cp-root {
+  position: relative;
+  inset: auto;
+  max-width: 520px;
+  margin: auto;
+  padding: 16px;
+  --accent: var(--playing-accent);
+}
+#root .cp-mix {
+  width: 100%;
+  max-height: none;
+  max-width: 390px;
+  margin: auto;
+  overflow: visible;
+  padding: 0;
+  --mix-gap: 10px;
+}
+.cp-root .cp-parts {
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+.cp-root .cp-info {
+  display: flex;
+  align-items: center;
+}
+.cp-root > .cp-devices {
+  display: none;
+}
+.demo-transport {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 390px;
+  margin: auto;
+}
+.demo-transport:not(:first-child) {
+  margin-top: 18px;
+}
+.demo-transport .cp-clock {
+  position: static;
+  font-size: 11px;
+}
+.demo-transport .cp-controls {
+  gap: 2px;
+}
+.demo-transport .cp-range {
+  --stem: var(--active);
+  flex: 1;
+  min-width: 40px;
+}
+.demo-transport .cp-play {
+  width: 34px;
+  height: 34px;
+}
+.demo-transport .cp-play svg {
+  width: 16px;
+  height: 16px;
+}
+.demo-transport .cp-icon {
+  width: 28px;
+  height: 32px;
+}
+.demo-transport .cp-icon svg {
+  width: 16px;
+}
+.demo-lines {
+  height: 204px;
+  container-type: size;
+}
+.cp-mix + .demo-lines {
+  height: 140px;
+  margin-top: 12px;
+}
+.demo-lines .cp-lyric {
+  font-size: clamp(20px, 7vw, 32px);
+}
+.demo-lines .cp-by-part .cp-lyric {
+  color: color-mix(in srgb, var(--part) 37%, transparent);
+}
+.demo-lines .cp-by-part .cp-current ~ .cp-lyric {
+  color: color-mix(in srgb, var(--part) 62%, transparent);
+}
+.demo-lines .cp-by-part .cp-current {
+  color: var(--part);
+}
+.demo-lines .cp-empty {
+  height: 100%;
+  padding: 0;
+}
+.demo-lines .cp-cover-intro {
+  display: none;
+}
+.demo-reopen {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+}
+.demo-library {
+  padding: 16px;
+  min-width: 0;
+}
+.demo-library .search {
+  width: 100%;
+  display: flex;
+  margin-bottom: 12px;
+  align-items: center;
+}
+.demo-library .empty {
+  min-height: 0;
+  padding: 24px 12px;
+}
+.demo-library h1 {
+  font-size: 22px;
+  margin-top: 0;
+  letter-spacing: -0.04em;
+}
+.demo-library .spot h1 {
+  font-size: 32px;
+}
+.demo-library .songRow {
+  margin: 0;
+  width: 100%;
+}
+.demo-library .requestEntry {
+  margin: 0 0 10px;
+}
+.demo-library .pl-heading {
+  margin-top: 0;
+}
+.demo-library .songRow .info {
+  min-width: 0;
+}
+.demo-library:has(.empty) > :is(h1, .listActions) {
+  display: none;
+}
+.demo-library .pills {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.demo-library .spot {
+  min-height: 0;
+  height: 235px;
+}
+.demo-library .spot + section {
+  margin-top: 16px;
+}
+#root .demo-library ~ .cp-root:has(.demo-transport) {
+  position: sticky;
+  bottom: 0;
+  background: #101112;
+  z-index: 3;
+}
+.demo-assignment {
+  background: transparent;
+  grid-template-rows: auto;
+  gap: 5px;
+}
+.demo-assignment .sq-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.demo-assignment .sq-assignment {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.demo-notice {
+  font-size: 13px;
+  text-align: center;
+  padding: 6px;
+  color: var(--accent);
+}
+#root .songQueue:not(.demo-assignment) {
+  position: relative;
+  inset: auto;
+  height: 100dvh;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+}
+#root:has(.demo-transport) .songQueue:not(.demo-assignment) {
+  height: calc(100dvh - 68px);
+}
+[data-pjevo-example^='find/'] .songQueue > header {
+  display: none;
+}
+[data-pjevo-example^='find/'] .songQueue {
+  grid-template-rows: minmax(0, 1fr);
+}
+[data-pjevo-example^='progress/'] .demo-library > :is(.requestTabs, .between) {
+  display: none;
+}
+[data-pjevo-example^='search/'] .demo-library > h1 {
+  display: none;
+}
+[data-pjevo-example^='cover/'] .cp-root {
+  background: radial-gradient(
+    ellipse at 5% 0%,
+    color-mix(in srgb, var(--active) 15%, transparent),
+    transparent
+  );
+}
+@media (max-width: 340px) {
+  #root .cp-root,
+  .demo-library {
+    padding: 10px;
+  }
+  .demo-transport {
+    gap: 6px;
+  }
+}

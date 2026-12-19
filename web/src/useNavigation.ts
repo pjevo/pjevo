@@ -2,7 +2,10 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { readRoute, urlFor, type Route } from './navigation'
 
 // A component preview starts from its document base and owns no browser history.
-const embedded = location.href === 'about:srcdoc'
+const embedded =
+  typeof window !== 'undefined' &&
+  window.location.href === 'about:srcdoc' &&
+  document.documentElement.hasAttribute('data-pjevo-example')
 const locationRoute = () => readRoute(new URL(embedded ? document.baseURI : window.location.href))
 // Player panels belong to the same performance even when the queue advances.
 const screenKey = (url: string) => url.replace(/^\/sing\/[^?]+/, '/sing/active')

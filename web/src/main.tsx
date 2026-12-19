@@ -40,7 +40,7 @@ import {
   SquarePlay,
   Menu,
 } from 'lucide-react'
-import Player from './Player'
+import Player, { type PlayerLayout } from './Player'
 import Requests from './Requests'
 import Soundtrack from './Soundtrack'
 import { artists, pageRoute, playlistRoute, resolveModal, urlFor } from './navigation'
@@ -173,7 +173,25 @@ function Empty({
     </div>
   )
 }
-function App() {
+// Alternative layouts can mount individual controls with the same library actions.
+export type LibraryLayout = (parts: {
+  route: ReturnType<typeof useNavigation>['route']
+  content: () => ReactNode
+  search: ReactNode
+  spotlight: () => ReactNode
+  dialog: ReactNode
+  toast: string
+  playToken: number
+  player: (layout?: PlayerLayout) => ReactNode
+  local: Song[]
+  songs: Song[]
+  row: (song: Song, job?: Repair) => ReactNode
+  requestRow: (song: Song) => ReactNode
+  repairs: Repair[]
+  play: (song: Song) => void
+}) => ReactNode
+
+function App({layout}: {layout?: LibraryLayout}) {
   const [catalog, setCatalog] = useState<Provider>({ mode: 'disabled' })
   const [hosted, setHosted] = useState(false)
   const localOnly = catalog.mode === 'disabled'
@@ -1046,6 +1064,63 @@ function App() {
       </div>
     )
   }
+  function spotlight() {
+    return (
+      <>
+        {feature ? (
+          <section className="spot">
+            <div className="spotContent">
+              <div className="eyebrow">
+                <MicVocal size={17} />
+                Song spotlight
+              </div>
+              <h1>{feature.title}</h1>
+              <div className="artist">
+                {feature.artist}
+                <i /> {runtime(feature.duration)}
+              </div>
+              <div className="flex actions">
+                <button className="btn primary" onClick={() => play(feature)}>
+                  <Play size={19} fill="currentColor" />
+                  Sing now
+                </button>
+                <button
+                  className="btn glass"
+                  aria-label="Add to queue"
+                  onClick={() => enqueue(feature)}
+                >
+                  <ListPlus />
+                  Add to queue
+                </button>
+              </div>
+            </div>
+            <div className="dots">
+              {heroList.map((s, i) => (
+                <button
+                  key={s.id}
+                  onClick={() => setHero(i)}
+                  aria-label={'Spotlight ' + s.title}
+                  className={s.id === feature.id ? 'shown' : ''}
+                />
+              ))}
+            </div>
+          </section>
+        ) : (
+          <Empty icon={MicVocal} title="Bring your first song">
+            <p>Import an audio file to create a karaoke mix on this device.</p>
+            <button className="btn primary" onClick={() => open({ type: 'import' })}>
+              Import music
+            </button>
+          </Empty>
+        )}
+        {!!ready.length && (
+          <Shelf title="Ready to sing" action={() => go('Songs')}>
+            {ready.map(art)}
+          </Shelf>
+        )}
+      </>
+    )
+  }
   function content() {
     if (isLink) {
       if (knownLink)
@@ -1181,57 +1256,7 @@ function App() {
     if (page === 'Home')
       return (
         <>
-          {feature ? (
-            <section className="spot">
-              <div className="spotContent">
-                <div className="eyebrow">
-                  <MicVocal size={17} />
-                  Song spotlight
-                </div>
-                <h1>{feature.title}</h1>
-                <div className="artist">
-                  {feature.artist}
-                  <i /> {runtime(feature.duration)}
-                </div>
-                <div className="flex actions">
-                  <button className="btn primary" onClick={() => play(feature)}>
-                    <Play size={19} fill="currentColor" />
-                    Sing now
-                  </button>
-                  <button
-                    className="btn glass"
-                    aria-label="Add to queue"
-                    onClick={() => enqueue(feature)}
-                  >
-                    <ListPlus />
-                    Add to queue
-                  </button>
-                </div>
-              </div>
-              <div className="dots">
-                {heroList.map((s, i) => (
-                  <button
-                    key={s.id}
-                    onClick={() => setHero(i)}
-                    aria-label={'Spotlight ' + s.title}
-                    className={s.id === feature.id ? 'shown' : ''}
-                  />
-                ))}
-              </div>
-            </section>
-          ) : (
-            <Empty icon={MicVocal} title="Bring your first song">
-              <p>Import an audio file to create a karaoke mix on this device.</p>
-              <button className="btn primary" onClick={() => open({ type: 'import' })}>
-                Import music
-              </button>
-            </Empty>
-          )}
-          {!!ready.length && (
-            <Shelf title="Ready to sing" action={() => go('Songs')}>
-              {ready.map(art)}
-            </Shelf>
-          )}
+          {spotlight()}
           {!!recent.length && (
             <section>
               <button className="titleLink" onClick={() => go('Recently played')}>
@@ -1445,6 +1470,84 @@ function App() {
         />
       )
     )
+  const searchField = (
+    <label className="search">
+      <Search />
+      <input
+        placeholder={
+          hosted && localOnly ? 'Search songs and artists' : narrow
+            ? 'Search or paste a song link'
+            : 'Search songs, artists or paste a song link'
+        }
+        ref={input}
+        value={q}
+        aria-label={hosted && localOnly ? 'Search songs and artists' : 'Search songs, artists or paste a song link'}
+        maxLength={1024}
+        onChange={(e) => search(e.target.value)}
+      />
+      {q ? (
+        <button aria-label="Clear search" onClick={() => search('')}>
+          <X />
+        </button>
+      ) : (
+        <kbd>⌘ K</kbd>
+      )}
+    </label>
+  )
+  const player = (layout?: PlayerLayout) => (
+    <Player
+      layout={layout}
+      theme={theme}
+      astra={astra}
+      repair={repairs.find((r) => r.songId === active?.id)}
+      repairPlay={repairPlay}
+      onTryFix={tryFix}
+      queueCount={upcoming.length}
+      queueVisible={modal?.type === 'queue'}
+      song={active}
+      expanded={expanded}
+      dock={dock}
+      onDockChange={(next) => {
+        if (!expanded)
+          navigate(
+            { ...route, panel: next === 'devices' ? 'devices' : undefined },
+            next ? 'push' : 'close',
+          )
+        else if (route.queue && !next) close()
+        else
+          navigate(
+            { ...route, panel: next ?? 'closed', queue: undefined },
+            next && !route.panel && !route.queue ? 'push' : 'replace',
+          )
+      }}
+      onExpand={expand}
+      onNext={next}
+      onPrev={prev}
+      hasNext={!!playable || ready.length > 1}
+      hasPrev={ready.length > 1}
+      onLike={like}
+      onPlayed={played}
+      onAssignments={setAssignments}
+      onQueue={toggleQueue}
+      queuePanel={dockQueue ? dialog : undefined}
+      onCloseQueue={close}
+      onFeedbackUpdated={() => void refresh()}
+      playToken={token}
+      onStatusChange={setPlaying}
+      onTimeChange={setElapsed}
+      onLyricsSaved={() => void refresh()}
+    />
+  )
+  if (layout) return (
+    <PlaylistContext value={library}>
+      <div style={theme.style}>
+        {loaded && layout({
+          route, content, search: searchField, spotlight, dialog, toast, playToken: token,
+          player, local, songs, row, requestRow, repairs, play,
+        })}
+      </div>
+    </PlaylistContext>
+  )
   const app = (
     <div className={'app ' + (active ? 'hasPlayer' : '')} style={theme.style}>
       {drawer && (
@@ -1520,28 +1623,7 @@ function App() {
           <button className="icon burger" aria-label="Open menu" onClick={() => setDrawer(true)}>
             <Menu />
           </button>
-          <label className="search">
-            <Search />
-            <input
-              placeholder={
-                hosted && localOnly ? 'Search songs and artists' : narrow
-                  ? 'Search or paste a song link'
-                  : 'Search songs, artists or paste a song link'
-              }
-              ref={input}
-              value={q}
-              aria-label={hosted && localOnly ? 'Search songs and artists' : 'Search songs, artists or paste a song link'}
-              maxLength={1024}
-              onChange={(e) => search(e.target.value)}
-            />
-            {q ? (
-              <button aria-label="Clear search" onClick={() => search('')}>
-                <X />
-              </button>
-            ) : (
-              <kbd>⌘ K</kbd>
-            )}
-          </label>
+          {searchField}
           {!expanded && <AccountButton />}
         </div>
         <main>
@@ -1567,47 +1649,7 @@ function App() {
           {upcoming.length > 0 && <b>{upcoming.length}</b>}
         </button>
       )}
-      <Player
-        theme={theme}
-        astra={astra}
-        repair={repairs.find((r) => r.songId === active?.id)}
-        repairPlay={repairPlay}
-        onTryFix={tryFix}
-        queueCount={upcoming.length}
-        queueVisible={modal?.type === 'queue'}
-        song={active}
-        expanded={expanded}
-        dock={dock}
-        onDockChange={(next) => {
-          if (!expanded)
-            navigate(
-              { ...route, panel: next === 'devices' ? 'devices' : undefined },
-              next ? 'push' : 'close',
-            )
-          else if (route.queue && !next) close()
-          else
-            navigate(
-              { ...route, panel: next ?? 'closed', queue: undefined },
-              next && !route.panel && !route.queue ? 'push' : 'replace',
-            )
-        }}
-        onExpand={expand}
-        onNext={next}
-        onPrev={prev}
-        hasNext={!!playable || ready.length > 1}
-        hasPrev={ready.length > 1}
-        onLike={like}
-        onPlayed={played}
-        onAssignments={setAssignments}
-        onQueue={toggleQueue}
-        queuePanel={dockQueue ? dialog : undefined}
-        onCloseQueue={close}
-        onFeedbackUpdated={() => void refresh()}
-        playToken={token}
-        onStatusChange={setPlaying}
-        onTimeChange={setElapsed}
-        onLyricsSaved={() => void refresh()}
-      />
+      {player()}
       {loaded && !dockQueue && dialog}
       {toast && !expanded && modal?.type !== 'queue' && (
         <div role="status" className="toast">
@@ -1618,16 +1660,18 @@ function App() {
   )
   return <PlaylistContext value={library}>{app}</PlaylistContext>
 }
-const root = createRoot(document.getElementById('root')!)
-bootstrap()
-  .then(() => root.render(<App />))
-  .catch((error) =>
-    root.render(
-      <main className="empty">
-        <p role="alert">{error instanceof Error ? error.message : 'Could not open Pjevo'}</p>
-        <button className="btn" onClick={() => location.reload()}>
-          Retry
-        </button>
-      </main>,
-    ),
-  )
+export function mount(layout?: LibraryLayout) {
+  const root = createRoot(document.getElementById('root')!)
+  bootstrap()
+    .then(() => root.render(<App layout={layout} />))
+    .catch((error) =>
+      root.render(
+        <main className="empty">
+          <p role="alert">{error instanceof Error ? error.message : 'Could not open Pjevo'}</p>
+          <button className="btn" onClick={() => location.reload()}>
+            Retry
+          </button>
+        </main>,
+      ),
+    )
+}

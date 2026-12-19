@@ -7,5 +7,5 @@ if (location.href === 'about:srcdoc' && document.documentElement.hasAttribute('d
 } else if (path === '/brand') {
   void import('./brand/BrandGuide')
 } else {
-  void import('./main')
+  void import('./main').then(({ mount }) => mount())
 }

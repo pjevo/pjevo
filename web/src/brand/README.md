@@ -32,9 +32,31 @@ unzip -t brand-assets/pjevo-logo-kit.zip
 The concert banner is separate from the logo kit. Its origin is documented
 in [ARTWORK.md](../../../ARTWORK.md).
 
+## Live component examples
+
+`/brand/components` shows the states of one component side by side. Each
+card has its own data. Select its title to put it first, or copy a link
+such as `/brand/components#mixer/guide`. Focus and phone width preserve edits.
+Reset one card or the entire group. Changing components starts fresh.
+Starting playback in one card pauses the other players. The four stems
+are synthesized locally and last 24 seconds.
+
+Add a component and its starting routes to `components/examples.ts`. Preserve
+existing keys when changing labels so shared links keep working. Use the same
+product controls and routes as the app. In `components/Surface.tsx`, use the
+library or player layout to render only the relevant controls with their
+existing event handlers. For standalone controls see `components/Controls.tsx`.
+Keep layout overrides in `components/surface.css` inside the frame.
+
+`components/preview.ts` installs in-memory storage, sample input devices and
+a local request handler before loading the app inside the preview frame.
+Keep the fixed route list as the only source of preview markup. Extend
+`components/fixtures.ts` when adding API calls. Unhandled requests must stay
+local. Keep passkeys, real accounts and microphone access out of previews.
+
 ## Verification
 
 Run `npm run build` from `web`. With Playwright available, run
-`node e2e/brand.mjs` against the built files. Set `BUNDLE` to an alternate
+`node e2e/brand.mjs` and `node e2e/components.mjs` against the built files. Set `BUNDLE` to an alternate
 output directory when testing alongside a running installation. The tests
 intercept network requests and use a mock clipboard.

@@ -63,7 +63,7 @@
   border-radius: 40px;
 }
 @media (max-width: 470px) {
-  .bg-header > .bg-row a[href='/'] {
+  .bg-header > .bg-row a.bg-link[href='/'] {
     display: none;
   }
 }

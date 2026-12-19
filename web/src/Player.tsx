@@ -102,7 +102,22 @@ export type Dock =
   | 'credits'
   | 'playlists'
   | 'account'
+// The same transport and event handlers can drive a smaller control surface.
+export type PlayerLayout = (controls: {
+  levels: ReactNode
+  leadParts: ReactNode
+  timing: ReactNode
+  lyrics: ReactNode
+  panel: ReactNode
+  devices: ReactNode
+  transport: ReactNode
+  seek: ReactNode
+  clock: ReactNode
+  identity: ReactNode
+  receipt: string
+}) => ReactNode
 export type PlayerProps = {
+  layout?: PlayerLayout
   theme: ReturnType<typeof useCoverTheme>
   song: Song | null
   expanded: boolean
@@ -1401,6 +1416,7 @@ export default function Player(props: PlayerProps) {
     }
   }, [playing, expanded, engine])
   useEffect(() => {
+    if (props.layout) return
     if (!expanded || !id) {
       setFeedbackReceipt('')
       setIntroSong(undefined)
@@ -1412,7 +1428,7 @@ export default function Player(props: PlayerProps) {
     return () => {
       document.body.style.overflow = before
     }
-  }, [expanded, id])
+  }, [expanded, id, props.layout])
   useMediaControls({
     song: song ?? null,
     hasNext,
@@ -1678,7 +1694,7 @@ export default function Player(props: PlayerProps) {
       {clock(time)} <i>/</i> {clock(duration)}
     </span>
   )
-  if (!expanded)
+  if (!expanded && !props.layout)
     return (
       <div className="cp-root cp-mini" role="region" aria-label="Now playing">
         {seekBar}
@@ -1731,6 +1747,139 @@ export default function Player(props: PlayerProps) {
     if (route?.choice.mode === 'solo') return 0
     return solo === i ? 100 : solo >= 0 ? 0 : mix[i]
   }
+  const levelsPanel = canMix ? (
+    <>
+      <div className="cp-presets" role="group" aria-label="Mix presets">
+        {Object.entries(presets).map(([name, { Icon, levels }]) => (
+          <button
+            key={name}
+            type="button"
+            aria-label={name}
+            title={name}
+            onClick={() => adjustLevels(levels)}
+            aria-pressed={
+              !part &&
+              solo < 0 &&
+              visibleChannels.every(({ index }) => levels[index] === mix[index])
+            }
+          >
+            <Icon size={19} aria-hidden="true" />
+          </button>
+        ))}
+      </div>
+      {part && (
+        <button className="cp-part-exit" onClick={() => setPart(null)}>
+          {part.mode === 'sing' ? 'Singing' : 'Solo'} part {part.singer} · Reset{' '}
+          <X size={13} />
+        </button>
+      )}
+      {visibleChannels.map((channel) => {
+        const { index: i, name, color, Icon } = channel
+        return (
+          <div
+            className={'cp-stem' + (solo >= 0 && solo !== i ? ' cp-dim' : '')}
+            key={name}
+            style={{ '--stem': color } as CSSProperties}
+          >
+            <button
+              type="button"
+              className="cp-isolate"
+              title={solo === i ? 'Exit solo' : 'Solo ' + name.toLowerCase()}
+              aria-pressed={solo === i}
+              aria-label={'Solo ' + name.toLowerCase()}
+              onClick={() => {
+                setPart(null)
+                setSolo(solo === i ? -1 : i)
+              }}
+            >
+              {solo === i ? <Headphones size={17} /> : <Icon size={17} />}
+            </button>
+            <StemFader channel={channel} level={displayLevel(i)} onChange={setLevel} />
+          </div>
+        )
+      })}
+    </>
+  ) : (
+    <p className="cp-message">
+      {loading
+        ? 'Preparing audio…'
+        : failure || 'This song has one audio track. Vocal controls need separated audio.'}
+    </p>
+  )
+  const leadParts = parts && (
+    <LeadParts
+      key={id}
+      parts={parts}
+      setup={setup}
+      pitches={pitches}
+      players={players}
+      updatePlayers={updatePlayers}
+      time={time}
+      duration={duration}
+      canMix={canMix}
+      choice={part}
+      choose={(value) => {
+        setSolo(-1)
+        setPart(value)
+      }}
+      jump={(t) => seek(Math.max(0, t - 0.2))}
+    />
+  )
+  const timing = (catalog || !!lyrics.length) && (
+    <div className="cp-lyrics-tools">
+      {catalog && (
+        <div className="cp-between cp-timing">
+          <span className="cp-tool-label">
+            <Captions size={16} aria-hidden="true" />
+            Lyric timing
+          </span>
+          <div className="cp-compare" role="group" aria-label="Compare lyric timing">
+            <button aria-pressed={!catalogPreview} onClick={() => setCatalogPreview(false)}>
+              <AudioLines size={15} aria-hidden="true" />
+              Aligned
+            </button>
+            <button aria-pressed={catalogPreview} onClick={() => setCatalogPreview(true)}>
+              <Library size={15} aria-hidden="true" />
+              Catalog
+            </button>
+          </div>
+        </div>
+      )}
+      {details?.lyricsDraft && (
+        <span style={{ color: 'var(--active)' }}>
+          Draft lyrics · Check timing and words
+        </span>
+      )}
+      {!!lyrics.length && (
+        <div className="cp-between">
+          <span className="cp-tool-label">
+            <Clock3 size={16} aria-hidden="true" />
+            Lyric delay
+          </span>
+          <div className="cp-stepper">
+            <button
+              title="Earlier by 0.1s"
+              aria-label="Show lyrics earlier"
+              onClick={() => adjustDelay(delay - 0.1)}
+            >
+              <Minus size={14} />
+            </button>
+            <button title="Reset delay" onClick={() => adjustDelay(0)}>
+              {delay > 0 ? '+' : ''}
+              {delay.toFixed(1)}s
+            </button>
+            <button
+              title="Later by 0.1s"
+              aria-label="Show lyrics later"
+              onClick={() => adjustDelay(delay + 0.1)}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
   const mixerPanel = (
     <aside className="cp-mix" aria-label="Vocal mix">
       <div className="cp-between">
@@ -1741,141 +1890,195 @@ export default function Player(props: PlayerProps) {
           <X />
         </button>
       </div>
-      {canMix ? (
-        <>
-          <div className="cp-presets" role="group" aria-label="Mix presets">
-            {Object.entries(presets).map(([name, { Icon, levels }]) => (
-              <button
-                key={name}
-                type="button"
-                aria-label={name}
-                title={name}
-                onClick={() => adjustLevels(levels)}
-                aria-pressed={
-                  !part &&
-                  solo < 0 &&
-                  visibleChannels.every(({ index }) => levels[index] === mix[index])
-                }
-              >
-                <Icon size={19} aria-hidden="true" />
-              </button>
-            ))}
-          </div>
-          {part && (
-            <button className="cp-part-exit" onClick={() => setPart(null)}>
-              {part.mode === 'sing' ? 'Singing' : 'Solo'} part {part.singer} · Reset{' '}
-              <X size={13} />
-            </button>
-          )}
-          {visibleChannels.map((channel) => {
-            const { index: i, name, color, Icon } = channel
-            return (
-              <div
-                className={'cp-stem' + (solo >= 0 && solo !== i ? ' cp-dim' : '')}
-                key={name}
-                style={{ '--stem': color } as CSSProperties}
-              >
-                <button
-                  type="button"
-                  className="cp-isolate"
-                  title={solo === i ? 'Exit solo' : 'Solo ' + name.toLowerCase()}
-                  aria-pressed={solo === i}
-                  aria-label={'Solo ' + name.toLowerCase()}
-                  onClick={() => {
-                    setPart(null)
-                    setSolo(solo === i ? -1 : i)
-                  }}
-                >
-                  {solo === i ? <Headphones size={17} /> : <Icon size={17} />}
-                </button>
-                <StemFader channel={channel} level={displayLevel(i)} onChange={setLevel} />
-              </div>
-            )
-          })}
-        </>
-      ) : (
-        <p className="cp-message">
-          {loading
-            ? 'Preparing audio…'
-            : failure || 'This song has one audio track. Vocal controls need separated audio.'}
-        </p>
-      )}
-      {parts && (
-        <LeadParts
-          key={id}
-          parts={parts}
-          setup={setup}
-          pitches={pitches}
-          players={players}
-          updatePlayers={updatePlayers}
-          time={time}
-          duration={duration}
-          canMix={canMix}
-          choice={part}
-          choose={(value) => {
-            setSolo(-1)
-            setPart(value)
-          }}
-          jump={(t) => seek(Math.max(0, t - 0.2))}
-        />
-      )}
-      {(catalog || !!lyrics.length) && (
-        <div className="cp-lyrics-tools">
-          {catalog && (
-            <div className="cp-between cp-timing">
-              <span className="cp-tool-label">
-                <Captions size={16} aria-hidden="true" />
-                Lyric timing
-              </span>
-              <div className="cp-compare" role="group" aria-label="Compare lyric timing">
-                <button aria-pressed={!catalogPreview} onClick={() => setCatalogPreview(false)}>
-                  <AudioLines size={15} aria-hidden="true" />
-                  Aligned
-                </button>
-                <button aria-pressed={catalogPreview} onClick={() => setCatalogPreview(true)}>
-                  <Library size={15} aria-hidden="true" />
-                  Catalog
-                </button>
-              </div>
-            </div>
-          )}
-          {details?.lyricsDraft && (
-            <span style={{ color: 'var(--active)' }}>
-              Draft lyrics · Check timing and words
-            </span>
-          )}
-          {!!lyrics.length && (
-            <div className="cp-between">
-              <span className="cp-tool-label">
-                <Clock3 size={16} aria-hidden="true" />
-                Lyric delay
-              </span>
-              <div className="cp-stepper">
-                <button
-                  title="Earlier by 0.1s"
-                  aria-label="Show lyrics earlier"
-                  onClick={() => adjustDelay(delay - 0.1)}
-                >
-                  <Minus size={14} />
-                </button>
-                <button title="Reset delay" onClick={() => adjustDelay(0)}>
-                  {delay > 0 ? '+' : ''}
-                  {delay.toFixed(1)}s
-                </button>
-                <button
-                  title="Later by 0.1s"
-                  aria-label="Show lyrics later"
-                  onClick={() => adjustDelay(delay + 0.1)}
-                >
-                  <Plus size={14} />
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+      {levelsPanel}
+      {leadParts}
+      {timing}
     </aside>
   )
+  const lyricView = failure ? (
+    <div className="cp-empty">
+      <AlertCircle size={34} />
+      <h3>{failure}</h3>
+      <button className="cp-edit" onClick={toggle}>
+        <RotateCcw size={16} />
+        Retry
+      </button>
+    </div>
+  ) : details?.id !== song.id ? (
+    <div className="cp-empty" aria-busy="true" />
+  ) : lyrics.length ? (
+    <Lyrics
+      lines={lyrics}
+      intro={
+        introSong === song.id &&
+        time < 3 &&
+        song.cover &&
+        props.theme.background === song.cover && (
+          <img
+            className="cp-cover-intro"
+            src={song.cover}
+            alt=""
+            draggable={false}
+            onAnimationEnd={() => setIntroSong(undefined)}
+          />
+        )
+      }
+      time={time - delay}
+      delay={delay}
+      cues={cues}
+      index={index}
+      singing={!players && part?.mode === 'sing' ? part.singer : undefined}
+      players={players}
+      onSeek={(t) => seek(Math.max(0, t + delay - 0.65))}
+    />
+  ) : (
+    <div className="cp-empty">
+      {artwork}
+      <h3>{song.title}</h3>
+      <p>{song.artist}</p>
+      {active !== 'feedback' && active !== 'editor' && editLyrics}
+    </div>
+  )
+  const panels = (
+    <>
+      {active === 'account' && <AccountDock close={() => openDock(null)} />}
+      {active === 'mixer' && mixerPanel}
+      {active === 'playlists' && (
+        <aside
+          id="cp-playlist-dock"
+          className="cp-mix cp-dock-top cp-playlist-dock"
+          aria-label="Save to playlist"
+        >
+          <div className="cp-between">
+            <h3>
+              <BookmarkPlus size={17} /> Save to playlist
+            </h3>
+            <button
+              className="cp-icon"
+              aria-label="Close playlist picker"
+              onClick={() => openDock(null)}
+            >
+              <X />
+            </button>
+          </div>
+          <PlaylistPicker song={song} />
+        </aside>
+      )}
+      {active === 'devices' && (
+        <aside
+          className="cp-mix cp-dock-top cp-device-dock"
+          ref={setDeviceOutlet}
+          aria-label="Audio devices"
+        />
+      )}
+      {active === 'queue' && (
+        <aside
+          ref={queueTray}
+          tabIndex={-1}
+          className="cp-queue-tray"
+          id="cp-queue-tray"
+          aria-label="Play queue"
+        >
+          {props.queuePanel}
+        </aside>
+      )}
+      {active === 'feedback' && (
+        <aside className="cp-mix cp-dock-top cp-feedback-dock" aria-label="Song feedback">
+          <div className="cp-between">
+            <h3>
+              <ThumbsDown size={17} />
+              Feedback
+            </h3>
+            {editLyrics}
+            <button
+              className="cp-icon"
+              aria-label="Close feedback"
+              onClick={() => openDock(null)}
+            >
+              <X />
+            </button>
+          </div>
+          <Feedback
+            astra={props.astra}
+            key={song.id}
+            song={song}
+            getPosition={() => {
+              const seconds =
+                engine.recording === song.id
+                  ? engine.position()
+                  : engine.recovery?.id === song.id
+                    ? engine.recovery.time
+                    : 0
+              return Math.min(song.duration, Math.round(seconds * 100) / 100)
+            }}
+            embedded
+            onSubmitted={(receipt) => {
+              onDockChange(null)
+              setFeedbackReceipt(receipt)
+              area.current?.focus({ preventScroll: true })
+              props.onFeedbackUpdated?.()
+            }}
+            repair={props.repair}
+            onTryFix={() => {
+              props.onTryFix(song)
+              // Starting the same song restores its current panel in the URL.
+              onDockChange(null)
+            }}
+            onUpdated={props.onFeedbackUpdated}
+          />
+        </aside>
+      )}
+      {active === 'credits' && details && (
+        <CreditsDetails key={details.id} details={details} close={() => openDock(null)} />
+      )}
+      {active === 'editor' && details && (
+        <Editor
+          key={details.id}
+          song={details}
+          drafts={drafts.current}
+          onClose={() => openDock(editorReturn.current)}
+          onSave={(d) => {
+            if (d.id === propsRef.current.song?.id) {
+              pendingLyrics.current?.abort()
+              setDetails(d)
+              setCatalogPreview(false)
+              if (propsRef.current.dock === 'editor')
+                propsRef.current.onDockChange(editorReturn.current)
+            }
+            props.onLyricsSaved?.(d)
+          }}
+        />
+      )}
+    </>
+  )
+  const devices = (
+    <DeviceControls
+      engine={engine}
+      stage
+      outlet={deviceOutlet}
+      onToggle={() => openDock('devices')}
+    />
+  )
+  if (props.layout)
+    return (
+      <div className="cp-root" style={palette} ref={area}>
+        {props.layout({
+          levels: levelsPanel,
+          leadParts,
+          timing,
+          lyrics: lyricView,
+          panel: panels,
+          devices: expanded ? devices : (
+            <DeviceControls engine={engine} stage={false} open={dock === 'devices'} onToggle={() => openDock('devices')} />
+          ),
+          transport: controls,
+          seek: seekBar,
+          clock: songInfo,
+          identity,
+          receipt: feedbackReceipt,
+        })}
+      </div>
+    )
   return (
     <div
       className="cp-root cp-stage"
@@ -1939,12 +2142,7 @@ export default function Player(props: PlayerProps) {
           >
             {feedbackReceipt === 'Report sent' ? <Check /> : <ThumbsDown />}
           </button>
-          <DeviceControls
-            engine={engine}
-            stage
-            outlet={deviceOutlet}
-            onToggle={() => openDock('devices')}
-          />
+          {devices}
           {document.fullscreenEnabled && (
             <button
               className="cp-icon cp-fs"
@@ -1964,158 +2162,8 @@ export default function Player(props: PlayerProps) {
         </div>
       </div>
       <div className="cp-body">
-        {failure ? (
-          <div className="cp-empty">
-            <AlertCircle size={34} />
-            <h3>{failure}</h3>
-            <button className="cp-edit" onClick={toggle}>
-              <RotateCcw size={16} />
-              Retry
-            </button>
-          </div>
-        ) : details?.id !== song.id ? (
-          <div className="cp-empty" aria-busy="true" />
-        ) : lyrics.length ? (
-          <Lyrics
-            lines={lyrics}
-            intro={
-              introSong === song.id &&
-              time < 3 &&
-              song.cover &&
-              props.theme.background === song.cover && (
-                <img
-                  className="cp-cover-intro"
-                  src={song.cover}
-                  alt=""
-                  draggable={false}
-                  onAnimationEnd={() => setIntroSong(undefined)}
-                />
-              )
-            }
-            time={time - delay}
-            delay={delay}
-            cues={cues}
-            index={index}
-            singing={!players && part?.mode === 'sing' ? part.singer : undefined}
-            players={players}
-            onSeek={(t) => seek(Math.max(0, t + delay - 0.65))}
-          />
-        ) : (
-          <div className="cp-empty">
-            {artwork}
-            <h3>{song.title}</h3>
-            <p>{song.artist}</p>
-            {active !== 'feedback' && active !== 'editor' && editLyrics}
-          </div>
-        )}
-        {active === 'account' && <AccountDock close={() => openDock(null)} />}
-        {active === 'mixer' && mixerPanel}
-        {active === 'playlists' && (
-          <aside
-            id="cp-playlist-dock"
-            className="cp-mix cp-dock-top cp-playlist-dock"
-            aria-label="Save to playlist"
-          >
-            <div className="cp-between">
-              <h3>
-                <BookmarkPlus size={17} /> Save to playlist
-              </h3>
-              <button
-                className="cp-icon"
-                aria-label="Close playlist picker"
-                onClick={() => openDock(null)}
-              >
-                <X />
-              </button>
-            </div>
-            <PlaylistPicker song={song} />
-          </aside>
-        )}
-        {active === 'devices' && (
-          <aside
-            className="cp-mix cp-dock-top cp-device-dock"
-            ref={setDeviceOutlet}
-            aria-label="Audio devices"
-          />
-        )}
-        {active === 'queue' && (
-          <aside
-            ref={queueTray}
-            tabIndex={-1}
-            className="cp-queue-tray"
-            id="cp-queue-tray"
-            aria-label="Play queue"
-          >
-            {props.queuePanel}
-          </aside>
-        )}
-        {active === 'feedback' && (
-          <aside className="cp-mix cp-dock-top cp-feedback-dock" aria-label="Song feedback">
-            <div className="cp-between">
-              <h3>
-                <ThumbsDown size={17} />
-                Feedback
-              </h3>
-              {editLyrics}
-              <button
-                className="cp-icon"
-                aria-label="Close feedback"
-                onClick={() => openDock(null)}
-              >
-                <X />
-              </button>
-            </div>
-            <Feedback
-              astra={props.astra}
-              key={song.id}
-              song={song}
-              getPosition={() => {
-                const seconds =
-                  engine.recording === song.id
-                    ? engine.position()
-                    : engine.recovery?.id === song.id
-                      ? engine.recovery.time
-                      : 0
-                return Math.min(song.duration, Math.round(seconds * 100) / 100)
-              }}
-              embedded
-              onSubmitted={(receipt) => {
-                onDockChange(null)
-                setFeedbackReceipt(receipt)
-                area.current?.focus({ preventScroll: true })
-                props.onFeedbackUpdated?.()
-              }}
-              repair={props.repair}
-              onTryFix={() => {
-                props.onTryFix(song)
-                // Starting the same song restores its current panel in the URL.
-                onDockChange(null)
-              }}
-              onUpdated={props.onFeedbackUpdated}
-            />
-          </aside>
-        )}
-        {active === 'credits' && details && (
-          <CreditsDetails key={details.id} details={details} close={() => openDock(null)} />
-        )}
-        {active === 'editor' && details && (
-          <Editor
-            key={details.id}
-            song={details}
-            drafts={drafts.current}
-            onClose={() => openDock(editorReturn.current)}
-            onSave={(d) => {
-              if (d.id === propsRef.current.song?.id) {
-                pendingLyrics.current?.abort()
-                setDetails(d)
-                setCatalogPreview(false)
-                if (propsRef.current.dock === 'editor')
-                  propsRef.current.onDockChange(editorReturn.current)
-              }
-              props.onLyricsSaved?.(d)
-            }}
-          />
-        )}
+        {lyricView}
+        {panels}
       </div>
       <div className="cp-attribution">
         {players && setup && partCount > 1 && (
