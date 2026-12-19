@@ -1,3 +1,4 @@
+import { musicList, queueMusic } from "./musicbrainz.ts"
 import { type Doc, DB, check, id, valid, ok, body, song, lines, text, Problem } from "./state.ts"
 import { type Catalog, Retry, artistNames, musicText } from "./catalog.ts"
 import { type Asset, type Files, upload, collect, download, MB, publish, keys } from "./objects.ts"
@@ -86,7 +87,7 @@ export function listing(db: DB, owner: string, admin: boolean) {
         progressRate: 100 / seconds,
       })
   }
-  return items
+  return musicList(db, items)
 }
 function retry(db: DB, j: Doc, error?: Retry, phase = "prepare") {
   if (j.attempt) db.del("parts:" + j.attempt)
@@ -504,6 +505,7 @@ export class Scheduler {
         mixStage: "done",
       })
       publishVersion(db, s, v)
+      queueMusic(db, s)
       settle(db, j.id, true)
       const old = db.get("speed", j.worker)?.ratio,
         newRate = Math.max(0.01, Math.min(10, (Date.now() - j.started) / 1000 / duration))

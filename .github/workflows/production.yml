@@ -45,13 +45,15 @@ jobs:
       - name: Build, typecheck and test production bundle
         env:
           PJEVO_PROVIDER_SERVICES: ${{ secrets.PROVIDER_SERVICES }}
+          PJEVO_MUSICBRAINZ: ${{ vars.PJEVO_MUSICBRAINZ }}
+          PJEVO_REVIEWER_ID: ${{ secrets.PJEVO_REVIEWER_ID }}
           PJEVO_PUBLIC_ORIGIN: https://pjevo.com
         run: |
           test -n "$PJEVO_PROVIDER_SERVICES"
           # The CLI can print binding names. Keep the external routing map out of public logs.
           make cloud-build > /dev/null 2>&1
           cd infra/cloudflare
-          unset PJEVO_PROVIDER_SERVICES
+          unset PJEVO_PROVIDER_SERVICES PJEVO_REVIEWER_ID
           npm test
           npm run deploy -- --dry-run > /dev/null 2>&1
       - name: Require current main

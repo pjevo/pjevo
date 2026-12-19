@@ -116,6 +116,18 @@ async function put(mf, path, headers, bytes, code = 200, checksum = sha(bytes).t
     code,
   )
 }
+async function putOutputs(mf, base) {
+  const files = {},
+    frame = Buffer.alloc(42)
+  frame.write("fLaC")
+  frame.writeUInt32BE((44100 << 12) + (1 << 9), 18)
+  frame.writeUInt32BE(44100 * 20, 22)
+  for (const name of ["original", "lead", "backing", "instrumental"]) {
+    await put(mf, "/processor/v2/" + base + "output/" + name + "/0", worker, frame)
+    files[name] = frame.length
+  }
+  return files
+}
 
 test("Guest, passkey upgrade, login with guest merge, preferences and playlist revisions", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
@@ -149,10 +161,16 @@ test("Chunked upload, lease isolation, commit, media ranges, credits and repair"
   await put(mf, path, other.headers, bytes, 403)
   await put(mf, path, a.headers, bytes, 422, "0".repeat(64))
   await put(mf, path, a.headers, bytes)
-  const params = { title: "Test", artist: "Artist", size: bytes.length, lyrics: "[00:00.20]Sample" }
+  const params = {
+    title: "Test", artist: "Artist & Guest", album: "Night",
+    artists: JSON.stringify([" Artist ", null, "Guest"]),
+    size: bytes.length, lyrics: "[00:00.20]Sample",
+  }
   await a.send("import/" + token + "/finish", params, 402)
   await register(a)
   const s = await a.send("import/" + token + "/finish", params)
+  assert.deepEqual(s.artists, ["Artist", "Guest"])
+  assert.equal(s.album, "Night")
   assert.equal((await a.send("account/balance")).reserved, 10)
   const job = await claim(mf)
   assert.equal(job.sheet.lyrics[0].text, "Sample")
@@ -161,22 +179,23 @@ test("Chunked upload, lease isolation, commit, media ranges, credits and repair"
   await json(processor(mf, job.id + "/" + "0".repeat(32) + "/progress"), 409)
   const input = await mf.dispatchFetch(origin + "/processor/v2/" + base + "input/source", { headers: worker })
   assert.equal(await input.text(), bytes.toString())
-  const files = {},
-    frame = Buffer.alloc(42)
-  frame.write("fLaC")
-  frame.writeUInt32BE((44100 << 12) + (1 << 9), 18)
-  frame.writeUInt32BE(44100 * 20, 22)
-  for (const name of ["original", "lead", "backing", "instrumental"]) {
-    await put(mf, "/processor/v2/" + base + "output/" + name + "/0", worker, frame)
-    files[name] = frame.length
+  const files = await putOutputs(mf, base)
+  const tags = {
+    title: "Ignored", artist: "Ignored", album: "Ignored", album_artist: "Band",
+    date: "2020-05-04", track: "3/12", disc: "2", recordingId: "ignored", manual: true,
   }
-  await json(processor(mf, base + "finish", { files, duration: 20 }))
+  await json(processor(mf, base + "finish", { files, duration: 20, tags }))
   await json(processor(mf, base + "finish", { files, duration: 20 }), 409)
   const balance = await a.send("account/balance")
   assert.equal(balance.reserved, 0)
   assert.equal(balance.available, 90)
   const detail = await a.send("songs/" + s.id)
   assert.equal(detail.status, "ready")
+  assert.equal(detail.title, "Test")
+  assert.equal(detail.artist, "Artist & Guest")
+  assert.equal(detail.album, "Night")
+  assert.deepEqual(detail.artists, ["Artist", "Guest"])
+  assert.deepEqual(detail.music, { albumArtist: "Band", year: 2020, track: 3, disc: 2 })
   const audio = origin + detail.audio.lead
   assert.equal((await mf.dispatchFetch(audio, { headers: a.headers })).status, 403)
   const play = { song: s.id, id: "b".repeat(32), elapsed: 0 }
@@ -209,6 +228,7 @@ test("Chunked upload, lease isolation, commit, media ranges, credits and repair"
     }),
   )
   assert.equal((await a.send("songs/" + s.id)).singers.count, 1)
+  assert.deepEqual((await a.send("songs"))[0].music, detail.music)
   assert.equal((await a.send("repairs"))[0].status, "applied")
 })
 
@@ -264,6 +284,189 @@ test("Private catalog, acquisition, timed lyrics, no duplicate reservation and l
   assert.notEqual(again.attempt, job.attempt)
   assert.equal(calls.filter((v) => v === "audio").length, 1)
   await json(processor(mf, job.id + "/" + job.attempt + "/progress"), 409)
+})
+
+test("Catalog credits survive search, suggestions, link imports and alternate selection", async (t) => {
+  const row = {
+    title: "Example", externalId: "first", duration: 20, artist: "Group feat. Guest",
+    artists: ["Group", null, " Guest ", {}], album: " Dawn ", music: { manual: true },
+  }
+  const services = {
+    ...env,
+    PJEVO_PROVIDER_SERVICES: JSON.stringify({ studio: { worker: "audio-source" } }),
+    PJEVO_PROVIDER_TOKENS_JSON: JSON.stringify({ studio: "m".repeat(40) }),
+  }
+  const mf = await preview(t, undefined, undefined, services, undefined, {
+    CATALOG_0: async (req) => {
+      const op = new URL(req.url).pathname.split("/").pop()
+      if (op === "manifest")
+        return Response.json({
+          protocolVersion: 1, transport: "private-post", id: "studio", name: "Studio",
+          capabilities: ["audio", "search", "suggestions", "alternates", "resolve"],
+          surfaces: ["music"], domains: ["music.example.org"],
+        })
+      if (op === "search") return Response.json([row])
+      if (op === "suggestions") return Response.json([{ ...row, externalId: "another" }])
+      if (op === "resolve") return Response.json([{ ...row, externalId: "link" }])
+      if (op === "alternates")
+        return Response.json({
+          candidates: [{
+            externalId: "alt", title: "Other version", duration: 21,
+            artist: "Band", artists: ["Band"], album: "Different album",
+          }],
+        })
+      assert.equal(op, "audio")
+      const p = await req.json()
+      if (p.externalId === "first") return new Response('{"error":"unavailable"}\n')
+      assert.equal(p.externalId, "alt")
+      return new Response('{"externalId":"alt","meta":{"vcodec":"none","artists":["Band","Guest"]},"size":4}\n1234')
+    },
+  })
+  const a = await browser(mf)
+  await register(a)
+  const [found] = await a.send("search?q=Example")
+  const requested = await a.send("requests", { ...found, acquire: true })
+  await claim(mf)
+  const { items } = await a.send("suggestions?after=" + requested.id)
+  const { token } = await a.send("import", {})
+  await put(mf, "/api/import/" + token + "/file/0", a.headers, Buffer.from("source"))
+  const linked = await a.send("import/" + token + "/finish", {
+    size: 6, catalogLink: "https://music.example.org/share",
+  })
+  for (const item of [found, requested, items[0], linked]) {
+    assert.deepEqual(item.artists, ["Group", "Guest"])
+    assert.equal(item.album, "Dawn")
+    assert.equal(item.music, undefined)
+  }
+  const selected = await a.send("songs/" + requested.id)
+  assert.equal(selected.requestedExternalId, "studio~first")
+  assert.equal(selected.externalId, "studio~alt")
+  assert.equal(selected.title, "Other version")
+  assert.equal(selected.artist, "Band")
+  assert.equal(selected.album, "Different album")
+  assert.deepEqual(selected.artists, ["Band", "Guest"])
+})
+
+test("Decoded file tags supply missing metadata without accepting arbitrary fields", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  const { token } = await a.send("import", {})
+  await put(mf, "/api/import/" + token + "/file/0", a.headers, Buffer.from("source"))
+  const song = await a.send("import/" + token + "/finish", { size: 6 })
+  const job = await claim(mf)
+  await json(processor(mf, job.id + "/" + job.attempt + "/decoded", {
+    duration: 30,
+    tags: {
+      title: "Noć", artist: "Đurđa", album: "Mjesec", albumartist: "Grupa",
+      year: "2008", disc: "-1", track: "2/14", manual: true, releaseId: "invalid",
+    },
+  }))
+  const result = await a.send("songs/" + song.id)
+  assert.equal(result.title, "Noć")
+  assert.equal(result.artist, "Đurđa")
+  assert.equal(result.album, "Mjesec")
+  assert.deepEqual(result.music, { albumArtist: "Grupa", year: 2008, track: 2 })
+})
+
+test("MusicBrainz alarm adds album and band credits, and only reviewers can correct them", async (t) => {
+  const band = { id: "00000000-0000-4000-8000-000000000001", name: "River Band", type: "Group" }
+  const recording = {
+    id: "00000000-0000-4000-8000-000000000002",
+    title: "Ljeto", length: 20000, "artist-credit": [{ artist: band }],
+  }
+  const album = {
+    id: "00000000-0000-4000-8000-000000000003",
+    title: "Seasons", status: "Official", "artist-credit": [{ artist: band }],
+    "release-group": { id: "00000000-0000-4000-8000-000000000004", "primary-type": "Album" },
+  }
+  const calls = []
+  const mf = await preview(t, undefined, undefined, { ...env, PJEVO_MUSICBRAINZ: "0" }, (req) => {
+    const url = new URL(req.url)
+    assert.equal(req.method, "GET")
+    assert.equal(req.headers.get("Authorization"), null)
+    assert.equal(req.headers.get("Cookie"), null)
+    assert.match(req.headers.get("User-Agent"), /Pjevo/)
+    calls.push(url.origin + url.pathname)
+    if (url.pathname === "/ws/2/recording")
+      return Response.json({ count: 1, recordings: [{ ...recording, releases: [album] }] })
+    if (url.pathname === "/ws/2/release/" + album.id)
+      return Response.json({ ...album, media: [{ position: 1, tracks: [{ position: 1, recording }] }] })
+    return new Response(null, { status: 404 })
+  })
+  const a = await browser(mf)
+  await register(a)
+  const { token } = await a.send("import", {})
+  await put(mf, "/api/import/" + token + "/file/0", a.headers, Buffer.from("source"))
+  const song = await a.send("import/" + token + "/finish", {
+    size: 6, title: recording.title, artist: band.name,
+  })
+  const job = await claim(mf)
+  const base = job.id + "/" + job.attempt + "/"
+  const files = await putOutputs(mf, base)
+  await json(processor(mf, base + "finish", { files, duration: 20 }))
+  assert.equal((await a.send("songs/" + song.id)).musicStatus, undefined)
+  assert.equal(calls.length, 0)
+  await mf.reconfigure({ PJEVO_MUSICBRAINZ: "1" })
+  let matched
+  for (let n = 0; n < 100; n++) {
+    matched = (await a.send("songs")).find((row) => row.id === song.id)
+    if (matched?.musicStatus) break
+    await delay(100)
+  }
+  assert.equal(matched.musicStatus, "matched", JSON.stringify(matched))
+  assert.deepEqual(calls, [
+    "https://musicbrainz.org/ws/2/recording",
+    "https://musicbrainz.org/ws/2/release/" + album.id,
+  ])
+  assert.equal(matched.music.recordingId, recording.id)
+  assert.deepEqual(matched.music.artists, [band])
+  assert.equal(matched.album, album.title)
+  assert.equal(matched.music.releaseId, album.id)
+  assert.equal(matched.music.tracks[0].recordingId, recording.id)
+  await a.send("songs/" + song.id + "/metadata", {
+    action: "save", revision: matched.musicRevision, title: recording.title,
+    artist: "Other Band", artists: ["Other Band"], album: album.title,
+  }, 403)
+  const detail = await a.send("songs/" + song.id)
+  assert.equal(detail.artist, band.name)
+  assert.deepEqual(detail.music, matched.music)
+
+  // A new release may enable review access or disable the upstream lookup.
+  const path = "songs/" + song.id
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id, PJEVO_MUSICBRAINZ: "0" })
+  assert.equal((await a.send("account")).reviewer, true)
+  assert.equal((await a.send(path)).musicRevision, matched.musicRevision)
+  await a.send(path + "/metadata", {
+    action: "save", revision: matched.musicRevision, title: "Corrected",
+    artist: "Other Band", artists: ["Other Band"], album: "My album", disc: 2, track: 7,
+  })
+  const saved = await a.send(path)
+  assert.equal(saved.musicStatus, "manual")
+  assert.equal(saved.album, "My album")
+  assert.equal(saved.music.track, 7)
+  assert.equal(saved.music.recordingId, undefined)
+  assert.deepEqual(saved.audio, detail.audio)
+  await a.send(path + "/metadata", { action: "reset", revision: matched.musicRevision }, 409)
+  await a.send(path + "/metadata", { action: "detach", revision: saved.musicRevision })
+  const original = await a.send(path)
+  assert.equal(original.artist, band.name)
+  assert.equal(original.album, "")
+  assert.equal(calls.length, 2)
+  await mf.reconfigure({ PJEVO_MUSICBRAINZ: "1" })
+  const { candidates } = await a.send(path + "/metadata", { action: "search", title: recording.title, artist: band.name })
+  assert.equal(candidates[0].releaseId, album.id)
+  await a.send(path + "/metadata", {
+    action: "match", revision: original.musicRevision, recordingId: recording.id, releaseId: album.id,
+  })
+  const selected = await a.send(path)
+  assert.equal(selected.musicStatus, "manual")
+  assert.equal(selected.music.releaseId, album.id)
+  assert.equal(selected.music.tracks.length, 1)
+  await a.send(path + "/metadata", { action: "reset", revision: selected.musicRevision })
+  for (let n = 0; n < 60 && (await a.send(path)).musicStatus !== "matched"; n++) await delay(50)
+  assert.equal((await a.send(path)).musicStatus, "matched")
+  assert.equal(calls.length, 4)
 })
 
 // Opt in with make test-native. No real library, cloud account or provider is used.

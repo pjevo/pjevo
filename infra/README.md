@@ -54,7 +54,9 @@ For a fresh installation generate credentials once outside the checkout with `py
 
 The hosted library checks existing and newly prepared songs in the background. The Durable Object sends only titles, artists, an optional duration range and recording or release IDs to MusicBrainz. Its scheduler shares a rate limit between automatic matching and reviewer searches. The Worker never forwards session data or provider credentials to MusicBrainz.
 
-Set `PJEVO_MUSICBRAINZ=0` before building to disable external metadata lookups. Local browsing, stored matches and reviewer edits remain available.
+Set the optional production variable `PJEVO_MUSICBRAINZ=0` before building to disable external metadata lookups. Local browsing, stored matches and reviewer edits remain available. On the first authenticated visit after enabling lookups the Worker queues ready songs from the existing library.
+
+The optional production secret `PJEVO_REVIEWER_ID` identifies the registered reviewer by the 32-character ID in Account → Profile. Only that account may correct shared metadata. This is the existing full reviewer role, including library administration and unlimited credits. Leave it unset to grant no reviewer privileges.
 
 ## Terraform release
 
