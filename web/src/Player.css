@@ -499,6 +499,7 @@
   }
 }
 .cp-root .cp-lyric {
+  position: relative;
   width: 100%;
   text-align: left;
   display: block;
@@ -519,10 +520,9 @@
   color: #ffffffae;
 }
 .cp-root .cp-lyric.cp-current {
-  position: relative;
   color: var(--active);
 }
-.cp-root .cp-lyric:has(.cp-count) {
+.cp-root .cp-current:has(.cp-count) {
   color: var(--white);
 }
 /* Reserve space between phrases even after the countdown disappears, so

@@ -73,7 +73,7 @@ async function run(engine) {
   const browser = await engine.launch({ headless: true })
   try {
     const page = await browser.newPage({
-      viewport: engine === webkit ? { width: 390, height: 820 } : { width: 1280, height: 840 },
+      viewport: engine === webkit ? { width: 390, height: 820 } : { width: 1280, height: 960 },
       serviceWorkers: 'block',
     })
     await page.addInitScript(() =>
@@ -118,6 +118,7 @@ async function run(engine) {
     await page.goto(origin)
     await page.locator('.cp-mini .cp-pop').click()
     const badge = page.locator('.cp-current .cp-count')
+    const preview = page.locator('.cp-current ~ .cp-lyric .cp-count')
     const seek = page.locator('.cp-stage .cp-seek')
     const progress = (target = badge) =>
       target.evaluate((el) => el.style.getPropertyValue('--progress'))
@@ -168,20 +169,21 @@ async function run(engine) {
       if (expected == null)
         return assert.equal(await target.count(), 0, 'unexpected cue at ' + time)
       await target.waitFor()
-      assert.equal(await progress(target), expected + '%', name + ' fill at ' + time)
+      const fill = parseFloat(await progress(target))
+      assert.ok(Math.abs(fill - expected) < 0.001, name + ' fill at ' + time + ': ' + fill)
       assert.equal((await target.textContent()).trim(), label)
       const clip = await target
         .locator('.cp-count-fill')
         .evaluate((el) => getComputedStyle(el).clipPath)
       const right = clip.match(/^inset\(0(?:px|%)?\s+(?:calc\()?([\d.]+)%/)
-      assert.equal(
-        Number(right?.[1]),
-        100 - expected,
+      assert.ok(
+        Math.abs(Number(right?.[1]) - (100 - expected)) < 0.001,
         name + ' right inset at ' + time + 's: ' + clip,
       )
     }
     await page.locator('.cp-stage .cp-play[aria-label="Play"]:enabled').waitFor()
     await check(0, 0, 'Vocals in 8s')
+    assert.equal(await preview.count(), 0, 'the intro takes priority over later breaks')
     assert.equal(await page.locator('.cp-lyric').count(), 3, 'ignore musical-note rows')
     await page.locator('.cp-stage .cp-play').click()
     await page.waitForFunction(
@@ -230,21 +232,54 @@ async function run(engine) {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await check(7, 87.5, 'Vocals in 1s')
     await check(8)
-    await check(15, 50, 'Vocals in 4s') // halfway from the previous sung line's end at 11s
+    // The next entry is already on screen at 8s, three seconds before the break.
+    await check(8, 0, 'Vocals in 11s', preview)
+    await check(9, 100 / 11, 'Vocals in 10s', preview)
+    assert.equal(await page.locator('[aria-current=true].cp-lyric').textContent(), 'One')
+    const placement = await preview.evaluate(async (el) => {
+      const row = el.closest('.cp-lyric')
+      const active = row.previousElementSibling
+      await Promise.allSettled(row.getAnimations().map((a) => a.finished))
+      const text = document.createRange()
+      text.selectNodeContents(active)
+      const box = el.getBoundingClientRect()
+      const above = text.getBoundingClientRect().bottom
+      text.selectNodeContents(row.lastChild)
+      return {
+        between: above <= box.top && box.bottom <= text.getBoundingClientRect().top,
+        dimmed: getComputedStyle(row).color === getComputedStyle(row.nextElementSibling).color,
+      }
+    })
+    assert.deepEqual(placement, { between: true, dimmed: true })
+    await page.locator('.cp-stage .cp-play').click()
+    await page.waitForFunction(() =>
+      parseFloat(document.querySelector('.cp-count').style.getPropertyValue('--progress')) > 10,
+    )
+    await page.locator('.cp-stage .cp-play[aria-label="Pause"]').click()
+    await page.locator('.cp-stage .cp-play[aria-label="Play"]').waitFor()
+    const pausedPreview = await progress(preview)
+    await page.waitForTimeout(200)
+    assert.equal(await progress(preview), pausedPreview)
+    await check(10, 200 / 11, 'Vocals in 9s', preview)
+    await check(11, 300 / 11, 'Vocals in 8s') // focus changes without resetting the meter
+    await check(15, 700 / 11, 'Vocals in 4s')
     await checkPrevious('One')
     await seek.fill('17.25')
     assert.equal(await pulse(), true)
     await checkPrevious('One')
     await check(19)
     await check(23) // only 1.8s between lines
-    await check(13, 25, 'Vocals in 6s') // backward seek
+    assert.equal(await preview.count(), 0)
+    await check(9, 100 / 11, 'Vocals in 10s', preview) // backward seek
+    await check(13, 500 / 11, 'Vocals in 6s')
+    const beforeReload = await progress()
 
     // Reload restores the paused performance without another click or seek.
     assert.equal(new URL(page.url()).pathname, '/sing/cue')
     await page.reload()
     await page.locator('.cp-stage .cp-play[aria-label="Play"]:enabled').waitFor()
     assert.equal(Number(await seek.inputValue()), 13)
-    assert.equal(await progress(), '25%')
+    assert.equal(await progress(), beforeReload)
     assert.equal((await badge.textContent()).trim(), 'Vocals in 6s')
 
     // At the same paused position, the catalog line starts one second earlier.
@@ -273,7 +308,12 @@ async function run(engine) {
       await inactive.click()
     }
     assert.equal(await aligned.getAttribute('aria-pressed'), 'true')
-    assert.equal(await progress(), '25%')
+    assert.equal(await progress(), beforeReload)
+    await check(9, 100 / 11, 'Vocals in 10s', preview)
+    await catalog.click()
+    await check(9, 10, 'Vocals in 9s', preview)
+    await page.getByRole('button', { name: 'Show lyrics later' }).click()
+    await check(9, 9, 'Vocals in 10s', preview)
 
     // A direct link selects a new recording and starts at the beginning.
     await page.goto(origin + '/sing/duet?panel=mixer')
@@ -290,6 +330,12 @@ async function run(engine) {
     await handoff(6.9)
     await handoff(7, 0, 'Part 2 in 5s')
     await handoff(8, 20, 'Part 2 in 4s')
+    if (engine === webkit) {
+      // The mixer leaves room for two upcoming rows on this phone.
+      assert.equal(await preview.count(), 0)
+      await check(9, 0, 'Part 1 · Vocals in 13s', preview)
+      await check(9.5, 50 / 13, 'Part 1 · Vocals in 13s', preview)
+    }
     await handoff(9.5, 50, 'Part 2 in 3s') // same 5s window on the second line
     assert.equal((await label.textContent()).trim(), 'Part 1')
     if ((await mixer.getAttribute('aria-pressed')) !== 'true') await mixer.click()
@@ -303,18 +349,30 @@ async function run(engine) {
     await page.getByRole('button', { name: 'Sing part 2' }).click()
     await mixer.click()
     await handoff(9.5, 50, 'Your turn in 3s')
+    // Let the resize observer account for the extra space after closing the mixer.
+    await page.waitForFunction(() =>
+      parseFloat(document.querySelector('.cp-count').style.getPropertyValue('--progress')) > 30,
+    )
+    // A different singer enters before the upcoming break, two rows down.
+    await check(9.5, 550 / 18, 'Part 1 · Vocals in 13s', preview)
+    assert.equal(await page.locator('.cp-current + .cp-lyric + .cp-lyric .cp-count').count(), 1)
     await handoff(11.5, 90, 'Your turn in 1s') // 1.2s pause before the handoff
     assert.equal((await label.textContent()).trim(), 'Part 1')
     assert.equal(await badge.count(), 0)
     await handoff(12)
     assert.equal((await label.textContent()).trim(), 'Part 2 · Your turn')
     assert.equal(await background(label), part2)
-    await check(19, 50, 'Part 1 · Vocals in 3s') // long break returns to the vocals meter
+    await check(13, 50, 'Part 1 · Vocals in 9s', preview)
+    await check(19, 1500 / 18, 'Part 1 · Vocals in 3s')
     await checkPrevious('Answer')
     assert.equal(await next.count(), 0)
-    await handoff(25, 20, 'Your turn in 4s')
-    await check(26.5, 50, 'Part 2 · Vocals in 3s') // keep the same fill into the 3s break
+    await check(25, 300 / 7, 'Your turn · Vocals in 4s', preview)
+    assert.equal(await next.count(), 0, 'avoid duplicate timers for the same handoff')
+    assert.equal(await background(preview.locator('.cp-count-fill')), part2)
+    await check(26.5, 450 / 7, 'Your turn · Vocals in 3s')
     assert.equal(await pulse(), false, 'short handoff should stay still')
+    await check(29)
+    assert.equal(await preview.count(), 0)
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ engine: name, pass: true }))
   } finally {

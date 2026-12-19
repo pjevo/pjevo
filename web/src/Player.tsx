@@ -788,18 +788,20 @@ function Countdown({
   duration,
   remaining,
   nextSinger,
+  longBreak,
 }: {
   title: string
   duration: number
   remaining: number
   nextSinger?: number
+  longBreak?: boolean
 }) {
   const seconds = Math.ceil(remaining)
   const label = t('{title} in {seconds}s', { title, seconds })
   // Use the audio clock so seeking, pausing and lyric delay also move the pulse.
   // Each tick rises and settles in the first half of the displayed second.
   const pulse =
-    !nextSinger && duration > 5 && remaining <= 3 && remaining > 0
+    longBreak && remaining <= 3 && remaining > 0
       ? Math.sin(Math.PI * Math.min(1, (seconds - remaining) * 2)) ** 2
       : undefined
   // Keep the pill width stable when the remaining time loses a digit.
@@ -841,6 +843,7 @@ const LyricRow = memo(function LyricRow({
   singing,
   players,
   countIn,
+  vocalStart,
 }: {
   line: Line
   afterBreak: boolean
@@ -850,12 +853,18 @@ const LyricRow = memo(function LyricRow({
   cue?: LyricPart
   singing?: number
   players?: string[]
-  countIn: number
+  countIn?: { duration: number; longBreak: boolean }
+  vocalStart?: number
 }) {
   useLanguage()
   cue = cueAt(cue, elapsed)
+  // The visible vocals badge already announces this handoff.
+  if (cue?.next && cue.next.start === vocalStart) cue = { singer: cue.singer }
   const singer = cue?.singer
-  const label = singer && (players?.[singer - 1] ?? t('Part {number}', { number: singer }))
+  const label =
+    singer &&
+    (players?.[singer - 1] ??
+      (countIn && singer === singing ? t('Your turn') : t('Part {number}', { number: singer })))
   return (
     <button
       type="button"
@@ -864,28 +873,22 @@ const LyricRow = memo(function LyricRow({
       data-after-break={afterBreak || undefined}
       style={singer ? ({ '--part': partColor(singer) } as CSSProperties) : undefined}
       aria-current={active ? 'true' : undefined}
-      aria-label={!active && label ? label + ' · ' + line.text : undefined}
+      aria-label={!active && !countIn && label ? label + ' · ' + line.text : undefined}
       tabIndex={active ? 0 : -1}
       onClick={() => onSeek(line.start)}
     >
-      {active &&
-        (countIn >= MIN_COUNT_IN && line.start > elapsed ? (
-          <Countdown
-            title={(label ? label + ' · ' : '') + t('Vocals')}
-            duration={countIn}
-            remaining={line.start - elapsed}
-          />
-        ) : (
-          cue && (
-            <TurnCue
-              cue={cue}
-              singing={singing}
-              players={players}
-              elapsed={elapsed}
-              line={line}
-            />
-          )
-        ))}
+      {countIn ? (
+        <Countdown
+          title={(label ? label + ' · ' : '') + t('Vocals')}
+          duration={countIn.duration}
+          remaining={line.start - elapsed}
+          longBreak={countIn.longBreak}
+        />
+      ) : (
+        active && cue && (
+          <TurnCue cue={cue} singing={singing} players={players} elapsed={elapsed} line={line} />
+        )
+      )}
       {active && line.words?.length
         ? line.words.map((word, i) => {
             const fill = (100 * (elapsed - word.start)) / Math.max(0.05, word.end - word.start)
@@ -902,6 +905,18 @@ const LyricRow = memo(function LyricRow({
     </button>
   )
 })
+
+function focusTime(lines: Line[], i: number, cues?: LyricPart[]) {
+  const end = lines[i - 1].end
+  const start = lines[i].start
+  if (start - end >= MIN_COUNT_IN) return end
+  // Keep an imminent handoff visible through short rests, right up to the
+  // next lyric. Otherwise hold the previous line for up to 0.4 seconds.
+  const next = cues?.[i - 1]?.next
+  if (next && next.start - start <= TURN_PREVIEW_SECONDS) return start
+  return Math.min(start, end + 0.4)
+}
+
 function lyricIndex(lines: Line[], time: number, cues?: LyricPart[]) {
   let lo = 0,
     hi = lines.length
@@ -910,21 +925,25 @@ function lyricIndex(lines: Line[], time: number, cues?: LyricPart[]) {
     if (lines[mid].start <= time) lo = mid + 1
     else hi = mid
   }
-  let index = Math.max(0, lo - 1)
-  if (lo > 0 && lo < lines.length) {
-    // Start the meter at the end of the last phrase. Keep the usual short
-    // hold between sung lines when there is no countdown.
-    const end = lines[index].end
-    const gap = lines[lo].start - end
-    // Keep an imminent handoff visible through short rests, right up to the
-    // next lyric. Longer breaks have their own vocal countdown.
-    const next = cues?.[index]?.next
-    if (gap < MIN_COUNT_IN && next && next.start - lines[lo].start <= TURN_PREVIEW_SECONDS)
-      return index
-    const hold = gap >= MIN_COUNT_IN ? 0 : 0.4
-    if (time >= end + hold) index = lo
+  if (lo > 0 && lo < lines.length && time >= focusTime(lines, lo, cues)) return lo
+  return Math.max(0, lo - 1)
+}
+
+// Find the first centered lyric that brings the space above the entry into
+// view. Row offsets ignore the track's animated translation between lyrics.
+function previewIndex(track: HTMLElement, entry: number) {
+  if (entry === 0) return 0
+  const row = track.children[entry] as HTMLElement
+  const previous = track.children[entry - 1] as HTMLElement
+  const gapCenter = (row.offsetTop + previous.offsetTop + previous.offsetHeight) / 2
+  const firstCenter = gapCenter - track.parentElement!.clientHeight / 2
+  let i = entry
+  while (i > 0) {
+    const line = track.children[i - 1] as HTMLElement
+    if (line.offsetTop + line.offsetHeight / 2 < firstCenter) break
+    i--
   }
-  return index
+  return i
 }
 
 function Lyrics({
@@ -949,14 +968,33 @@ function Lyrics({
   players?: string[]
 }) {
   const list = useRef<HTMLDivElement>(null)
-  const start = lines[index].start
-  const gap = start - Math.max(-delay, lines[index - 1]?.end ?? -delay)
-  // When "Vocals in" takes over an existing singer countdown, continue its
-  // fill instead of restarting at the beginning of a two-to-five-second rest.
+  const breaks = useMemo(() => {
+    const result = []
+    let previousStart = -delay
+    for (let i = 0; i < lines.length; i++) {
+      const start = lines[i].start
+      const gap = start - Math.max(-delay, lines[i - 1]?.end ?? -delay)
+      if (gap < MIN_COUNT_IN) continue
+      result.push({ i, start, gap, previousStart })
+      previousStart = start
+    }
+    return result
+  }, [lines, delay])
+  const entry = breaks.find(({ start }) => start > time)
+  const [previewStart, setPreviewStart] = useState(0)
   const countIn =
-    gap >= MIN_COUNT_IN && cues?.[index - 1]?.next?.start === start
-      ? Math.max(gap, TURN_PREVIEW_SECONDS)
-      : gap
+    entry && time >= previewStart
+      ? {
+          i: entry.i,
+          start: entry.start,
+          // A singer cue may already be filling on a short screen.
+          duration: Math.max(
+            entry.start - previewStart,
+            cues?.[entry.i - 1]?.next?.start === entry.start ? TURN_PREVIEW_SECONDS : 0,
+          ),
+          longBreak: entry.gap > 5,
+        }
+      : undefined
   const seekRef = useRef(onSeek)
   seekRef.current = onSeek
   const [seek] = useState(() => (t: number) => seekRef.current(t))
@@ -964,6 +1002,13 @@ function Lyrics({
     const track = list.current!
     const active = track.children[index] as HTMLElement
     const offset = () => {
+      if (entry) {
+        // Anchor the fill to song time so seeks and reloads reproduce it.
+        // Never start a second countdown before the previous entry.
+        const first = previewIndex(track, entry.i)
+        const from = first === 0 ? -delay : focusTime(lines, first, cues)
+        setPreviewStart(Math.max(entry.previousStart, from))
+      }
       const half = active.offsetHeight / 2
       if (index === 0) track.style.setProperty('--first-half', half + 'px')
       return -active.offsetTop - half
@@ -982,8 +1027,9 @@ function Lyrics({
       track.style.transition = ''
     })
     observer.observe(track)
+    observer.observe(track.parentElement!)
     return () => observer.disconnect()
-  }, [index, lines, cues])
+  }, [index, lines, cues, entry, delay])
   return (
     <div className={cues ? 'cp-lyrics cp-by-part' : 'cp-lyrics'} data-players={players?.length}>
       <div className="cp-lines" ref={list}>
@@ -995,9 +1041,10 @@ function Lyrics({
             cue={i < index && cues?.[i].handoff ? cueAt(cues[i], l.end) : cues?.[i]}
             singing={singing}
             players={players}
-            countIn={i === index ? countIn : 0}
+            countIn={i === countIn?.i ? countIn : undefined}
+            vocalStart={i === index ? countIn?.start : undefined}
             active={i === index}
-            elapsed={i === index ? time : 0}
+            elapsed={i === index || i === countIn?.i ? time : 0}
             onSeek={seek}
           />
         ))}
