@@ -3,11 +3,8 @@ import asyncio
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
-import shutil
 import signal
-import tempfile
 import time
 from urllib.parse import urlsplit
 
@@ -15,7 +12,7 @@ import requests
 import soundfile as sf
 
 from tools.instrumental import is_instrumental
-from workers import acquisition, opus, remote, transfer
+from workers import acquisition, opus, remote, scratch, transfer
 
 BLOCK = 8 * 1024**2
 STEMS = ("original", "lead", "backing", "instrumental")
@@ -165,6 +162,8 @@ class Attempt:
                 work.create_task(asyncio.to_thread(self.client.read, self.base + "input/" + name,
                                                    folder / (name + ".flac"), size))
         manifest = await opus.encode(folder, inputs, codec)
+        for name in inputs:
+            scratch.discard(folder / (name + ".flac"))
         async with asyncio.TaskGroup() as work:
             uploads = {tier: work.create_task(asyncio.to_thread(
                 self.client.write, self.base + "output/" + tier, folder / tier)) for tier in opus.TIERS}
@@ -221,6 +220,7 @@ class Attempt:
                 size = await asyncio.to_thread(self.client.write, self.base + "output/source", folder / "source")
                 await self.client.post(self.base + "acquired", size=size)
             tags = await recording_tags(folder)
+            scratch.discard(folder / "source")
             if not sheet.get("lyricsEdited") and abs(self.job.get("duration", 0) - duration) > 0.1:
                 lookup = await self.client.post(self.base + "decoded", duration=duration, tags=tags)
                 if lookup.get("deferred"):
@@ -263,6 +263,10 @@ class Attempt:
                 await encoders["backing"]
                 if not instrumental:
                     await self.infer("parts", folder, out, {"task": "parts"}, ["lead.flac", "backing.flac"])
+            # Speech and all encoders have finished. Drop the large PCM copies
+            # before potentially slow uploads.
+            for name in STEMS:
+                scratch.discard(folder / (name + ".wav"))
             fields = dict(transcript.result(), duration=duration, tags=tags, instrumental=instrumental)
             if (out / "singers.json").is_file():
                 fields["singers"] = json.loads((out / "singers.json").read_text())
@@ -280,12 +284,11 @@ class Attempt:
             await self.client.post(self.base + "progress")
 
     async def run(self):
-        if shutil.disk_usage(tempfile.gettempdir()).free < 3 * 1024**3:
-            raise OSError("Insufficient scratch space")
-        with tempfile.TemporaryDirectory(prefix="pjevo-model-") as root:
+        scratch.require_space(3)
+        with scratch.workspace() as folder:
             async with asyncio.TaskGroup() as tasks:
                 renew = tasks.create_task(self.renew())
-                await self.process(Path(root))
+                await self.process(folder)
                 renew.cancel()
 
 
@@ -326,8 +329,8 @@ async def main():
         while True:
             ready.clear()
             try:
-                if shutil.disk_usage(tempfile.gettempdir()).free < 3 * 1024**3:
-                    raise OSError("Insufficient scratch space")
+                scratch.recover()
+                scratch.require_space(3)
                 job = await client.post("claim", acquisitionProviders=list(providers),
                                         checkInstrumental=True, opus=1)
                 if not job.get("idle"):

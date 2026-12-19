@@ -7,13 +7,12 @@ from pathlib import Path
 import re
 import signal
 import sys
-import tempfile
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus, WebSocketException
 
-from workers import processor, transfer as wire
+from workers import processor, scratch, transfer as wire
 
 
 class DirectConnect(connect):
@@ -87,8 +86,8 @@ class Model:
         attempt, body, sizes = packet["id"], packet["body"], packet["files"]
         wire.check(re.fullmatch("[0-9a-f]{32}", attempt) and isinstance(sizes, dict))
         wire.inputs(self.role, body, set(sizes))
-        with tempfile.TemporaryDirectory(prefix="pjevo-job-") as tmp:
-            folder = Path(tmp)
+        scratch.recover()
+        with scratch.workspace() as folder:
             out = folder / ".repair-output"
             out.mkdir()
             await wire.receive(ws, sizes, folder)
@@ -157,6 +156,7 @@ async def main():
         sys.exit("Missing separator. Start with make remote-worker after ./setup.sh")
     url = address(os.getenv("PJEVO_WORKER_URL", ""))
     headers = credentials()
+    scratch.recover()
     task = asyncio.current_task()
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, task.cancel)

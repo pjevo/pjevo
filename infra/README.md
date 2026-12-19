@@ -83,6 +83,8 @@ make remote-worker
 
 The agent connects to `/processor/v2/events` for wakeups, also checks once per minute and claims one job at a time. Every download, progress report and output checks the worker ID and current attempt. The lease lasts two minutes and renews every 25 seconds. Each extra machine needs its own ID and independent random token in `PROCESSORS`. Rotate or revoke credentials by releasing the updated secret. The earlier `/processor/v1` gateway remains available separately with `make legacy-remote-worker`.
 
+Install `workers/scratch.py` alongside `workers/native.py` and `workers/remote.py`. Each attempt holds an exclusive file lock in its private temporary directory. Processing releases the local source and intermediate audio as their consumers finish, then removes the workspace on completion, failure or cancellation. Before claiming work, the agent and Opus backfill reclaim interrupted attempts with a valid marker and no live lock. This runs before the 3 GiB agent and 6 GiB backfill free-space checks. Keep `TMPDIR` stable across restarts. Unmarked directories from older installations, compiled model caches and active jobs are left alone.
+
 Keep `tools/instrumental.py` with the other model helpers when updating a standalone Mac processor. The agent checks recordings without lyric evidence after separation. When the request queue is empty, updated agents can also classify older recordings that have no lyrics. These checks read only the original, lead and backing FLACs under a short lease. They preserve the audio, version IDs, credit balances and play history. A concurrent edit invalidates the check.
 
 ### Adaptive Opus delivery

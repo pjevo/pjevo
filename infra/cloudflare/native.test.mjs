@@ -1200,7 +1200,7 @@ test(
     const { createServer } = await import("node:http")
     const { once } = await import("node:events")
     const { spawn } = await import("node:child_process")
-    const { mkdtemp, writeFile, rm } = await import("node:fs/promises")
+    const { mkdtemp, readdir, writeFile, rm } = await import("node:fs/promises")
     const { tmpdir } = await import("node:os")
     const { join } = await import("node:path")
     const mf = await preview(t, undefined, undefined, env)
@@ -1263,6 +1263,7 @@ test(
       env: {
         ...process.env,
         PJEVO_DATA: dir,
+        TMPDIR: dir,
         PJEVO_WORKER_URL: "http://127.0.0.1:" + server.address().port,
         PJEVO_WORKER_TOKEN_FILE: tokenFile,
         PJEVO_WORKER_ID: "mac",
@@ -1311,6 +1312,10 @@ test(
           assert.equal(audio.toString("ascii", 28, 36), "OpusHead")
           assert.equal(audio.length, sizes[0])
         }
+        // The finish response can still be in flight when the packs become visible.
+        const jobs = async () => (await readdir(dir)).filter(name => name.startsWith("pjevo-model-"))
+        for (let n = 0; n < 40 && (await jobs()).length; n++) await delay(50)
+        assert.deepEqual(await jobs(), [])
         return
       }
       if (details.status === "failed" || python.exitCode != null) assert.fail(log.slice(-1600))

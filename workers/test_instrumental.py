@@ -28,14 +28,21 @@ class InstrumentalProcessing(unittest.IsolatedAsyncioTestCase):
                 if scan:
                     track = {"original": mix, "lead": lead, "backing": backing}[target.stem]
                     sf.write(target, track, rate)
+                else:
+                    target.write_bytes(b"source")
 
             async def infer(role, *args):
                 if role == "split":
+                    self.assertFalse((path / "source").exists())
                     sf.write(path / "lead.wav", lead, rate)
                     sf.write(path / "backing.wav", backing, rate)
                 return {}
 
-            client = Mock(read=read, post=AsyncMock(), write=Mock(return_value=10))
+            def write(*args):
+                self.assertFalse(any(path.glob("*.wav")))
+                return 10
+
+            client = Mock(read=read, post=AsyncMock(), write=Mock(side_effect=write))
             attempt = native.Attempt(client, {}, job)
             attempt.infer = AsyncMock(side_effect=infer)
             if not scan:

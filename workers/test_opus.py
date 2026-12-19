@@ -91,6 +91,7 @@ class OpusDelivery(unittest.IsolatedAsyncioTestCase):
 
         def write(path, file):
             self.assertEqual(path, self.attempt.base + "output/" + file.name)
+            self.assertFalse(any(self.root.glob("*.flac")))
             return file.stat().st_size
 
         self.client.read.side_effect = read

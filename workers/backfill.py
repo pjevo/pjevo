@@ -2,13 +2,11 @@
 
 import asyncio
 import os
-import shutil
-import tempfile
 import time
 
 import requests
 
-from workers import native, remote, transfer
+from workers import native, remote, scratch, transfer
 
 
 def reason(error):
@@ -22,8 +20,8 @@ def reason(error):
 async def drain(client):
     failures = 0
     while True:
-        if shutil.disk_usage(tempfile.gettempdir()).free < 6 * 1024**3:
-            raise OSError("Insufficient scratch space")
+        scratch.recover()
+        scratch.require_space(6)
         try:
             job = await client.post("opus/claim", opus=1)
         except (requests.RequestException, RuntimeError):
