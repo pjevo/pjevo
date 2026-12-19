@@ -140,6 +140,11 @@ try {
     songs: [], repairs: [],
   })
   const visitorId = (await (await visitor.request.get(url + '/api/account')).json()).id
+  const denied = await visitor.request.post(url + '/api/songs/' + saved.id + '/cancel', {
+    headers: { 'X-Pjevo-Account': visitorId },
+    data: {},
+  })
+  assert.equal(denied.status(), 404)
   const submitted = await visitor.request.post(url + '/api/requests', {
     headers: { 'X-Pjevo-Account': visitorId },
     data: { externalId: 'visitor-only', title: 'Visitor request' },
@@ -373,6 +378,13 @@ try {
   await page.getByRole('link', { name: 'Active 2', exact: true }).waitFor()
   await page.getByText('Requested by Guest #' + visitorId.slice(0, 8)).waitFor()
   await page.getByText('Unknown requester').waitFor()
+  await button('Cancel request · Visitor request').click()
+  await button('Cancel request').click()
+  await page.getByRole('link', { name: 'Active 1', exact: true }).waitFor()
+  assert.equal((await page.request.get(url + '/api/songs/' + visitorSong)).status(), 404)
+  const remaining = await (await page.request.get(url + '/api/requests')).json()
+  assert.ok(!remaining.songs.includes(visitorSong))
+  assert.equal(remaining.requesters[visitorSong], undefined)
   await page.getByRole('link', { name: 'Completed 2', exact: true }).click()
   await page.getByText('Reported by ' + reviewer.name + ' #' + reviewer.id.slice(0, 8)).waitFor()
   await page.goto(url + '/sing/' + second)

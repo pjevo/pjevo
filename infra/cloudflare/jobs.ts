@@ -55,6 +55,18 @@ function sorted(db: DB) {
       x.id.localeCompare(y.id),
   )
 }
+// Lyrics may already be available while the song is still queued. A lease
+// starts processing even at 0%, and its start time survives automatic retries.
+export function cancellationStatus(db: DB, s: Doc, j: Doc | undefined, owner: string, admin: boolean) {
+  if (s.status === "requested" && !j)
+    return admin || db.get("savedRequests", s.id)?.user === owner ? 200 : 403
+  if (
+    s.status !== "processing" || s.stage !== "Queued" || s.retry ||
+    !j || j.repair || j.started || j.resubmitted || j.phase === "leased"
+  )
+    return 409
+  return admin || db.get("holds", j.id)?.user === owner ? 200 : 403
+}
 export function listing(db: DB, owner: string, admin: boolean) {
   const personal = new Map(db.all("personal:" + owner).map((p) => [p.id, p]))
   const items = db
@@ -63,6 +75,9 @@ export function listing(db: DB, owner: string, admin: boolean) {
     .map((s) => summary(s, personal.get(s.id), admin) as Doc)
   const map = new Map(items.map((s) => [s.id, s]))
   const jobs = sorted(db)
+  for (const s of items)
+    if (s.status === "requested" && (admin || s.requestedByMe))
+      s.canCancel = cancellationStatus(db, s, undefined, owner, admin) === 200
   const rates = db.all("speed")
   const rate = rates.length ? rates.reduce((sum, r) => sum + r.ratio, 0) / rates.length : 0.6
   const lanes = Array.from(
@@ -83,6 +98,7 @@ export function listing(db: DB, owner: string, admin: boolean) {
     if (!j.repair && (admin || s.requestedByMe))
       Object.assign(s, {
         processingPosition: ++position,
+        canCancel: cancellationStatus(db, s, j, owner, admin) === 200,
         canPrioritize: admin && j.phase !== "leased" && position > 1,
         etaSeconds: Math.ceil(lanes[lane]),
         progressRate: 100 / seconds,

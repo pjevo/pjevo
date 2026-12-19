@@ -123,7 +123,9 @@ export default function Dialogs({
           ? 'Song details'
           : modal.type === 'acquire'
             ? 'Process recording'
-            : hosted ? 'Hosted library' : 'Local library'
+            : modal.type === 'cancel'
+              ? 'Cancel request?'
+              : hosted ? 'Hosted library' : 'Local library'
   const save = async (msg: MessageKey) => {
     await refresh()
     close()
@@ -383,6 +385,44 @@ export default function Dialogs({
             cloud && !check,
           )}
         </form>
+      )}
+      {modal.type === 'cancel' && song && (
+        <>
+          <strong className="cancelTitle">{song.title}</strong>
+          {song.canCancel ? (
+            <>
+              <p>
+                {t('This removes the request for everyone and releases any reserved credits.')}
+                {song.hasSource && ' ' + t('The saved audio will also be deleted.')}
+              </p>
+              <div className="two cancelActions">
+                <button className="btn" disabled={!!busy} onClick={close}>
+                  {t('Keep request')}
+                </button>
+                <button
+                  className="btn cancelRequest"
+                  disabled={!!busy}
+                  aria-busy={!!busy}
+                  onClick={() => run('Cancel', async () => {
+                    try {
+                      await send('songs/' + encodeURIComponent(song.id) + '/cancel')
+                    } catch (e) {
+                      await refresh()
+                      throw e
+                    }
+                    close()
+                    remove(song)
+                    notify('Request canceled')
+                    await refresh()
+                  })}
+                >
+                  {busy && <LoaderCircle className="spin" />}
+                  {t('Cancel request')}
+                </button>
+              </div>
+            </>
+          ) : !error && <p>{t('This request can no longer be canceled.')}</p>}
+        </>
       )}
       {modal.type === 'details' && song && (
         <>

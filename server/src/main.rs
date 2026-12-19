@@ -91,6 +91,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/songs/{id}/played", post(played))
         .route("/api/songs/{id}/listening", post(listening))
         .route("/api/songs/{id}/retry", post(retry))
+        .route("/api/songs/{id}/cancel", post(cancel))
         .route("/api/songs/{id}/prioritize", post(prioritize))
         .route("/api/songs/{id}/review", post(review))
         .route(
@@ -178,6 +179,12 @@ impl ApiError {
     fn not_found() -> Self {
         Self(StatusCode::NOT_FOUND, "Song or resource not found".into())
     }
+    fn cannot_cancel() -> Self {
+        Self(
+            StatusCode::CONFLICT,
+            "This request can no longer be canceled.".into(),
+        )
+    }
     fn external(e: impl ToString) -> Self {
         Self(StatusCode::BAD_GATEWAY, e.to_string())
     }
@@ -263,8 +270,9 @@ async fn songs(State(app): State<App>) -> Result<Json<Vec<eta::Row>>> {
     let mut q = c.prepare(
         "SELECT json_remove(body,'$.lyrics','$.audio','$.credit','$.partFix'), COALESCE(sequence,0),
                 COALESCE(total_ms,0), json_extract(body,'$.partFix.version'), acquisition.id IS NOT NULL,
-                json_extract(body,'$.lyricsDraft') IS TRUE
+                json_extract(body,'$.lyricsDraft') IS TRUE, p.song IS NOT NULL, p.owner
          FROM songs LEFT JOIN processing_priority USING(id) LEFT JOIN acquisition USING(id)
+         LEFT JOIN pending_requests p ON p.song=songs.id
          LEFT JOIN (SELECT song AS id, SUM(elapsed_ms) AS total_ms FROM listening GROUP BY song)
            USING(id)
          ORDER BY json_extract(body,'$.createdAt') DESC,songs.rowid DESC",
@@ -277,13 +285,16 @@ async fn songs(State(app): State<App>) -> Result<Json<Vec<eta::Row>>> {
             r.get::<_, Option<String>>(3)?,
             r.get::<_, bool>(4)?,
             r.get::<_, bool>(5)?,
+            r.get::<_, bool>(6)?
+                && accounts::controls_request(r.get::<_, Option<String>>(7)?.as_deref()),
         ))
     })?;
     let mut out = vec![];
     for row in rows {
-        let (body, priority, listened_ms, fixed_version, authorized, draft) = row?;
+        let (body, priority, listened_ms, fixed_version, authorized, draft, pending) = row?;
         let mut song = visible_song(serde_json::from_str::<Song>(&body)?);
         accounts::personalize(&c, &mut song)?;
+        song.can_cancel = pending && app.waiting_for_processing(&song);
         song.listened_ms = Some(listened_ms);
         song.retry = limits.waiting(&app, &song, authorized);
         if song.status == "ready" {
@@ -502,6 +513,10 @@ async fn prioritize(State(app): State<App>, Path(id): Path<String>) -> Result<Js
     app.prioritize(&id)?;
     Ok(Json(json!({"ok":true})))
 }
+async fn cancel(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
+    app.cancel_request(&id)?;
+    Ok(Json(json!({"ok":true})))
+}
 #[derive(Deserialize, Default)]
 struct Retry {
     #[serde(default)]
@@ -540,6 +555,9 @@ async fn retry(
         c.execute("INSERT OR IGNORE INTO acquisition(id) VALUES (?)", [&id])?;
     }
     accounts::request(&c, &id)?;
+    if d.song.status == "requested" {
+        accounts::allow_cancellation(&c, &id)?;
+    }
     d.queue();
     save(&c, &mut d)?;
     // A reviewer retrying another user's request does not become its author.
@@ -685,6 +703,7 @@ async fn request(State(app): State<App>, body: Incoming<NewRequest>) -> Result<J
     }
     save(&c, &mut d)?;
     accounts::remember_request(&c, &mut d.song)?;
+    accounts::allow_cancellation(&c, &d.song.id)?;
     c.commit()?;
     if p.acquire {
         app.notify.notify_one();
@@ -1061,6 +1080,7 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
     if d.song.artist.is_empty() {
         d.song.artist = "Unknown artist".into();
     }
+    let first_request = d.song.status != "failed";
     accounts::request(&c, &d.song.id)?;
     let folder = app.dir.join(&d.song.id);
     c.execute("DELETE FROM acquisition WHERE id=?", [&d.song.id])?;
@@ -1074,6 +1094,9 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
         .and_then(|_| save(&c, &mut d))
         .and_then(|_| {
             accounts::remember_request(&c, &mut d.song)?;
+            if first_request {
+                accounts::allow_cancellation(&c, &d.song.id)?;
+            }
             if let Some(key) = digest {
                 c.execute("DELETE FROM uploaded_recordings WHERE song=?", [&d.song.id])?;
                 c.execute(
@@ -1196,6 +1219,38 @@ mod tests {
             db.details_with_listening(&d.song.id)?.song.listened_ms,
             Some(1)
         );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn cancellation_rechecks_worker_claims_before_removing_audio() -> anyhow::Result<()> {
+        let folder = Upload(env::temp_dir().join(uid()));
+        let app = Library::open(&folder.0)?;
+        let mut d = Details::fresh();
+        d.queue();
+        let id = d.song.id.clone();
+        {
+            let c = app.conn.lock().unwrap();
+            save(&c, &mut d)?;
+            accounts::allow_cancellation(&c, &id)?;
+        }
+        let Json(rows) = songs(State(app.clone())).await.unwrap();
+        assert!(rows[0].song.can_cancel);
+        let blocked = || assert_eq!(app.cancel_request(&id).unwrap_err().0, StatusCode::CONFLICT);
+        app.timing.lock().unwrap().decoding_ahead(Some(id.clone()));
+        blocked();
+        app.timing.lock().unwrap().decoding_ahead(None);
+        app.timing.lock().unwrap().matching_ahead = Some(id.clone());
+        blocked();
+        app.timing.lock().unwrap().matching_ahead = None;
+        assert_eq!(app.claim_processing()?.as_ref(), Some(&id));
+        assert_eq!(app.get(&id)?.song.stage, "Queued");
+        blocked();
+        drop(app);
+        let app = Library::open(&folder.0)?;
+        let Json(rows) = songs(State(app.clone())).await.unwrap();
+        assert!(!rows[0].song.can_cancel);
+        assert!(app.cancel_request(&id).is_err());
+        assert!(app.get(&id).is_ok());
         Ok(())
     }
     #[tokio::test]

@@ -240,11 +240,13 @@ export function schedule(db: DB, a: Actor, s: Doc) {
   const job = id()
   db.throttle("request:" + a.user.id, 30)
   reserve(db, a, job, 10, s.title, "request")
+  db.del("savedRequests", s.id)
   db.put("jobs", job, {
     id: job,
     songId: s.id,
     createdAt: Date.now(),
     phase: "prepare",
+    resubmitted: s.status === "failed",
     attempts: 0,
     readyAt: 0,
   })
@@ -330,7 +332,11 @@ export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset,
     }
   }
   if (source || p.acquire === true) schedule(db, a, s)
-  else db.put("song", s.id, s)
+  else {
+    // Saved requests have no credit hold. Keep ownership out of public song data.
+    db.put("savedRequests", s.id, { user: a.user.id })
+    db.put("song", s.id, s)
+  }
   return summary(s, personal)
 }
 function parseLrc(value: string) {
@@ -367,7 +373,7 @@ export function remove(db: DB, s: Doc) {
     settle(db, j.id, false)
     db.del("jobs", j.id)
   }
-  for (const name of ["song", "cover", "source", "sheet", "migrated"]) db.del(name, s.id)
+  for (const name of ["song", "cover", "source", "sheet", "migrated", "savedRequests"]) db.del(name, s.id)
   for (const key of [s.externalId, s.requestedExternalId]) if (key) db.del("recordings", key)
   if (s.sourceKey) db.del("uploads", s.sourceKey)
   for (const play of db.all("active").filter((p) => p.song === s.id)) settle(db, play.id, false)

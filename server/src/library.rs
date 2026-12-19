@@ -112,6 +112,12 @@ pub struct Song {
     pub requested_by_me: bool,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub has_source: Option<bool>,
+    #[serde(
+        default,
+        skip_deserializing,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub can_cancel: bool,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub listened_ms: Option<i64>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -426,6 +432,7 @@ impl Library {
         }
         // Keep the durable stage intact so interrupted retrievals are reported
         // by process() and never silently downloaded a second time.
+        c.execute("DELETE FROM pending_requests WHERE song=?", [&id])?;
         timing.reserve(&d.song, self.dir.join(&id).join("_decoded.wav").is_file());
         Ok(Some(id))
     }
@@ -446,6 +453,35 @@ impl Library {
         self.notify.notify_one();
         Ok(())
     }
+    pub fn waiting_for_processing(&self, song: &Song) -> bool {
+        if song.status == "requested" {
+            return true;
+        }
+        if song.status != "processing" || song.stage != "Queued" || song.retry.is_some() {
+            return false;
+        }
+        let timing = self.timing.lock().unwrap();
+        let id = &song.id;
+        !timing.running(id)
+            && !timing.downloads.contains_key(id)
+            && timing.decoding.as_ref() != Some(id)
+            && timing.matching_ahead.as_ref() != Some(id)
+    }
+    pub fn cancel_request(&self, id: &str) -> crate::Result<()> {
+        if !valid_id(id) {
+            return Err(crate::ApiError::bad("Invalid ID"));
+        }
+        let mut c = self.conn.lock().unwrap();
+        let d = find(&c, id)?.context("Song not found")?;
+        crate::accounts::authorize_cancel(&c, id)?;
+        if !self.waiting_for_processing(&d.song) {
+            return Err(crate::ApiError::cannot_cancel());
+        }
+        self.delete_locked(&mut c, id)?;
+        self.timing.lock().unwrap().matched.remove(id);
+        self.notify.notify_one();
+        Ok(())
+    }
     pub fn delete(&self, id: &str) -> Result<()> {
         let mut c = self.conn.lock().unwrap();
         let d = find(&c, id)?.context("Song not found")?;
@@ -456,6 +492,9 @@ impl Library {
         if !valid_id(id) {
             bail!("Invalid ID");
         }
+        self.delete_locked(&mut c, id)
+    }
+    fn delete_locked(&self, c: &mut Connection, id: &str) -> Result<()> {
         let tx = c.transaction()?;
         tx.execute("INSERT OR IGNORE INTO removed(id) VALUES (?)", [id])?;
         tx.execute("DELETE FROM songs WHERE id=?", [id])?;

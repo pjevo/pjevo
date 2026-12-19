@@ -216,6 +216,21 @@
 .prepFoot button:enabled:hover {
   color: var(--accent);
 }
+.prepFoot .cancelRequest:enabled:hover,
+.modal .btn.cancelRequest {
+  color: #ffa799;
+}
+.reqActions > .flex {
+  flex-wrap: wrap;
+}
+.cancelTitle {
+  overflow-wrap: anywhere;
+}
+.cancelActions .btn {
+  white-space: normal;
+  line-height: 1.25;
+  padding: 8px;
+}
 .prepFoot .risk {
   color: #ffd598;
 }

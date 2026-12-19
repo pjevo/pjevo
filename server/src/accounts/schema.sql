@@ -70,6 +70,14 @@ END;
 CREATE TRIGGER IF NOT EXISTS request_removed BEFORE DELETE ON songs BEGIN
  UPDATE credit_reservations SET state='released',closed=1 WHERE song=OLD.id AND state='held';
 END;
+-- Only first submissions can be canceled. Claiming the separator removes
+-- this row permanently, even if a retry later returns the song to Queued.
+CREATE TABLE IF NOT EXISTS pending_requests(
+ song TEXT PRIMARY KEY REFERENCES songs ON DELETE CASCADE,
+ owner TEXT REFERENCES accounts ON DELETE SET NULL);
+CREATE TRIGGER IF NOT EXISTS finish_pending_request AFTER UPDATE OF body ON songs
+WHEN json_extract(NEW.body,'$.status') IN ('failed','ready')
+ BEGIN DELETE FROM pending_requests WHERE song=NEW.id; END;
 -- Retain anonymous duplicate protection when a contributor deletes their account.
 CREATE TABLE IF NOT EXISTS rewarded_issues(
  song TEXT NOT NULL, version TEXT NOT NULL, reason TEXT NOT NULL, location INTEGER NOT NULL,

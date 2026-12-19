@@ -52,6 +52,7 @@ pub fn schema(c: &Connection) -> anyhow::Result<()> {
             UPDATE credit_reservations AS r SET period=l.period,monthly=-l.monthly,earned=-l.earned,purchased=-l.purchased
             FROM credit_ledger AS l WHERE l.id='hold:'||r.id;")?;
     }
+    let migrate_requests = !tx.table_exists(None, "pending_requests")?;
     tx.execute_batch(include_str!("schema.sql"))?;
     if !tx
         .prepare("SELECT 1 FROM pragma_table_info('personal_songs') WHERE name='requested'")?
@@ -63,6 +64,17 @@ pub fn schema(c: &Connection) -> anyhow::Result<()> {
              SELECT DISTINCT owner,song,1 FROM credit_reservations
              WHERE kind='request' AND song IN (SELECT id FROM songs)
              ON CONFLICT(owner,song) DO UPDATE SET requested=1;",
+        )?;
+    }
+    // Older queued recordings already have a reservation. Unfunded saved
+    // requests from before ownership was tracked remain administrator-only.
+    if migrate_requests {
+        tx.execute_batch(
+            "INSERT INTO pending_requests
+                SELECT s.id,r.owner FROM songs s LEFT JOIN credit_reservations r
+                ON r.song=s.id AND r.kind='request' AND r.state='held'
+                WHERE json_extract(s.body,'$.status')='requested' OR
+                     (json_extract(s.body,'$.status')='processing' AND json_extract(s.body,'$.stage')='Queued');",
         )?;
     }
     tx.commit()?;
@@ -160,6 +172,35 @@ pub fn admin() -> Result<()> {
         return Err(forbidden());
     }
     Ok(())
+}
+pub fn allow_cancellation(c: &Connection, song: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO pending_requests(song,owner) VALUES(?,?)",
+        params![song, owner()],
+    )?;
+    Ok(())
+}
+
+pub fn controls_request(owner: Option<&str>) -> bool {
+    request_owner().is_none_or(|me| Some(me.as_str()) == owner)
+}
+
+pub fn authorize_cancel(c: &Connection, song: &str) -> Result<()> {
+    if let Some(me) = current() {
+        me.live(c)?;
+    }
+    let allowed = c
+        .query_row(
+            "SELECT owner FROM pending_requests WHERE song=?",
+            [song],
+            |r| Ok(controls_request(r.get::<_, Option<String>>(0)?.as_deref())),
+        )
+        .optional()?;
+    match allowed {
+        Some(true) => Ok(()),
+        Some(false) => Err(forbidden()),
+        None => Err(ApiError::cannot_cancel()),
+    }
 }
 pub(crate) fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))

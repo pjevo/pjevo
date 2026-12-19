@@ -1,7 +1,7 @@
 //! One scheduler owns every in-flight claim. Slow network tasks do not
 //! hold the separation slot and no two jobs write the same source or WAV.
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use tokio::{
     sync::oneshot,
@@ -100,9 +100,8 @@ impl Pipeline {
                 .spawn(async move { process(&lib, &key, lookup).await });
             self.claims.insert(job.id(), (id, Task::Separate, job));
         }
-        let (decode, lookup) = self.next_preparations(app)?;
+        let (decode, lookup) = self.claim_preparations(app)?;
         if let Some(id) = decode {
-            app.timing.lock().unwrap().decoding_ahead(Some(id.clone()));
             let (lib, key) = (app.clone(), id.clone());
             let job = self
                 .jobs
@@ -113,7 +112,6 @@ impl Pipeline {
             let id = song.id.clone();
             let (tx, rx) = oneshot::channel();
             self.lookups.insert(id.clone(), rx);
-            app.timing.lock().unwrap().matching_ahead = Some(id.clone());
             let lib = app.clone();
             let job = self.jobs.spawn(async move {
                 let context = match_lyrics(&lib, &song).await;
@@ -137,9 +135,9 @@ impl Pipeline {
         Ok(())
     }
 
-    fn next_preparations(&self, app: &App) -> Result<(Option<String>, Option<Song>)> {
+    fn claim_preparations(&mut self, app: &App) -> Result<(Option<String>, Option<Song>)> {
         let c = app.conn.lock().unwrap();
-        let timing = app.timing.lock().unwrap();
+        let mut timing = app.timing.lock().unwrap();
         let can_decode = timing.decoding.is_none() && timing.can_decode_ahead();
         let can_lookup = timing.matching_ahead.is_none();
         if !can_decode && !can_lookup {
@@ -148,7 +146,13 @@ impl Pipeline {
         let mut bytes = 0;
         let mut decode = None;
         let mut lookup = None;
-        for job in crate::order::pending(&c, app, &timing.running_ids())? {
+        let pending = crate::order::pending(&c, app, &timing.running_ids())?;
+        // A canceled song may already have a completed lookup waiting for the separator.
+        if !self.lookups.is_empty() {
+            let queued: HashSet<_> = pending.iter().map(|job| &job.details.song.id).collect();
+            self.lookups.retain(|id, _| queued.contains(id));
+        }
+        for job in pending {
             let d = job.details;
             let id = &d.song.id;
             if !valid_id(id)
@@ -186,6 +190,14 @@ impl Pipeline {
                 || fs2::available_space(&app.dir).unwrap_or(0) < 3 * 1024 * 1024 * 1024)
         {
             decode = None;
+        }
+        // Publish these claims before releasing the library lock so cancellation
+        // cannot remove the source between choosing it and spawning the task.
+        if let Some(id) = &decode {
+            timing.decoding_ahead(Some(id.clone()));
+        }
+        if let Some(song) = &lookup {
+            timing.matching_ahead = Some(song.id.clone());
         }
         Ok((decode, lookup))
     }

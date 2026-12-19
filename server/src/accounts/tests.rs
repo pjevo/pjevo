@@ -193,6 +193,75 @@ async fn shared_repairs_only_show_each_reporters_own_feedback() {
 }
 
 #[tokio::test]
+async fn cancellation_follows_the_requester_and_releases_the_hold_once() {
+    let (_temp, app, ready) = setup();
+    let owner = create(&app.conn.lock().unwrap(), true);
+    let other = create(&app.conn.lock().unwrap(), true);
+    let submit = |user, external: &str| {
+        let body = serde_json::from_value(json!({"externalId":external})).unwrap();
+        PRINCIPAL.scope(user, crate::request(State(app.clone()), Ok(Json(body))))
+    };
+    let Json(saved) = submit(owner.clone(), "abcdefghijk").await.unwrap();
+    let Json(duplicate) = submit(other.clone(), "abcdefghijk").await.unwrap();
+    assert_eq!(saved.id, duplicate.id);
+    let allowed = |user| PRINCIPAL.scope(user, crate::songs(State(app.clone())));
+    let visible = |Json(rows): Json<Vec<crate::eta::Row>>| {
+        rows.iter()
+            .any(|r| r.song.id == saved.id && r.song.can_cancel)
+    };
+    assert!(visible(allowed(owner.clone()).await.unwrap()));
+    assert!(!visible(allowed(other.clone()).await.unwrap()));
+    let cancel = |user| PRINCIPAL.sync_scope(user, || app.cancel_request(&saved.id));
+    assert_eq!(cancel(other.clone()).unwrap_err().0, StatusCode::FORBIDDEN);
+    cancel(owner.clone()).unwrap();
+    let Json(again) = submit(owner.clone(), "abcdefghijk").await.unwrap();
+    assert_ne!(saved.id, again.id);
+    let id = &again.id;
+    let dir = app.dir.join(id);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("source"), b"audio").unwrap();
+    PRINCIPAL.sync_scope(owner.clone(), || {
+        let c = app.conn.lock().unwrap();
+        let mut d = find(&c, id).unwrap().unwrap();
+        request(&c, id).unwrap();
+        d.queue();
+        save(&c, &mut d).unwrap();
+        c.execute("INSERT INTO acquisition VALUES(?)", [id])
+            .unwrap();
+        assert_eq!(balance(&c, &owner)["reserved"], 10);
+    });
+    app.prioritize(id).unwrap();
+    assert!(app.delete(id).is_err());
+    assert!(
+        PRINCIPAL
+            .sync_scope(other, || app.cancel_request(id))
+            .is_err()
+    );
+    PRINCIPAL
+        .sync_scope(owner.clone(), || app.cancel_request(id))
+        .unwrap();
+    assert!(!dir.exists());
+    assert!(app.next().unwrap().is_none());
+    assert_eq!(app.cancel_request(id).unwrap_err().0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.cancel_request(&ready.song.id).unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    let c = app.conn.lock().unwrap();
+    for table in ["pending_requests", "processing_priority", "acquisition"] {
+        assert!(
+            !c.prepare(&format!("SELECT 1 FROM {table}"))
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+    }
+    let b = balance(&c, &owner);
+    assert_eq!(b["reserved"], 0);
+    assert_eq!(b["available"], 100);
+}
+
+#[tokio::test]
 async fn request_settles_once_survives_delay_and_refunds_on_failure() {
     let (_temp, app, mut d) = setup();
     let c = app.conn.lock().unwrap();

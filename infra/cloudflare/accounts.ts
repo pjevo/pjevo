@@ -133,13 +133,13 @@ function purge(db: DB, u: string, into?: User) {
   }
   for (const scope of ["personal:", "ledger:", "lists:", "listen:"]) db.del(scope + u)
   for (const scope of ["active", "users", "queue"]) db.del(scope, u)
-  for (const scope of ["sessions", "codes", "credentials", "reports", "holds", "votes"]) {
+  for (const scope of ["sessions", "codes", "credentials", "reports", "holds", "votes", "savedRequests"]) {
     for (const row of db.sql
       .exec("SELECT key,value FROM records WHERE scope=? AND json_extract(value,'$.user')=?", scope, u)
       .toArray()) {
       const key = String(row.key),
         data = JSON.parse(String(row.value))
-      if (into && ["reports", "holds", "votes"].includes(scope)) {
+      if (into && ["reports", "holds", "votes", "savedRequests"].includes(scope)) {
         if (scope === "holds") data.month = "" // Guest monthly credit cannot be refunded as member credit.
         db.put(scope, key, { ...data, user: into.id })
       } else db.del(scope, key)

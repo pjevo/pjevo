@@ -29,6 +29,7 @@ export type Modal =
   | { type: 'queue' }
   | { type: 'details'; song: Song }
   | { type: 'acquire'; song: Song }
+  | { type: 'cancel'; song: Song }
   | { type: 'about' }
 export async function api<T>(url: string, options?: RequestInit): Promise<T> {
   if (chunkedImports && url === 'import' && options?.body instanceof FormData)
@@ -40,7 +41,7 @@ export async function api<T>(url: string, options?: RequestInit): Promise<T> {
   if (!r.ok) handleStatus(r.status)
   else if (
     options?.method === 'POST' &&
-    (url === 'requests' || url === 'import' || url.endsWith('/retry'))
+    (url === 'requests' || url === 'import' || url.endsWith('/retry') || url.endsWith('/cancel'))
   )
     void refreshBalance()
   const data = await r.json().catch(() => ({}))

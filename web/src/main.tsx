@@ -381,7 +381,8 @@ function App({layout}: {layout?: LibraryLayout}) {
   useEffect(() => {
     if (!loaded) return
     if ((route.sing && !linked) || (route.dialog && !modal)) {
-      notify('This song is unavailable in your library')
+      // The cancellation confirmation can still be closing when its song disappears.
+      if (route.dialog?.type !== 'cancel') notify('This song is unavailable in your library')
       navigate(
         { ...route, sing: undefined, panel: undefined, dialog: undefined, queue: undefined },
         'replace',
@@ -1092,6 +1093,17 @@ function App({layout}: {layout?: LibraryLayout}) {
   }
   function requestRow(s: Song) {
     const showProgress = s.status === 'processing' || s.status === 'ready'
+    const cancel = s.canCancel && (
+      <button
+        type="button"
+        className={showProgress ? 'cancelRequest' : 'btn compact'}
+        aria-label={t('Cancel request · {title}', { title: s.title })}
+        onClick={() => open({ type: 'cancel', song: s })}
+      >
+        <X size={15} />
+        {t('Cancel request')}
+      </button>
+    )
     return (
       <div key={s.id} className={'requestEntry' + (showProgress ? ' preparing' : '')}>
         <div className="between">
@@ -1123,6 +1135,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             openQueue={() => open({ type: 'queue' })}
             prioritize={() => void processNext(s)}
             prioritizing={prioritizing}
+            cancel={cancel}
           />
         ) : (
           <div className="between reqActions">
@@ -1131,6 +1144,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               {s.status === 'failed' ? t('Processing failed') : stageLabel(s.stage)}
             </span>
             <div className="flex">
+              {cancel}
               <button className="btn compact" onClick={() => open({ type: 'import', song: s })}>
                 {t('Attach audio')}
               </button>

@@ -27,6 +27,7 @@ async function run(browser, mobile) {
   })
   const songs = [],
     posts = [],
+    cancellations = [],
     errors = []
   let release
   const first = new Promise((resolve) => {
@@ -53,6 +54,18 @@ async function run(browser, mobile) {
       if (p === '/api/suggestions') return reply({ items: [], nextCursor: null })
     }
     if (req.method() === 'POST' && p === '/api/queue/events') return reply({ ok: true })
+    if (req.method() === 'POST' && p.endsWith('/cancel')) {
+      const index = songs.findIndex((s) => p === '/api/songs/' + s.id + '/cancel')
+      const song = songs[index]
+      cancellations.push(song?.id)
+      if (song?.id === 'song9') {
+        Object.assign(song, { stage: 'Retrieving audio', canCancel: false })
+        return route.fulfill({ status: 409, json: { error: 'This request can no longer be canceled.' } })
+      }
+      if (!song?.canCancel) errors.push('Unexpected cancellation')
+      else songs.splice(index, 1)
+      return reply({})
+    }
     if (req.method() === 'POST' && p === '/api/requests') {
       const body = req.postDataJSON()
       const i = tracks.findIndex((r) => body.externalId === r.externalId)
@@ -66,6 +79,8 @@ async function run(browser, mobile) {
         id: 'song' + i,
         status: 'processing',
         stage: 'Queued',
+        canCancel: i !== 10,
+        canPrioritize: i === 12,
         etaSeconds: 30,
       }
       songs.push(song)
@@ -141,6 +156,29 @@ async function run(browser, mobile) {
     await queued.nth(2).waitFor()
     assert.deepEqual(await queued.allTextContents(), ['Track 10', 'Track 9', 'Track 12'])
     assert.deepEqual(posts, [10, 9, 11, 12])
+    await button('Close queue').click()
+    if (mobile) await button('Open menu').click()
+    await page.getByRole('link', { name: /^Requests/ }).click()
+    const cancel = (i) => button('Cancel request · Track ' + i)
+    await cancel(12).waitFor()
+    assert.equal(await cancel(10).count(), 0)
+    await cancel(12).click()
+    await button('Keep request').click()
+    assert.deepEqual(cancellations, [])
+    await cancel(12).click()
+    await button('Cancel request').click()
+    await page.getByText('Request canceled', { exact: true }).waitFor()
+    assert.equal(await cancel(12).count(), 0)
+    assert.equal(await page.locator('.requestEntry').count(), 2)
+    await cancel(9).click()
+    await button('Cancel request').click()
+    await page.getByRole('alert').filter({ hasText: 'This request can no longer be canceled.' }).waitFor()
+    await button('Close dialog').click()
+    assert.equal(await cancel(9).count(), 0)
+    assert.deepEqual(cancellations, ['song12', 'song9'])
+    await button('Play queue').click()
+    await queued.nth(1).waitFor()
+    assert.deepEqual(await queued.allTextContents(), ['Track 10', 'Track 9'])
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ engine: browser.browserType().name(), mobile, pass: true }))
   } finally {

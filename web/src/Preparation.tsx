@@ -1,6 +1,6 @@
 import { getLanguage, t, tIfKnown } from './i18n.ts'
 import { librarian } from './account'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AudioLines,
   BadgeCheck,
@@ -359,6 +359,7 @@ export function Preparation({
   openQueue,
   prioritize,
   prioritizing,
+  cancel,
 }: {
   song: Song
   position: number
@@ -367,6 +368,7 @@ export function Preparation({
   openQueue: () => void
   prioritize: () => void
   prioritizing: string
+  cancel: ReactNode
 }) {
   const finished = s.status === 'ready'
   const pausedDownload = !!s.retry && (isAudioRetry(s.retry.provider) || waitingForAudio(s))
@@ -523,6 +525,7 @@ export function Preparation({
             {t('Process next')}
           </button>
         )}
+        {cancel}
         {!finished && position > 0 && !s.retry && until != null && s.etaSeconds != null && (
           <span
             className={risk ? 'risk' : ''}

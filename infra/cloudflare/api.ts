@@ -37,7 +37,7 @@ import {
   suggestions,
 } from "./library.ts"
 import { MusicBrainz, clearMusic, queueMusic, withMusic } from "./musicbrainz.ts"
-import { Scheduler, listing } from "./jobs.ts"
+import { Scheduler, cancellationStatus, listing } from "./jobs.ts"
 import { MAX, MB, upload, collect } from "./objects.ts"
 import { migrate } from "./migration.ts"
 
@@ -234,6 +234,13 @@ export class API {
       check(section === "songs" && valid(key), "Unknown route", 404)
       const s = visibleSong(db, a, key)
       if (!action && get) return ok(details(db, s, a))
+      if (action === "cancel" && post && !sub) {
+        const job = db.all("jobs").find((j) => j.songId === key && !j.repair)
+        const status = cancellationStatus(db, s, job, a.user.id, a.reviewer)
+        check(status === 200, "This request can no longer be canceled.", status)
+        remove(db, s)
+        return ok()
+      }
       if (action === "feedback") return feedback(db, a, s, method, sub, p)
       const personal = "personal:" + a.user.id
       const history = db.get(personal, key) ?? { id: key, liked: false, playedAt: null, plays: 0 }
@@ -309,7 +316,7 @@ export class API {
       if (action === "review" && post) throw new Problem(503, "Online text review is disabled")
       throw new Problem(404, "Unknown route")
     })
-    if (!get && ["feedback", "retry", "prioritize"].includes(action)) this.scheduler.plan()
+    if (!get && ["feedback", "retry", "prioritize", "cancel"].includes(action)) this.scheduler.plan()
     return result
   }
   importOwner(a: Actor, key: string) {

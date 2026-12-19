@@ -41,6 +41,7 @@ const queueTabs = ['up', 'suggestions', 'search'] as const
 const dialogs = [
   'details',
   'acquire',
+  'cancel',
   'import',
   'about',
   'request',
