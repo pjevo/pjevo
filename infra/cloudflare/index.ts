@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers"
 import { API } from "./api.ts"
-import { DB, Problem } from "./state.ts"
+import { DB, Problem, hash } from "./state.ts"
 import { provider, relay } from "./relay.ts"
 import { Retry } from "./catalog.ts"
 
@@ -109,6 +109,14 @@ export default {
         url.search
       )
         return new Response(null, { status: 401 })
+      if (url.pathname.startsWith("/processor/v2/migrate/")) {
+        const key = headers.get("X-Pjevo-Migration") || ""
+        const gate = /^(\d{13}):([a-f0-9]{64})$/.exec(env.PJEVO_MIGRATION_WINDOW || "")
+        if (!gate || Number(gate[1]) <= Date.now() || !/^[a-f0-9]{64}$/.test(key) ||
+            !(await equal(gate[2], await hash(key))))
+          return new Response(null, { status: 401 })
+      }
+      headers.delete("X-Pjevo-Migration")
       headers.delete("Cookie")
       headers.set("X-Worker-ID", match[1])
     } else {

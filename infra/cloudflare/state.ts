@@ -133,6 +133,12 @@ export class DB {
     if (housekeeping <= now) {
       this.put("clock", "cleanup", now + 3600000)
       for (const row of this.sql
+        .exec("SELECT key FROM records WHERE scope='migrating' AND json_extract(value,'$.expires')<=?", now)
+        .toArray()) {
+        this.del("migration:" + row.key)
+        this.del("migrating", String(row.key))
+      }
+      for (const row of this.sql
         .exec("SELECT key FROM records WHERE scope='imports' AND json_extract(value,'$.expires')<=?", now)
         .toArray()) {
         this.del("import:" + row.key)
@@ -209,4 +215,29 @@ export function lines(input: unknown, duration = 1200) {
     }
   }
   return input
+}
+
+export function singerParts(input: Doc, duration: number) {
+  const { count, segments } = input
+  check(
+    Number.isInteger(count) &&
+      count >= 1 &&
+      count <= 32 &&
+      Array.isArray(segments) &&
+      segments.length < 10000,
+  )
+  check(
+    segments.every(
+      (x: Doc) =>
+        Number.isInteger(x.singer) &&
+        x.singer >= 1 &&
+        x.singer <= count &&
+        Number.isFinite(x.start) &&
+        x.start >= 0 &&
+        Number.isFinite(x.end) &&
+        x.end > x.start &&
+        x.end <= duration + 1,
+    ),
+  )
+  return { count, segments }
 }

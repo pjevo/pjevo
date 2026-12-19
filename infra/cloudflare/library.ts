@@ -318,7 +318,7 @@ export function remove(db: DB, s: Doc) {
     settle(db, j.id, false)
     db.del("jobs", j.id)
   }
-  for (const name of ["song", "cover", "source", "sheet"]) db.del(name, s.id)
+  for (const name of ["song", "cover", "source", "sheet", "migrated"]) db.del(name, s.id)
   for (const key of [s.externalId, s.requestedExternalId]) if (key) db.del("recordings", key)
   if (s.sourceKey) db.del("uploads", s.sourceKey)
   for (const play of db.all("active").filter((p) => p.song === s.id)) settle(db, play.id, false)

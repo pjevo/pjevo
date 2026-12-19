@@ -21,6 +21,7 @@ export default defineConfig({
     assets: { runWorkerFirst: true, notFoundHandling: "single-page-application" },
     env: {
       PJEVO_REVISION: bindings.text(env.GITHUB_SHA ?? "local"),
+      PJEVO_MIGRATION_WINDOW: env.PJEVO_MIGRATION_WINDOW ? bindings.text(env.PJEVO_MIGRATION_WINDOW) : undefined,
       ASSETS: bindings.assets(),
       LIBRARY: bindings.r2({ name: "pjevo-library" }),
       PJEVO_PUBLIC_ORIGIN: bindings.secret(),
