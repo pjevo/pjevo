@@ -14,6 +14,8 @@ import {
   Sparkles,
   Check,
 } from 'lucide-react'
+import MetadataEditor from './MetadataEditor'
+import { LibraryCredits } from './MusicLibrary'
 import Feedback, { repairVersion, type Repair } from './Feedback'
 import { queueStatus } from './Preparation'
 import type { Song, Details, Line } from './types'
@@ -32,9 +34,10 @@ type Props = {
   repair?: Repair
   tryFix: (song: Song) => void
   astra: boolean
+  musicBrainz: boolean
   localOnly: boolean
   catalog: Provider
-  importPreset?: Pick<Song, 'artist' | 'title'>
+  importPreset?: Pick<Song, 'artist' | 'title'> & { album?: string }
   hosted: boolean
   modal: Modal
   open: (m: Modal) => void
@@ -50,6 +53,7 @@ export default function Dialogs({
   repair,
   tryFix,
   astra,
+  musicBrainz,
   localOnly,
   catalog,
   importPreset,
@@ -330,6 +334,10 @@ export default function Dialogs({
             />
           </label>
           <div className="two">{fields}</div>
+          <label>
+            {t('Album')} <small>{t('Optional')}</small>
+            <input name="album" maxLength={250} defaultValue={song?.album ?? preset?.album} />
+          </label>
           {!song && resolve && (
             <label>
               {t('Catalog link')} <small>{t('Optional')}</small>
@@ -415,7 +423,19 @@ export default function Dialogs({
               <ExternalLink size={14} />
             </a>
           )}
-          {librarian() && (
+          {song.status === 'ready' && (
+            <p><LibraryCredits song={song} /></p>
+          )}
+          {librarian() && song.status === 'ready' && (
+            <MetadataEditor
+              song={song}
+              online={musicBrainz}
+              disabled={!!busy}
+              onEdit={() => setEditingDetails(true)}
+              onSaved={() => save('Song updated')}
+            />
+          )}
+          {librarian() && song.status !== 'ready' && (
             <form onSubmit={submit} onChange={() => setEditingDetails(true)}>
               <div className="two">{fields}</div>
               <button className="btn compact" disabled={!!busy}>
@@ -530,7 +550,7 @@ export default function Dialogs({
           <p>
             {t('Two MDX-Net models separate lead vocals, backing vocals and instruments. Whisper large-v3 turbo can draft missing lyrics. Both run on this Mac.')}
           </p>
-          {localOnly ? (
+          {localOnly && !musicBrainz ? (
             <p>
               {t('Offline mode is on. The catalog, remote artwork, downloads and Codex reviews are disabled.')}
             </p>
@@ -546,6 +566,7 @@ export default function Dialogs({
           )}
             </>
           )}
+          {musicBrainz && <p>{t('Pjevo looks up song titles and artists on MusicBrainz to fill in missing details.')}</p>}
           {!!catalog.plugins?.length && (
             <>
               <h3>{t('Connected providers')}</h3>

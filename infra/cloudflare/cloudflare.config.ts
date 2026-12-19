@@ -24,6 +24,7 @@ export default defineConfig({
       ASSETS: bindings.assets(),
       LIBRARY: bindings.r2({ name: "pjevo-library" }),
       PJEVO_PUBLIC_ORIGIN: bindings.secret(),
+      PJEVO_MUSICBRAINZ: bindings.text(env.PJEVO_MUSICBRAINZ === "0" ? "0" : "1"),
       PJEVO_PROVIDER_ORIGIN: provider.browser ? bindings.text(provider.browser) : undefined,
       PJEVO_PROVIDER_API: provider.api ? bindings.text(provider.api) : undefined,
       ...Object.fromEntries(enabled.map(({worker, binding}) =>

@@ -75,6 +75,22 @@ Pjevo honors a service's `Retry-After` delay when available. Without one it wait
 - Pjevo keeps local averages in `data/processing-rates-v1-*.json` across restarts. The profile depends on the processor, system and thread settings. Core ML, Metal and CPU rates stay separate. The file contains no song IDs, lyrics or audio. A missing or unreadable profile starts with default estimates.
 - Once stored, a song plays from the local library without another download or separation. Very long tracks can be memory intensive because the browser decodes three or four synchronized tracks.
 
+## Artists, albums and MusicBrainz
+
+Open **Artists** or **Albums** in the sidebar, or click a credit in the song list. The library groups collaborations under each credited artist. Search supports aliases, album names and Croatian text without diacritics. Try `prljavo kazaliste`. Artist and album pages can play or queue the available songs. On an album, tracks follow disc and track order. Use **Search** beside a missing track to look for it in your connected catalog or **Import audio** if no search service is connected.
+
+Pjevo starts with the artist and album already in the library. New requests can carry individual credits and album names from the provider. Local imports can supply album artist, year, disc and track numbers from embedded tags. These details also work offline.
+
+With MusicBrainz enabled, the server checks existing ready songs on startup and picks up new songs as they become ready. This runs independently of the audio queue. It looks for a matching title and artist credit, with a duration within two seconds. A clear artist match can be saved even if the recording is ambiguous. A recording can be linked without assigning an uncertain album. Pjevo stores the results in SQLite and retries service failures. A completed search with no match leaves the original information available. The same verified recording can appear on multiple albums in your library without duplicating the audio.
+
+### Correct a match
+
+1. Open **Songs** and choose **More** beside a ready song. In a shared library, only an administrator can edit these details.
+2. Edit the title, artist or album to guide a search. Choose **Search MusicBrainz** and check the version, album, year and length before selecting **Use match**.
+3. To enter your own data instead, edit the fields and choose **Save details**. Give related songs the same album and album artist to group them together. Use **Individual artists** to separate collaborators, for example `Ana; Ivan`. Leave a band's name intact, including any commas.
+
+Manual edits and selected matches are protected. **Restore original details** removes the match and keeps automatic matching paused for this song. **Resume automatic matching** discards your override and makes the original details eligible again. These changes leave the song ID, audio, timings, lyrics, credits for the source recording, playback history and playlists intact.
+
 ## Finding lyrics and timing words
 
 Pjevo first uses a supplied LRC file. For catalog requests, the provider can supply matched lyrics with line or word timings. Pjevo checks the timing against the recording's duration. For local imports, enable `PJEVO_IMPORT_LYRICS=1` with a plugin that supports metadata-based lyric lookup.
@@ -133,7 +149,7 @@ Open **Queue** beside **Mix** in the expanded player or use the queue icon on th
 - With **By player** enabled, the current song and upcoming recordings with multiple detected parts show each singer’s name, color and part numbers. Use the two arrows beside a waiting recording to swap its assignments before playback. The swap applies to that song alone.
 - **Reorder** upcoming songs using the dotted handle. You can also focus the handle and use the up and down arrow keys. Click a ready song to start it. Waiting songs keep their places while the next ready song plays. Removing a request from the play queue leaves its preparation running.
 - **Suggestions** jumps directly to the same list. Both tabs load more suggestions as you scroll until the available results run out. **Refresh** fetches a new set based on the last upcoming song, or the current song if the list is empty. Opening suggestions never downloads audio.
-- **Search** accepts a song, artist or supported catalog link. **Library only** limits results to the local collection.
+- **Search** accepts a song, artist, album or supported catalog link. **Library only** limits results to the local collection.
 - In Suggestions and Search, click a stored song to play it now or choose **Add** to put it at the end of the queue. **Request** starts processing a missing one. You stay on the same tab and can see **Requested**, then **Up next** with the queue position. Use **Retry** if preparation fails.
 
 ### How recommendations work
@@ -183,6 +199,8 @@ Separation estimates which parts are lead and backing vocals. Doubled voices, ch
 
 ### Connected features
 
+[MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) matching is enabled by default, including for previously imported music. Eligible searches can send a song title, artist name and duration range. Release and recording lookups use MusicBrainz IDs. No audio, lyrics, account identifiers, file paths or provider IDs are needed. To disable these lookups independently of recording providers, set `PJEVO_MUSICBRAINZ=0` before starting Pjevo. Existing metadata, local search and manual edits still work. The public service limits clients to one request a second. Check [commercial access](https://musicbrainz.org/doc/MusicBrainz_API#General_FAQ) before using it commercially.
+
 With [recording providers](PROVIDERS.md) enabled, Pjevo can look up charts, titles, artwork, recording details and related songs. Compatible plugins can receive search terms, their own recording IDs, titles, artists, albums and durations. Only a resolver advertising the exact hostname receives a pasted link. Search terms appear in local URLs and browser history. Home caches chart results in the browser for 24 hours. Choose **Library** to limit search to local songs. Lyric lookup for local imports is opt-in. Plugins receive no queue history, votes, microphone audio or local recordings.
 
 For **Wrong words** and **Missing lyrics** reports on an unedited machine draft, Pjevo looks for a timed catalog replacement first. When a new verified sheet is available, Pjevo preserves the catalog wording. Otherwise GPT-6.3 Astra can check the local proposal against transcribed words and any matching reference text. The check sends lyric text, restricted to nearby lines when you include a timestamp. Audio, microphone input and the report note remain local. The app checks returned edits against the original word count and spelling or transcription evidence. Rate limits defer the full repair. Other online review failures allow the local proposal to proceed.
@@ -197,7 +215,7 @@ To disable **all** connected features, stop the server and run the following. Re
 PJEVO_OFFLINE=1 ./run.sh
 ```
 
-In this mode, the server blocks online search, remote suggestions, artwork lookups, downloads, plugin lyric lookups and Codex calls. It still accepts song IDs as offline requests. You can import files, separate vocals, generate draft timings, edit lyrics and play songs. Restart with `./run.sh` to re-enable connected features.
+In this mode, the server blocks MusicBrainz lookups, online search, remote suggestions, artwork lookups, downloads, plugin lyric lookups and Codex calls. It still accepts song IDs as offline requests. You can import files, separate vocals, generate draft timings, edit lyrics and play songs. Restart with `./run.sh` to re-enable connected features.
 
 ## Back up and restore
 
@@ -225,6 +243,8 @@ On a fresh Mac, install the Xcode command line tools, Node.js 22.12 or later wit
 Use `./setup.sh` without `--demo` for an empty starter library or to rebuild without fetching demos. Setup preserves the existing library. Git ignores the default data, backup and runtime directories. Keep custom libraries, credentials and backups out of source control. If you move an existing installation, rebuild it from source and restore the data archive.
 
 ## Upgrading an existing library
+
+Pjevo adds matching tables automatically when it opens the library. Back up the library before updating. There is no separate import step. The first background pass can take time on a large library. It skips unfinished songs and songs without a usable title, artist or duration. Open song details for manual lookup or editing in those cases once the song is ready.
 
 To keep one-click requests when upgrading a connected library, follow the [registry migration guide](PROVIDERS.md#upgrading-older-libraries). Preserve the original recording namespace before restarting with pending requests.
 
@@ -264,6 +284,8 @@ npm run build
 npm install --no-save --package-lock=false playwright@1.62.1
 npx playwright install chromium webkit
 node e2e/language.mjs
+node e2e/music-library.mjs
+node e2e/music-metadata.mjs
 node e2e/nav-resume.mjs
 node e2e/mix-sliders.mjs
 node e2e/search-popularity.mjs
@@ -299,6 +321,7 @@ SPARSE=1 node e2e/suggestions.mjs
 | `PJEVO_ASTRA` | `codex` | Automatic text review for wrong or missing lyrics. Options are `codex`, `api` and `off`. |
 | `PJEVO_TRANSCRIBE` | `1` | Set to `0` to skip automatic lyric drafting |
 | `PJEVO_WHISPER_LANGUAGE` | automatic | Set a language such as `hr` for Croatian when transcribing or aligning lyrics |
+| `PJEVO_MUSICBRAINZ` | `1` | Set to `0` to disable both automatic and manual online metadata lookup |
 | `PJEVO_IMPORT_LYRICS` | `0` | Set to `1` for metadata-based lyric lookup on imports without supplied timings |
 | `PJEVO_ACCELERATOR` | `auto` | Use Core ML for separation and Metal for Whisper when supported. Set `cpu` to disable both. |
 | `PJEVO_SINGER_DEVICE` | `auto` | Set to `cpu` for CPU singer detection while retaining GPU separation. |
@@ -308,6 +331,8 @@ SPARSE=1 node e2e/suggestions.mjs
 | `PJEVO_THREADS` | up to 10 | CPU threads per separation job, limited to available cores |
 
 ## Sources and credits
+
+Music metadata comes from the [MusicBrainz core database](https://musicbrainz.org/doc/MusicBrainz_Database), available under [CC0](https://musicbrainz.org/doc/About/Data_License). Pjevo uses the library’s existing artwork. The integration does not import user tags, reviews or ratings.
 
 The seven demo recordings, artwork and timing data come from [JamendoLyrics](https://huggingface.co/datasets/jamendolyrics/jamendolyrics). **Song details → Recording credits** includes each artist, source and recording license. The seed script accepts only recordings tagged CC BY or CC BY-SA. Stems retain each recording's license. Review upstream rights for recordings, lyrics, model weights and software before any commercial release.
 

@@ -95,7 +95,7 @@ export default function QueueSearch({
           <input
             ref={box}
             aria-label={t('Search songs for queue')}
-            placeholder={t(local ? 'Search your library' : links ? 'Song, artist or link' : 'Song or artist')}
+            placeholder={t(local ? 'Search your library' : links ? 'Song, artist, album or link' : 'Song, artist or album')}
             maxLength={1024}
             value={text}
             onChange={(e) => query(e.target.value)}
@@ -157,7 +157,7 @@ export default function QueueSearch({
         </>
       )}
       {(local || !links) && link ? (
-        <p className="sq-hint">{t('Search by title or artist.')}</p>
+        <p className="sq-hint">{t('Search by title, artist or album.')}</p>
       ) : !valid ? (
         <p className="sq-hint">{t('Paste an HTTPS link from a connected catalog.')}</p>
       ) : remote && status === 'loading' ? (

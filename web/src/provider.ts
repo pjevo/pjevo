@@ -240,6 +240,11 @@ export function catalogImageCors(url: string) {
     : undefined
 }
 
+function metadataText(value: unknown) {
+  if (typeof value !== 'string') return ''
+  return [...value.replace(/\p{Cc}/gu, '').trim()].slice(0, 250).join('')
+}
+
 // Copy only the display fields. Playback and acquisition URLs never come from the provider.
 function results(data: unknown, origin: string, surfaces: string[], requested?: string) {
   let rows: unknown[]
@@ -271,6 +276,12 @@ function results(data: unknown, origin: string, surfaces: string[], requested?: 
       cover: artwork(row.cover, origin),
       duration:
         typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null,
+    }
+    const album = metadataText(row.album)
+    if (album) video.album = album
+    if (Array.isArray(row.artists)) {
+      const artists = row.artists.map(metadataText).filter(Boolean).slice(0, 16)
+      if (artists.length) video.artists = artists
     }
     if (surface === 'video') video.catalogSource = 'video'
     if (typeof viewCount === 'number' && Number.isSafeInteger(viewCount) && viewCount >= 0) {

@@ -6,6 +6,7 @@ mod feedback;
 mod library;
 mod lyric_context;
 mod models;
+mod music;
 mod order;
 mod origin;
 mod playlists;
@@ -81,6 +82,7 @@ async fn main() -> anyhow::Result<()> {
     blob::endpoint()?;
     let app = Library::open(&data)?;
     let routes = Router::new()
+        .merge(music::routes())
         .merge(playlists::routes())
         .merge(accounts::routes())
         .route("/api/health", get(health))
@@ -136,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let mut background = tokio::task::JoinSet::new();
+    background.spawn(music::worker(app.clone()));
     background.spawn(vocals::worker(app.clone()));
     background.spawn(alignment::worker(app.clone()));
     background.spawn(feedback::worker(app.clone()));
@@ -204,6 +207,7 @@ async fn health(State(app): State<App>) -> Json<Value> {
         "playlists": true,
         "resumableUpdates": true,
         "offline": worker::offline(),
+        "musicBrainz": music::enabled(),
         "hosted": providers::hosted(),
         "provider": providers::config(),
         "astra": providers::astra_enabled(),
@@ -290,6 +294,7 @@ async fn songs(State(app): State<App>) -> Result<Json<Vec<eta::Row>>> {
         });
     }
     drop(q);
+    music::project_list(&c, &mut out)?;
     let active = app.timing.lock().unwrap().running_ids();
     let scores = order::rank(
         &c,
@@ -364,6 +369,7 @@ fn catalog_preview(d: &Details, bytes: &[u8]) -> Option<Vec<Line>> {
 async fn details(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Details>> {
     let mut d = app.details_with_listening(&id)?;
     accounts::personalize(&app.conn.lock().unwrap(), &mut d.song)?;
+    music::project(&app.conn.lock().unwrap(), &mut d.song)?;
     d.song = visible_song(d.song);
     if valid_id(&id)
         && let Ok(data) = tokio::fs::read(app.dir.join(&id).join("timing-versions.json")).await
@@ -422,10 +428,14 @@ async fn edit(
             d.song.title = title;
         }
         if let Some(artist) = clean(p.artist) {
+            if d.song.artist != artist {
+                d.song.artists.clear();
+            }
             d.song.artist = artist;
         }
         Ok(())
     })?;
+    music::project(&app.conn.lock().unwrap(), &mut updated.song)?;
     updated.song = visible_song(updated.song);
     vocals::attach(&app, &mut updated);
     updated.part_fix = None;
@@ -440,20 +450,21 @@ async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<Json<V
     Ok(Json(json!({"ok":true})))
 }
 async fn played(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Song>> {
-    if accounts::owner().is_some() {
+    let mut song = if accounts::owner().is_some() {
         let mut song = app.get(&id)?.song;
         accounts::personalize(&app.conn.lock().unwrap(), &mut song)?;
-        return Ok(Json(visible_song(song)));
-    }
-    Ok(Json(
+        song
+    } else {
         app.change(&id, |d| {
             anyhow::ensure!(d.song.status == "ready", "This song is not ready yet");
             d.song.played_at = Some(now());
             d.song.plays += 1;
             Ok(())
         })?
-        .song,
-    ))
+        .song
+    };
+    music::project(&app.conn.lock().unwrap(), &mut song)?;
+    Ok(Json(visible_song(song)))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -578,6 +589,9 @@ struct NewRequest {
     catalog_source: Option<String>,
     title: Option<String>,
     artist: Option<String>,
+    album: Option<String>,
+    #[serde(default)]
+    artists: Value,
     duration: Option<f64>,
     #[serde(default)]
     acquire: bool,
@@ -612,6 +626,7 @@ async fn request(State(app): State<App>, body: Incoming<NewRequest>) -> Result<J
         // Repeated request submissions are idempotent. Only Retry may restart a failure.
         if !p.acquire || d.song.status != "requested" {
             accounts::personalize(&c, &mut d.song)?;
+            music::project(&c, &mut d.song)?;
             return Ok(Json(visible_song(d.song)));
         }
         d
@@ -628,6 +643,12 @@ async fn request(State(app): State<App>, body: Incoming<NewRequest>) -> Result<J
         d.song.stage = "Waiting for audio".into();
         d
     };
+    if d.song.album.is_empty() {
+        d.song.album = clean(p.album).unwrap_or_default();
+    }
+    if d.song.artists.is_empty() {
+        d.song.artists = providers::clean_artists(&p.artists);
+    }
     if let Some(duration) = p.duration.filter(|&n| n > 0. && n <= 1200.)
         && d.song.duration <= 0.
     {
@@ -670,6 +691,8 @@ fn search_rows(bytes: &[u8], regular: bool) -> Result<Vec<Value>> {
     for row in &mut rows {
         let is_video = regular || row["catalogSource"] == "video";
         let cover = providers::cover(row["externalId"].as_str().unwrap());
+        let album = clean(row["album"].as_str().map(str::to_string));
+        let artists = providers::clean_artists(&row["artists"]);
         if let Some(fields) = row.as_object_mut() {
             fields.retain(|key, _| {
                 matches!(
@@ -677,6 +700,12 @@ fn search_rows(bytes: &[u8], regular: bool) -> Result<Vec<Value>> {
                     "externalId" | "title" | "artist" | "duration" | "viewCount" | "countKind"
                 )
             });
+        }
+        if !artists.is_empty() {
+            row["artists"] = json!(artists);
+        }
+        if let Some(album) = album {
+            row["album"] = json!(album);
         }
         row["cover"] = json!(cover);
         if is_video {
@@ -825,6 +854,7 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
     tokio::fs::create_dir(&staging.0).await?;
     let (mut title, mut artist, mut file_title, mut request_id) = (None, None, None, None);
     use sha2::{Digest, Sha256};
+    let (mut album, mut artists) = (None, Vec::new());
     let mut fingerprint = accounts::owner().map(|_| Sha256::new());
     let (mut link, mut catalog_id, mut catalog_source) = (None, None, None);
     while let Some(mut f) = form.next_field().await? {
@@ -865,12 +895,18 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
                     return Err(ApiError::bad("The selected file is empty"));
                 }
             }
-            "title" | "artist" | "requestId" | "catalogLink" | "catalogId" | "catalogSource"
-            | "lyrics" => {
+            "title" | "artist" | "album" | "artists" | "requestId" | "catalogLink"
+            | "catalogId" | "catalogSource" | "lyrics" => {
                 let mut bytes = Vec::new();
                 while let Some(chunk) = f.chunk().await? {
                     if bytes.len() + chunk.len()
-                        > if field == "lyrics" { 1024 * 1024 } else { 1000 }
+                        > if field == "lyrics" {
+                            1024 * 1024
+                        } else if field == "artists" {
+                            32 * 1024
+                        } else {
+                            1000
+                        }
                     {
                         return Err(ApiError::bad("Song metadata or lyrics are too long"));
                     }
@@ -880,6 +916,8 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
                 match field.as_str() {
                     "title" => title = clean(Some(s)),
                     "artist" => artist = clean(Some(s)),
+                    "album" => album = clean(Some(s)),
+                    "artists" => artists = providers::clean_artists(&serde_json::from_str(&s)?),
                     "requestId" => request_id = clean(Some(s)),
                     "catalogLink" => link = Some(s),
                     "catalogId" => catalog_id = Some(s),
@@ -928,6 +966,7 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
             let mut found = find(&c, &id)?.context("Song not found")?;
             if !matches!(found.song.status.as_str(), "requested" | "failed") {
                 accounts::personalize(&c, &mut found.song)?;
+                music::project(&c, &mut found.song)?;
                 return Ok(Json(visible_song(found.song)));
             }
             request_id = Some(id);
@@ -974,8 +1013,17 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
         d.song.title = clean(file_title).unwrap_or_else(|| "Untitled".into());
         fs::write(staging.0.join("use-title-tag"), [])?;
     }
+    if let Some(album) = album {
+        d.song.album = album;
+    }
     if let Some(artist) = artist {
+        if artist != d.song.artist {
+            d.song.artists.clear();
+        }
         d.song.artist = artist;
+    }
+    if !artists.is_empty() {
+        d.song.artists = artists;
     }
     if d.song.artist.is_empty() {
         d.song.artist = "Unknown artist".into();
@@ -1238,11 +1286,13 @@ mod tests {
     }
     #[test]
     fn source_is_attached_to_search_results_without_changing_popularity() {
-        let payload = br#"[{"externalId":"abcdefghijk","title":"Clip","artist":"Artist","viewCount":123,"countKind":"views"},{"externalId":"bad/id","title":"Bad","artist":"Artist"}]"#;
+        let payload = br#"[{"externalId":"abcdefghijk","title":"Clip","artist":"Artist","artists":["Artist",null," Guest "],"album":" Debut ","viewCount":123,"countKind":"views"},{"externalId":"bad/id","title":"Bad","artist":"Artist"}]"#;
         let regular = search_rows(payload, true).unwrap();
         assert_eq!(regular.len(), 1);
         assert_eq!(regular[0]["catalogSource"], "video");
         assert_eq!(regular[0]["viewCount"], 123);
+        assert_eq!(regular[0]["album"], "Debut");
+        assert_eq!(regular[0]["artists"], json!(["Artist", "Guest"]));
         assert_eq!(regular[0]["countKind"], "views");
         let music = search_rows(payload, false).unwrap();
         assert!(music[0].get("catalogSource").is_none());
@@ -1262,6 +1312,8 @@ mod tests {
                     catalog_source: Some(providers::surface(regular).to_owned()),
                     title: Some("Fixture".into()),
                     artist: None,
+                    artists: Value::Null,
+                    album: None,
                     duration: None,
                     acquire: false,
                 }))

@@ -49,6 +49,8 @@ async fn candidates(app: &App, original: &Song) -> Result<Vec<Song>> {
         song.duration = duration;
         song.artist =
             crate::clean(row["artist"].as_str().map(str::to_owned)).unwrap_or(song.artist);
+        song.artists = crate::providers::clean_artists(&row["artists"]);
+        song.album = crate::clean(row["album"].as_str().map(str::to_owned)).unwrap_or_default();
         song.title = crate::clean(row["title"].as_str().map(str::to_owned)).unwrap_or(song.title);
         matches.push(song);
         if matches.len() == 2 {

@@ -114,6 +114,19 @@ pub fn cover(id: &str) -> String {
     format!("/api/artwork/{id}")
 }
 
+// Keep explicit credits in order. Punctuation inside one artist's name is
+// significant, so the display string is never split to manufacture credits.
+pub fn clean_artists(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|name| crate::clean(Some(name.to_owned())))
+        .take(16)
+        .collect()
+}
+
 type Reader = BufReader<ChildStdout>;
 
 async fn line(input: &mut Reader) -> Result<Vec<u8>> {

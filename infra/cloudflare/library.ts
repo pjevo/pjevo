@@ -1,7 +1,7 @@
 import { type Doc, type Actor, DB, admin, check, id, valid, lines, ok, text, song } from "./state.ts"
 import { settle, reserve, reward } from "./wallet.ts"
 import { type Asset, type Files, download, keys, publish } from "./objects.ts"
-import { type Catalog, external } from "./catalog.ts"
+import { type Catalog, artistNames, external, musicText } from "./catalog.ts"
 
 export type Version = {
   id: string
@@ -229,8 +229,8 @@ export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset,
     : {
         id: id(),
         title: text(p.title) || "Recording",
-        artist: text(p.artist),
-        album: text(p.album),
+        artist: musicText(p.artist),
+        album: musicText(p.album),
         duration: Number.isFinite(p.duration) && p.duration > 0 && p.duration <= 1200 ? p.duration : 0,
         cover: key ? "/api/artwork/" + key : null,
         externalId: key,
@@ -246,6 +246,18 @@ export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset,
   if (s.status === "ready" || s.status === "processing" || (existing && !source && !p.acquire))
     return summary(s)
   check(key || source)
+  // An attachment can supply corrections to a saved request. Never retain
+  // credits from the old artist when the user has replaced the byline.
+  if (source && existing) {
+    s.title = text(p.title) || s.title
+    const artist = musicText(p.artist)
+    if (artist && artist !== s.artist) {
+      s.artist = artist
+      delete s.artists
+    }
+  }
+  if (source || !s.album) s.album = musicText(p.album) || s.album
+  if (source || !s.artists?.length) s.artists = artistNames(p.artists) ?? s.artists
   if (key) db.put("recordings", key, s.id)
   if (source) {
     check(!s.hasSource, "Source already saved", 409)

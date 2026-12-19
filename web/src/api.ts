@@ -1,4 +1,5 @@
 import { chunkedImports, accountHeaders, handleStatus, refreshBalance } from './account.ts'
+import { artistCredits, matchesMusic } from './musicIndex.ts'
 import type { Details, Song, SearchResult } from './types'
 export function canRetrySource(song?: Song) {
   return song?.status === 'failed' && (song.hasSource ?? !song.externalId)
@@ -15,6 +16,8 @@ export type Page =
   | 'Explore'
   | 'Requests'
   | 'Songs'
+  | 'Artists'
+  | 'Albums'
   | 'Liked songs'
   | 'Recently played'
   | 'Playlist'
@@ -80,12 +83,15 @@ export const asSong = (item: SearchResult) => ({
   catalogSource: item.catalogSource,
   title: item.title,
   artist: item.artist,
+  ...(item.artists?.length && { artists: item.artists }),
+  ...(item.album && { album: item.album }),
   duration: item.duration,
 })
 export function match(s: Song, q: string) {
-  return (s.title + ' ' + s.artist + ' ' + s.album)
-    .toLocaleLowerCase()
-    .includes(q.trim().toLocaleLowerCase())
+  return matchesMusic([
+    s.title, s.artist, s.album, s.music?.albumArtist, s.music?.title,
+    ...artistCredits(s).flatMap(({ name, aliases }) => [name, ...(aliases ?? [])]),
+  ], q)
 }
 
 // Keep each request below both the network ingress limit and isolate memory limit.

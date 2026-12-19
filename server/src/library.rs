@@ -81,6 +81,15 @@ pub struct Song {
     pub title: String,
     pub artist: String,
     pub album: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<String>,
+    // Embedded tags on disk. A matching record is projected on API reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub music: Option<crate::music::Metadata>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub music_revision: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub music_status: Option<String>,
     pub duration: f64,
     pub cover: Option<String>,
     pub external_id: Option<String>,
@@ -218,6 +227,7 @@ pub struct Library {
     pub suggestions: tokio::sync::Mutex<()>,
     pub pages: crate::recommend::Pages,
     pub review: Semaphore,
+    pub music: crate::music::Client,
     _lock: LibraryLock,
 }
 pub type App = Arc<Library>;
@@ -256,6 +266,7 @@ impl Library {
         crate::feedback::schema(&c)?;
         crate::providers::migrate_library(&c)?;
         crate::recommend::schema(&c)?;
+        crate::music::schema(&c)?;
         crate::order::schema(&c)?;
         crate::playlists::schema(&c)?;
         crate::accounts::schema(&c)?;
@@ -304,6 +315,7 @@ impl Library {
             suggestions: tokio::sync::Mutex::new(()),
             pages: Default::default(),
             review: Semaphore::new(1),
+            music: Default::default(),
             _lock: LibraryLock(lock),
         }))
     }

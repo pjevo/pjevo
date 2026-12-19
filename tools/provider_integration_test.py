@@ -51,6 +51,7 @@ class HostedProvider(PipelineFixture):
     def test_one_click_credits_and_synchronized_audio(self):
         health = self.api("health")
         self.assertTrue(health["hosted"])
+        self.assertFalse(health["musicBrainz"])
         self.assertEqual(health["provider"]["mode"], "service")
         plugin, = health["provider"]["plugins"]
         self.assertEqual(plugin["id"], self.manifest["id"])
@@ -60,8 +61,9 @@ class HostedProvider(PipelineFixture):
         self.wallet(5, 0)
         hit, = self.api("search?q=Recording&source=video")
         self.assertEqual(hit["externalId"], "example~pipeline000")
+        hints = {key: hit[key] for key in ("artists", "album") if key in hit}
         request = {"externalId": hit["externalId"], "catalogSource": hit["catalogSource"],
-                   "title": hit["title"], "artist": hit["artist"], "duration": 1, "acquire": True}
+                   "title": hit["title"], "artist": hit["artist"], "duration": 1, "acquire": True, **hints}
         self.api("requests", request, 402)
         self.assertFalse(self.api("songs"))
         self.assertEqual(self.download_count(), 0)
@@ -76,7 +78,10 @@ class HostedProvider(PipelineFixture):
             changed = conn.execute("UPDATE accounts SET registered=1 WHERE id=?", (session["id"],))
             self.assertEqual(changed.rowcount, 1)
         self.wallet(100, 0)
-        song_id = self.api("requests", request)["id"]
+        queued = self.api("requests", request)
+        song_id = queued["id"]
+        for key, value in hints.items():
+            self.assertEqual(queued[key], value)
         self.until(lambda rows: rows[0].get("downloadProgress") == 47)
         self.wallet(90, 10)
         self.assertEqual(self.api("requests", request)["id"], song_id)
@@ -104,7 +109,8 @@ class HostedProvider(PipelineFixture):
         self.check_resolver()
         related, = self.api("suggestions?after=" + song_id)["items"]
         self.assertEqual(related["externalId"], "example~pipeline005")
-        request.update(externalId=hit["externalId"], catalogSource="music", title=hit["title"])
+        request = dict(externalId=hit["externalId"], catalogSource="music", title=hit["title"],
+                       artist=hit["artist"], acquire=True, duration=1)
         failed = self.api("requests", request)["id"]
         self.until(lambda rows: rows[3]["status"] == "failed")
         self.wallet(90, 0)

@@ -1,4 +1,5 @@
 import { getLanguage, plural, t } from './i18n.ts'
+import type { ReactNode } from 'react'
 import { ArrowDownWideNarrow, ChevronDown } from 'lucide-react'
 import { getStore, saveStore } from './api'
 import {
@@ -94,11 +95,13 @@ export function SearchSort({
 
 export function Byline({
   track,
+  credits,
   status,
   catalog,
   listenedMs,
 }: {
   track: Track & { artist: string }
+  credits?: ReactNode
   status?: string
   catalog?: string
   listenedMs?: number
@@ -106,7 +109,10 @@ export function Byline({
   const count = label(track) ?? localTime(listenedMs)
   return (
     <small className="songByline" title={status ?? catalog}>
-      <span>{status ? status.replace(/^About /, '') : track.artist + (catalog ? ' · ' + catalog : '')}</span>
+      <span>
+        {status ? status.replace(/^About /, '') : credits ?? track.artist}
+        {!status && catalog && ' · ' + catalog}
+      </span>
       {count && <span> · {count}</span>}
     </small>
   )

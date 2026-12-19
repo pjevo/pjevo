@@ -48,10 +48,10 @@ const track = (externalId, title, catalogSource) => ({
   duration: 123,
 })
 const direct = track('sound~5', 'Shared recording', 'video')
-const queued = track('sound~queue-track', 'Queue recording', 'video')
+const queued = { ...track('sound~queue-track', 'Queue recording', 'video'), album: 'Night', artists: ['Guest', 'Fixture'] }
 const video = track('sound~item-33', 'Video result', 'video')
-const music = track('sound~song', 'Music result')
-const upload = track('info~5', 'Clip without audio', 'video')
+const music = { ...track('sound~song', 'Music result'), album: 'Day', artists: ['Fixture'] }
+const upload = { ...track('info~5', 'Clip without audio', 'video'), artists: ['Fixture'] }
 const request = ({ cover, ...row }) => ({ ...row, acquire: true })
 const musicAlias = 'https://tracks.example/recording/5'
 
@@ -203,7 +203,7 @@ async function run(browser, mobile) {
     await result(upload).filter({ hasText: /Processing|Queued/ }).waitFor()
     assert.deepEqual(await page.evaluate(() => window.uploads), [{
       file: 'track.wav', catalogId: upload.externalId, catalogSource: 'video',
-      title: upload.title, artist: upload.artist,
+      title: upload.title, artist: upload.artist, artists: JSON.stringify(upload.artists),
     }])
     await result(video).click()
     await result(video).filter({ hasText: 'Processing' }).waitFor()
@@ -226,10 +226,11 @@ async function run(browser, mobile) {
     await form.getByText('Use an HTTPS link from a connected catalog.').waitFor()
     assert.deepEqual(await page.evaluate(() => window.uploads), [])
     await fieldLink.fill(shared)
+    await form.getByLabel(/Album/).fill('Local album')
     await button('Create karaoke mix').click()
     await form.waitFor({ state: 'hidden' })
     assert.deepEqual(await page.evaluate(() => window.uploads), [{
-      file: 'local.wav', title: '', artist: '', catalogLink: shared,
+      file: 'local.wav', title: '', artist: '', album: 'Local album', catalogLink: shared,
     }])
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ engine: browser.browserType().name(), mobile, pass: true }))

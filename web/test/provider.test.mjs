@@ -107,6 +107,19 @@ test('browser-only resolve requires a manifest domain and uses the returned surf
   ])
 })
 
+test('browser catalog retains ordered artist and album hints without requiring them', async (t) => {
+  provider(t, manifest, [
+    { ...video, artists: [' Group, Inc. ', { name: 'Other' }, '', 'Guest'], album: ' Studio ' },
+    { ...video, externalId: 'legacy', artists: {}, album: false },
+    { ...video, externalId: 'large', artists: Array(20).fill('Group'), album: 'a'.repeat(251) },
+  ])
+  const [collaboration, legacy, large] = await catalogSearch(new URLSearchParams({ q: 'sample' }))
+  assert.deepEqual(collaboration, { ...video, artists: ['Group, Inc.', 'Guest'], album: 'Studio' })
+  assert.deepEqual(legacy, { ...video, externalId: 'legacy' })
+  assert.equal(large.artists.length, 16)
+  assert.equal(large.album.length, 250)
+})
+
 test('a browser catalog without domains cannot receive a pasted URL', async (t) => {
   const calls = provider(t, { ...manifest, domains: undefined })
   await assert.rejects(catalogSearch(new URLSearchParams({ q: 'https://tunes.example/a' })), /HTTPS/)

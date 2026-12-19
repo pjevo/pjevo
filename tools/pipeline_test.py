@@ -87,19 +87,21 @@ class Provider(BaseHTTPRequestHandler):
             video = body.get("externalId", "pipeline000")
             event(self.path.removeprefix("/v1/"), int(video[-1]))
             return self.reply([{"externalId": video, "title": "Recording " + video[-1],
-                                "artist": "Test", "duration": 1}])
+                                "artist": "Test feat. Group, Inc.", "artists": ["Test", "Group, Inc."],
+                                "album": "Studio", "duration": 1}])
         n = int(body["externalId"][-1])
         if self.path == "/v1/suggestions":
             event("suggestions", n)
             return self.reply([{"externalId": "pipeline005", "title": "Related",
-                                "artist": "Test", "duration": 1}])
+                                "artist": "Test", "artists": ["Test"], "album": "Radio", "duration": 1}])
         if self.path == "/v1/audio":
             return self.audio(n, body)
         if self.path == "/v1/alternates":
             event("alternate", n)
             return self.reply({"candidates": [
                 {"externalId": f"pipeline00{candidate}", "catalogSource": "video",
-                 "title": body["title"], "artist": body["artist"], "duration": 1}
+                 "title": body["title"], "artist": body["artist"], "duration": 1,
+                 "artists": [body["artist"]], "album": "Alternate edition"}
                 for candidate in (0, 1, 2, 5)
             ]})
         if self.path == "/v1/artwork":
@@ -271,7 +273,7 @@ class PipelineFixture(unittest.TestCase):
                         PROBE=str(Path(shutil.which("ffprobe")).resolve()), PORT="0",
                         ENCODER=str(Path(shutil.which("ffmpeg")).resolve()),
                         PJEVO_DATA=str(root / "library"), PJEVO_DOWNLOADS="2", PJEVO_TRANSCRIBE="1",
-                        PJEVO_SPLIT=str(bin_dir / "split"))
+                        PJEVO_SPLIT=str(bin_dir / "split"), PJEVO_MUSICBRAINZ="0")
         self.headers = {"Content-Type": "application/json"}
         self.start_server()
 
@@ -354,6 +356,8 @@ class LinkResolution(PipelineFixture):
             (self.root / gate).touch()
         hit, = self.api("search?q=https%3A%2F%2Fcatalog.example%2Ftracks%2Fpipeline002")
         self.assertEqual(hit["externalId"], "pipeline002")
+        self.assertEqual(hit["album"], "Studio")
+        self.assertEqual(hit["artists"], ["Test", "Group, Inc."])
         self.assertNotIn("catalogSource", hit)
         self.assertEqual(self.events("resolve"), [2])
         song_id = self.request(2)["id"]
@@ -362,6 +366,8 @@ class LinkResolution(PipelineFixture):
         for _ in range(2):
             related, = self.api("suggestions?after=" + song_id)["items"]
             self.assertEqual(related["externalId"], "pipeline005")
+            self.assertEqual(related["album"], "Radio")
+            self.assertEqual(related["artists"], ["Test"])
         self.assertEqual(self.events("suggestions"), [2])
 
 
@@ -446,12 +452,19 @@ class Pipeline(PipelineFixture):
         hit, = self.api("search?q=Recording&source=video")
         self.assertEqual(self.events("search"), [0])
         self.assertEqual(hit["catalogSource"], "video")
-        request = {"externalId": hit["externalId"], "catalogSource": "video", "acquire": True, "title": hit["title"],
-                   "artist": hit["artist"], "duration": hit["duration"]}
+        request = {key: hit[key] for key in
+                   ("externalId", "catalogSource", "title", "artist", "artists", "album", "duration")}
+        request["acquire"] = True
         song_id = self.api("requests", request)["id"]
         row = self.until(lambda r: r[0]["status"] == "ready")[0]
         self.assertTrue(row["hasStems"] and row["hasLyrics"])
         details = self.api("songs/" + song_id)
+        # Neither the audio header nor the synthetic file supplies these tags.
+        # Catalog hints survive processing even when MusicBrainz is disabled.
+        for saved in (row, details):
+            self.assertEqual(saved["artist"], "Test feat. Group, Inc.")
+            self.assertEqual(saved["artists"], ["Test", "Group, Inc."])
+            self.assertEqual(saved["album"], "Studio")
         self.assertEqual(details["credit"], "Fixture")
         self.assertEqual(details["lyrics"][0]["end"], 0.8)
         self.assertFalse(details["lyricsDraft"])
@@ -483,6 +496,8 @@ class Pipeline(PipelineFixture):
         self.assertEqual(rows[2]["requestedExternalId"], original["externalId"])
         self.assertEqual(rows[2]["catalogSource"], "video")
         self.assertEqual(rows[2]["title"], original["title"])
+        self.assertEqual(rows[2]["album"], "Alternate edition")
+        self.assertEqual(rows[2]["artists"], ["Test"])
         self.assertEqual(self.events("alternate"), [0])
         self.assertEqual(self.events("alternate-fetch"), [1, 2])
         self.assertEqual(self.events("lyrics"), [2])

@@ -13,6 +13,14 @@ The orchestrator uses an optional [plugin registry](PROVIDERS.md) to discover in
 
 An alternative browser catalog supports discovery and artwork only. In this mode the browser queries the configured catalog directly and sends a user-selected audio file to Pjevo for processing.
 
+## Library metadata
+
+The [Rust metadata worker](server/src/music.rs) owns matching state and manual overrides. It starts one [MusicBrainz client](tools/musicbrainz/service.py) on demand over newline-delimited JSON. Background lookups and administrator searches share its rate limit and bounded cache. The desktop client contacts MusicBrainz directly. The [hosted library](infra/cloudflare/musicbrainz.ts) uses the same matching rules directly from its Durable Object, sharing one clock for background work and manual requests.
+
+Ready songs without a completed lookup are eligible automatically. `music_matches` holds a revision, status, optional metadata and retry deadline per song. `music_tracklists` holds the ordered tracks once per release. The API applies these fields on read, keeping original song metadata available for processing and restoration. The song list includes each release's track list once. Song details always include the available track list. The browser builds its artist and album indexes locally.
+
+`POST /api/songs/{id}/metadata` accepts `search`, `match`, `save`, `detach` and `reset` actions. Search accepts a title and optional artist and album. Match verifies the requested recording and optional release by MusicBrainz ID. Mutations must carry the current `musicRevision` as `revision` if present. A conflicting change returns HTTP 409. No database lock is held during an external request.
+
 ## Run on one Mac
 
 Run `./setup.sh` once for a fresh checkout. The three targets above run in separate terminals at the repository root. Start the orchestrator and worker in either order. The worker waits for the orchestrator and reconnects after a restart. Start Vite for live editing at [127.0.0.1:5173](http://127.0.0.1:5173). Its proxy expects the default API port 4787.

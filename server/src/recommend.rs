@@ -173,6 +173,18 @@ struct Track {
     catalog_source: Option<String>,
     title: String,
     artist: String,
+    #[serde(
+        default,
+        deserialize_with = "artists",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    artists: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "album",
+        skip_serializing_if = "Option::is_none"
+    )]
+    album: Option<String>,
     cover: Option<String>,
     duration: Option<f64>,
     #[serde(
@@ -187,6 +199,18 @@ struct Track {
         skip_serializing_if = "Option::is_none"
     )]
     count_kind: Option<String>,
+}
+
+// Optional hints from newer providers must not invalidate an otherwise
+// usable recording, including when reading older cached results.
+fn artists<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+    Ok(crate::providers::clean_artists(&Value::deserialize(input)?))
+}
+
+fn album<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    Ok(crate::clean(
+        Value::deserialize(input)?.as_str().map(str::to_owned),
+    ))
 }
 
 // This optional public metric may be absent or a formatted string upstream.
@@ -720,6 +744,26 @@ mod tests {
             },
         )?;
         assert_eq!(filtered.learned(&c, "a")?[0].0, "c");
+        Ok(())
+    }
+
+    #[test]
+    fn radio_keeps_ordered_artist_and_album_hints_when_available() -> Result<()> {
+        let rows = json!([
+            {"externalId":"one","title":"One","artist":"Group, Inc. & Solo",
+             "artists":[" Group, Inc. ",false,"","Solo"],"album":" Album "},
+            {"externalId":"two","title":"Two","artist":"Band","artists":{},"album":false},
+            {"externalId":"three","title":"Three","artist":"Legacy"}
+        ]);
+        let tracks = public_tracks(&serde_json::to_vec(&rows)?)?;
+        let cached = serde_json::to_value(public_tracks(&serde_json::to_vec(&tracks)?)?)?;
+        assert_eq!(cached[0]["artists"], json!(["Group, Inc.", "Solo"]));
+        assert_eq!(cached[0]["album"], "Album");
+        for i in [1, 2] {
+            assert!(cached[i]["artist"].is_string());
+            assert!(cached[i].get("artists").is_none());
+            assert!(cached[i].get("album").is_none());
+        }
         Ok(())
     }
 

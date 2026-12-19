@@ -292,6 +292,7 @@ export default function Queue({
       (l) => s.id === l.id || (!!s.externalId && matchesVideo(l, s.externalId)),
     )
     if (!local && !s.externalId) return null
+    if (local?.status === 'ready') s = { ...s, title: local.title, artist: local.artist }
     const externalId = s.externalId || local?.externalId
     const position = local ? ids.indexOf(local.id) + 1 : 0
     const isCurrent = !!local && local.id === active?.id

@@ -7,6 +7,8 @@ const paths: Record<Exclude<Page, 'Playlist'>, string> = {
   Explore: 'explore',
   Requests: 'requests',
   Songs: 'songs',
+  Artists: 'artists',
+  Albums: 'albums',
   'Liked songs': 'liked',
   'Recently played': 'recent',
   'Crno-bijeli svijet': 'playlists/crno-bijeli-svijet',
@@ -57,6 +59,7 @@ export type QueueView = {
 export type Route = {
   page: Page
   playlist?: string
+  collection?: string
   completed?: boolean
   q: string
   scope: keyof typeof scopes
@@ -93,6 +96,9 @@ export function readRoute(url: URL): Route {
       ? playlistRoute(playlist)
       : pageRoute(completed ? 'Requests' : (bySlug(paths, slug) ?? 'Home'))
   if (completed) route.completed = true
+  const collection = params.get('id')
+  if ((route.page === 'Artists' || route.page === 'Albums') && collection)
+    route.collection = collection
   if (sing || path === 'search') {
     route.q = params.get('q')?.slice(0, 1024) ?? ''
     if (route.q) route.scope = bySlug(scopes, params.get('scope')) ?? 'All'
@@ -146,6 +152,8 @@ export function urlFor(route: Route) {
     if (route.order === 'Relevance') params.set('order', 'relevance')
   }
   if ((sing || q) && slug) params.set('from', slug)
+  if ((page === 'Artists' || page === 'Albums') && route.collection)
+    params.set('id', route.collection)
   if (page === 'Explore' && genre) params.set('artist', genre)
   if (sort !== 'Newest') params.set('sort', sort.toLowerCase())
   if ((sing && panel) || panel === 'devices') params.set('panel', panel)

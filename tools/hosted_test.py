@@ -185,6 +185,13 @@ class Hosted(unittest.TestCase):
         self.http("/processor/v1/split", {}, status=404)
         self.assertEqual(self.blob.calls, [])
 
+    def test_only_admins_can_look_up_or_change_shared_song_metadata(self):
+        self.start()
+        self.session()
+        for action in ("search", "match", "save", "detach", "reset"):
+            self.http("/api/songs/fixture/metadata", {"action": action, "title": "Blocked"}, status=403)
+        self.assertEqual(json.loads(self.http("/api/songs/fixture")[1])["title"], "Silence")
+
     def test_guest_throttle_uses_the_private_proxy_address(self):
         self.start()
         self.http("/api/account/session", {}, headers={

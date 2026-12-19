@@ -129,11 +129,24 @@ export class API {
       }
       check(valid(key) && action === "finish")
       this.importOwner(a, key)
+      // The shared browser encodes this one multipart field as a JSON list.
+      if (typeof p.artists === "string") {
+        check(p.artists.length <= 32768)
+        try {
+          p.artists = JSON.parse(p.artists)
+        } catch {
+          throw new Problem(400, "Invalid request")
+        }
+      }
       if (p.catalogLink) {
         const [row] = await this.catalog.search(text(p.catalogLink, 2048))
         check(row, "Recording unavailable")
         p.catalogId = row.externalId
         p.catalogSource = row.catalogSource
+        if (!text(p.title)) p.title = row.title
+        if (!text(p.artist)) p.artist = row.artist
+        if (!p.artists && p.artist === row.artist) p.artists = row.artists
+        if (!text(p.album)) p.album = row.album
       }
       const group = "import:" + key
       const source = collect(db, group, "file", "application/octet-stream", p.size)
@@ -149,6 +162,7 @@ export class API {
           {
             title: p.title,
             artist: p.artist,
+            artists: p.artists,
             album: p.album,
             requestId: p.requestId,
             catalogId: p.catalogId,
@@ -181,6 +195,8 @@ export class API {
           catalogSource: p.catalogSource,
           title: p.title,
           artist: p.artist,
+          artists: p.artists,
+          album: p.album,
           duration: p.duration,
           acquire: p.acquire === true,
         }),
