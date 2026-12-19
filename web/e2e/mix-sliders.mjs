@@ -49,7 +49,10 @@ async function run(browser, width, height) {
   page.on('pageerror', (e) => errors.push(e.message))
   await page.route('**/*', (route) => {
     const req = route.request()
-    const { origin: host, pathname: p } = new URL(req.url())
+    const { origin: host, pathname: p, protocol } = new URL(req.url())
+    if (host === origin && protocol === 'blob:') return route.continue()
+    if (host === origin && req.method() === 'POST' && p === '/api/songs/mix/played')
+      return route.fulfill({ json: { ok: true } })
     if (host === origin && req.method() === 'GET') {
       if (req.isNavigationRequest())
         return route.fulfill({ path: path.join(root, 'index.html') })
@@ -228,6 +231,39 @@ async function run(browser, width, height) {
     await ready()
     assert.deepEqual(await levels(), [90, 100, 100])
     assert.equal(await doubles.count(), 0)
+
+    // The mixer dims with the transport without moving the lyrics or changing the mix.
+    const lyrics = page.locator('.cp-lyrics')
+    const before = await lyrics.boundingBox()
+    const checkMixer = async (idle) => {
+      const state = await page.locator('.cp-stage').evaluate((stage) => {
+        const opacity = (el, pseudo) => Number(getComputedStyle(el, pseudo).opacity)
+        const labels = stage.querySelectorAll(
+          '.cp-mix > .cp-between, .cp-tool-label, .cp-fader-text, .cp-credit-label',
+        )
+        return {
+          panel: opacity(stage.querySelector('.cp-mix')),
+          bottom: opacity(stage.querySelector('.cp-bottom')),
+          labels: [...labels].map((el) => opacity(el)),
+          thumbs: [...stage.querySelectorAll('.cp-fader')].map((el) => opacity(el, '::after')),
+        }
+      })
+      if (idle) assert.ok(state.panel > 0 && state.panel < 1)
+      else assert.equal(state.panel, 1)
+      assert.equal(state.bottom, idle ? 0 : 1)
+      assert.ok(state.labels.every((n) => n === state.bottom))
+      assert.deepEqual(state.thumbs, Array(3).fill(state.bottom))
+      assert.deepEqual(await lyrics.boundingBox(), before)
+    }
+    await button('Play').click()
+    await page.mouse.move(8, 8)
+    await page.locator('.cp-stage[data-idle]').waitFor()
+    await checkMixer(true)
+    if (mobile) await page.touchscreen.tap(12, 12)
+    else await page.mouse.move(12, 12)
+    await page.locator('.cp-stage:not([data-idle])').waitFor()
+    await checkMixer(false)
+    assert.deepEqual(await levels(), [90, 100, 100])
     assert.deepEqual(errors, [])
     console.log(
       JSON.stringify({ engine: browser.browserType().name(), width, saved, pass: true }),

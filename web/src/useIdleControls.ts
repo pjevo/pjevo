@@ -1,12 +1,14 @@
 import { useEffect, useState, type RefObject } from 'react'
 
+// The open panel can change without interrupting playback.
+const controls = ':is(.cp-bottom, .cp-body > aside, .cp-attribution button)'
+
 export function useIdleControls(stage: RefObject<HTMLDivElement | null>, enabled: boolean) {
   const [hidden, setHidden] = useState(false)
 
   useEffect(() => {
     const root = stage.current
-    const bottom = root?.querySelector('.cp-bottom')
-    if (!enabled || !root || !bottom) {
+    if (!enabled || !root?.querySelector('.cp-bottom')) {
       setHidden(false)
       return
     }
@@ -22,8 +24,8 @@ export function useIdleControls(stage: RefObject<HTMLDivElement | null>, enabled
     const schedule = (delay = 3000) => {
       window.clearTimeout(timer)
       timer = window.setTimeout(() => {
-        if (held !== undefined || (hovering && bottom.matches(':hover'))) return
-        if (bottom.querySelector(':focus-visible')) return
+        if (held !== undefined || (hovering && root.querySelector(`${controls}:hover`))) return
+        if (root.querySelector(':focus-visible')?.closest(controls)) return
         idle = true
         setHidden(true)
       }, delay)
@@ -38,7 +40,7 @@ export function useIdleControls(stage: RefObject<HTMLDivElement | null>, enabled
     const pointer = (event: PointerEvent) => {
       // Touch devices can leave :hover set long after the finger lifts.
       hovering = event.pointerType !== 'touch'
-      if (event.type === 'pointerdown' && bottom.contains(event.target as Node))
+      if (event.type === 'pointerdown' && (event.target as Element).closest(controls))
         held = event.pointerId
       wake()
     }
@@ -59,6 +61,7 @@ export function useIdleControls(stage: RefObject<HTMLDivElement | null>, enabled
     root.addEventListener('pointerdown', pointer, capture)
     root.addEventListener('pointerleave', leave, { signal })
     root.addEventListener('touchstart', wake, capture)
+    root.addEventListener('wheel', wake, capture)
     root.addEventListener('focusin', wake, capture)
     root.addEventListener('focusout', wake, capture)
     window.addEventListener('keydown', wake, capture)

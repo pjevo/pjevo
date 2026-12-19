@@ -293,10 +293,13 @@ async function run(browser, engine, session) {
     await track(0)
     assert.deepEqual(await queue(), seed)
     await wait(470)
-    phase = 'idle transport during playback'
+    phase = 'idle transport and queue during playback'
     await button('Open karaoke player').click()
     const transport = page.locator('.cp-stage .cp-bottom')
-    await transport.waitFor()
+    await page.locator('.cp-stage .cp-queue').click()
+    const tray = page.locator('.cp-queue-tray')
+    const header = tray.locator('header')
+    await header.waitFor()
     await page.mouse.move(8, 8)
     await page.locator('.cp-stage').evaluate((el) =>
       Promise.all(el.getAnimations().map((animation) => animation.finished)),
@@ -308,12 +311,16 @@ async function run(browser, engine, session) {
         value,
       )
     await opacity('0')
+    const faded = await tray.evaluate((el) => Number(getComputedStyle(el).opacity))
+    assert.ok(faded > 0 && faded < 1)
+    assert.equal(await header.evaluate((el) => getComputedStyle(el).opacity), '0')
     assert.deepEqual(await transport.boundingBox(), beforeHide)
     if (mobile) await page.touchscreen.tap(12, 12)
     else await page.mouse.move(12, 12)
     await opacity('1')
+    assert.equal(await tray.evaluate((el) => getComputedStyle(el).opacity), '1')
+    assert.equal(await header.evaluate((el) => getComputedStyle(el).opacity), '1')
     phase = 'expanded queue and typing'
-    await page.locator('.cp-stage .cp-queue').click()
     await page.locator('.sq-tabs button').nth(2).click()
     const field = page.getByLabel('Search songs for queue')
     await field.click()

@@ -867,7 +867,7 @@ export default function Player(props: PlayerProps) {
   )
   const [fullscreen, setFullscreen] = useState(false)
   const area = useRef<HTMLDivElement>(null)
-  const hideControls = useIdleControls(area, expanded && playing && !!id)
+  const idle = useIdleControls(area, expanded && playing && !!id)
   const lastPlayToken = useRef(0)
   const lastRetry = useRef(0)
   const propsRef = useRef(props)
@@ -2145,6 +2145,7 @@ export default function Player(props: PlayerProps) {
   return (
     <div
       className="cp-root cp-stage"
+      data-idle={idle || undefined}
       style={palette}
       role="dialog"
       aria-modal="true"
@@ -2240,7 +2241,7 @@ export default function Player(props: PlayerProps) {
           />
         )}
       </div>
-      <div className="cp-bottom" data-idle={hideControls || undefined}>
+      <div className="cp-bottom">
         <div className="cp-timeline">
           <span>{clock(time)}</span>
           {seekBar}
