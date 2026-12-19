@@ -42,7 +42,7 @@ The GitHub environment `production` must allow only the main branch. Keep these 
 | Setting | Purpose |
 | --- | --- |
 | Variables `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | Exact owner and zone of pjevo.com |
-| Secret `CLOUDFLARE_API_TOKEN` | Account Workers Scripts and R2 Storage write, zone DNS and Workers Routes read |
+| Secret `CLOUDFLARE_API_TOKEN` | Workers Scripts write and R2 Storage Metadata read on the target account, DNS and Workers Routes read on the target zone |
 | Secrets `STATE_ACCESS_KEY_ID`, `STATE_SECRET_ACCESS_KEY` | R2 object read and write confined to the core state bucket |
 | Secrets `PREVIEW_PASSWORD`, `PROCESSORS` | HTTP Basic password for username pjevo and a JSON map of processor IDs to distinct lowercase hex tokens |
 | Secret `PROVIDER_SERVICES` | External non-secret routing JSON, kept private even in build logs. Use an explicit empty object for uploads only |
@@ -51,6 +51,8 @@ The GitHub environment `production` must allow only the main branch. Keep these 
 For a fresh installation generate credentials once outside the checkout with `python3 infra/cloudflare/credentials.py https://pjevo.com "$HOME/.config/pjevo/core"`. Transfer individual fields to GitHub over stdin and give the Mac only its token. Retain the protected originals. The exact origin is fixed. App passkeys and sessions remain separate from the gate. The default grants no reviewer permissions.
 
 ## Terraform release
+
+For the initial installation the core release token also needs R2 Storage write to create the buckets and lifecycle policy. Replace that permission with R2 Storage Metadata read after provisioning. Keep the bucket-specific S3 keys separate from the release token.
 
 On the first push only, set the environment variable `BOOTSTRAP_STATE=true` in GitHub after checking DNS, Workers, subscriptions and storage. The runner creates the two private state buckets with [Terraform](state/main.tf), migrates the infrastructure state to R2, then initializes the app state under a separate key. Clear the variable after initialization. Both roots use S3 native lock files. Service credentials have their own bucket. Never discard an existing state file or force-unlock while a job is active. If bootstrap is interrupted before migration, inspect both buckets and reconcile ownership via a reviewed recovery workflow before retrying.
 
