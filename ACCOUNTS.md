@@ -65,6 +65,8 @@ Readiness settles each hold. Terminal failure, removal or a return to waiting fo
 
 Before processing starts, each requester can withdraw independently. Canceling releases only that account’s reservation, even when the first requester cancels. The job keeps its audio, priority and remaining reservations until the last requester cancels or processing finishes. Reviewers can also cancel a waiting request on someone else’s behalf when it has at most one requester.
 
+If you request the recording again while the shared job is queued or running, you rejoin at its current progress and reserve 10 credits again. Repeating the request while that reservation is active costs nothing extra. Once the recording is playable, there is no processing charge.
+
 A repair may collect feedback from several people. Each issue records the version, reason, reporter and location. The earliest valid report earns the reward once. Rejecting a report allows the next eligible one to be reviewed. Repeated approvals and duplicate submissions cannot generate a second reward. Only a verified replacement of absent lyrics with non-draft timed lyrics qualifies automatically. Other cases use **Account → Review reports**, independently of repair completion. Contributors can see decisions under **Contributions**.
 
 ## Comparing repairs

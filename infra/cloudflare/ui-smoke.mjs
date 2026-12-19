@@ -120,6 +120,15 @@ test("Hosted UI account, passkey and import", async (t) => {
   await button(/Account and credits, 100/).waitFor()
   await page.getByRole("link", { name: "Active 0", exact: true }).waitFor()
   assert.equal(await page.getByText("Two blocks").count(), 0)
+  // The second account kept the original job alive. Rejoining restores
+  // the same row and reservation, and can still be canceled while queued.
+  assert.equal((await importSong()).id, song.id)
+  await page.getByRole("link", { name: "Active 1", exact: true }).waitFor()
+  await button(/Account and credits, 90/).waitFor()
+  await button("Cancel request · Two blocks").click()
+  await button("Cancel request").click()
+  await page.getByRole("link", { name: "Active 0", exact: true }).waitFor()
+  await button(/Account and credits, 100/).waitFor()
   await page.goto("about:blank")
   await page.context().clearCookies()
   await page.context().addCookies(secondCookies)

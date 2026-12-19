@@ -289,6 +289,25 @@ async fn cancellation_follows_the_requester_and_releases_the_hold_once() {
         assert_eq!(balance(&c, &other)["reserved"], 10);
         assert_eq!(balance(&c, &other)["available"], 90);
     }
+    // A released reservation doesn't cover a new request. Repeated submissions
+    // after rejoining must still share a single hold and the same queued job.
+    for _ in 0..2 {
+        let Json(rejoined) = submit(owner.clone(), "abcdefghijk").await.unwrap();
+        assert_eq!(rejoined.id, *id);
+        assert!(rejoined.requested_by_me);
+        assert_eq!(rejoined.stage, "Queued");
+    }
+    {
+        let c = app.conn.lock().unwrap();
+        for user in [&owner, &other] {
+            assert_eq!(balance(&c, user)["reserved"], 10);
+            assert_eq!(balance(&c, user)["available"], 90);
+        }
+    }
+    PRINCIPAL
+        .sync_scope(owner.clone(), || app.cancel_request(id, false))
+        .unwrap();
+    assert_eq!(app.next().unwrap().as_ref(), Some(id));
     PRINCIPAL
         .sync_scope(other.clone(), || app.cancel_request(id, false))
         .unwrap();

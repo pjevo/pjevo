@@ -326,6 +326,54 @@ test("The original requester can leave without interrupting processing for anoth
   }
 })
 
+test("The original requester can rejoin the running job with exactly one fresh reservation", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf), b = await browser(mf)
+  await register(a)
+  await register(b)
+  const track = { externalId: "studio~rejoin", title: "Rejoin" }
+  const { id } = await a.send("requests", track)
+  const { token } = await a.send("import", {})
+  await put(mf, "/api/import/" + token + "/file/0", a.headers, Buffer.from("audio"))
+  await a.send("import/" + token + "/finish", { requestId: id, size: 5 })
+  assert.equal((await b.send("requests", track)).id, id)
+  const cancel = "songs/" + id + "/cancel"
+  await a.send(cancel, {})
+  assert.equal((await a.send("account/balance")).available, 100)
+  assert.deepEqual((await a.send("requests")).songs, [])
+
+  const job = await claim(mf)
+  const base = job.id + "/" + job.attempt + "/"
+  await json(processor(mf, base + "progress", { stage: "Separating", progress: 42 }))
+  const joins = await Promise.all([a.send("requests", track), a.send("requests", track)])
+  for (const song of joins) {
+    assert.equal(song.id, id)
+    assert.equal(song.requestedByMe, true)
+    assert.equal(song.progress, 42)
+  }
+  await a.send(cancel, {}, 409)
+  for (const client of [a, b]) {
+    assert.deepEqual((await client.send("requests")).songs, [id])
+    const balance = await client.send("account/balance")
+    assert.equal(balance.available, 90)
+    assert.equal(balance.reserved, 10)
+  }
+
+  const files = await putOutputs(mf, base)
+  await json(processor(mf, base + "finish", { files, duration: 20 }))
+  assert.equal((await json(processor(mf, "claim"))).idle, true)
+  for (const client of [a, b]) {
+    assert.equal((await client.send("songs/" + id)).status, "ready")
+    const { balance, ledger } = await client.send("account")
+    assert.equal(balance.available, 90)
+    assert.equal(balance.reserved, 0)
+    const count = (reason) => ledger.filter((row) => row.reason === reason).length
+    assert.equal(count("request reserved"), client === a ? 2 : 1)
+    assert.equal(count("request released"), client === a ? 1 : 0)
+    assert.equal(count("request spent"), 1)
+  }
+})
+
 test("Each withdrawal refunds only its own hold and the last permits a fresh import", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const a = await browser(mf), other = await browser(mf)
