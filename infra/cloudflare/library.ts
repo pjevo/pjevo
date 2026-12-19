@@ -1,6 +1,7 @@
 import { clearMusic, withMusic } from "./musicbrainz.ts"
 import { type Doc, type Actor, DB, admin, check, id, valid, lines, ok, text, song } from "./state.ts"
-import { settle, reserveRequest, settleRequest, reward } from "./wallet.ts"
+import type { Parties } from "./party.ts"
+import { allowsPlayback, settle, reserveRequest, settleRequest, reward } from "./wallet.ts"
 import { type Asset, type Files, download, keys, publish } from "./objects.ts"
 import { type Catalog, artistNames, external, musicText } from "./catalog.ts"
 import { cancelOpus, opusAsset, opusDetails, removeOpus } from "./opus.ts"
@@ -120,7 +121,7 @@ export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
       files.doubles && files.harmony ? { backing: url("harmony"), doubles: url("doubles") } : undefined,
   }
 }
-export function media(db: DB, a: Actor, req: Request, s: Doc, path: string) {
+export function media(db: DB, a: Actor, req: Request, s: Doc, path: string, parties: Parties) {
   if (path === "cover") {
     const file = db.get<Asset>("cover", s.id)
     check(file, "Missing artwork", 404)
@@ -146,14 +147,8 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string) {
       403,
     )
   } else {
-    const active = db.get("active", a.user.id)
     check(
-      ticket &&
-        active?.id === ticket &&
-        active.session === a.session.id &&
-        active.song === s.id &&
-        active.at > Date.now() - 120000 &&
-        s.version === m[1],
+      ticket && allowsPlayback(db, a, s.id, ticket, parties) && s.version === m[1],
       "Active play required",
       403,
     )

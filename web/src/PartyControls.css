@@ -1,0 +1,226 @@
+.top .party-trigger {
+  margin-left: auto;
+}
+.top .party-trigger + .ac-trigger {
+  margin-left: 0;
+}
+.top .party-trigger,
+.cp-root .party-trigger {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 15px;
+  color: var(--text);
+  background: #ffffff0d;
+  border-radius: 30px;
+  font-size: 13px;
+  font-weight: 720;
+}
+.cp-root .party-trigger {
+  height: 38px;
+}
+.party-trigger .party-label {
+  max-width: 9em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.party-trigger .party-peers {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--text);
+  border-left: 1px solid #ffffff30;
+  padding-left: 8px;
+}
+.party-trigger b {
+  display: none;
+}
+:is(.top, .cp-root) .party-trigger[data-active] {
+  color: var(--accent);
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+:is(.top, .cp-root) .party-trigger[data-warning] {
+  color: #ffba8d;
+}
+:is(.top, .cp-root) .party-trigger:hover {
+  background: #ffffff20;
+}
+@media (max-width: 900px) {
+  .top .party-trigger,
+  .cp-root .party-trigger {
+    width: 38px;
+    padding: 0;
+  }
+  .party-trigger :is(.party-label, .party-peers) {
+    display: none;
+  }
+  .party-trigger b {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    display: block;
+    padding: 0 4px;
+    min-width: 16px;
+    height: 16px;
+    line-height: 16px;
+    background: var(--accent);
+    color: var(--primary-ink);
+    font-size: 11px;
+    font-weight: 800;
+    border-radius: 16px;
+  }
+}
+@media (max-width: 365px) {
+  .cp-root .party-trigger {
+    width: 33px;
+    height: 33px;
+  }
+}
+
+.party-panel {
+  width: min(458px, 94vw);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.party-panel .inside {
+  padding: clamp(16px, 5vw, 25px);
+}
+.party-panel h2,
+.party-panel .party-leave,
+.party-panel .party-main,
+.party-panel li,
+.party-invite,
+.party-join {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.party-panel h2 svg,
+.party-panel .party-main {
+  color: var(--accent);
+}
+.party-panel p[role='alert'] {
+  color: #ffb1a3;
+}
+.party-panel p.party-local,
+.party-panel p.party-cost {
+  color: #ffcf95;
+  font-size: 12px;
+}
+.party-panel .inside input {
+  font-size: 16px;
+  min-width: 0;
+}
+.party-panel .party-code {
+  font-family: ui-monospace, monospace;
+  letter-spacing: 0.07em;
+  font-weight: 700;
+}
+.party-join {
+  align-items: flex-end;
+}
+.party-join label {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+.party-join button {
+  min-height: 48px;
+}
+.party-panel .btn + .party-join,
+.party-panel h3 {
+  border-top: 1px solid var(--border);
+  margin-top: 20px;
+  padding-top: 18px;
+}
+.party-invite {
+  justify-content: space-evenly;
+  text-align: center;
+}
+.party-invite > svg {
+  width: clamp(104px, 33vw, 148px);
+  height: auto;
+  border-radius: 12px;
+}
+.party-invite strong {
+  display: block;
+  margin: 3px 0 13px;
+  font-size: clamp(19px, 5.8vw, 26px);
+  user-select: all;
+}
+.party-invite button {
+  margin: auto;
+}
+.party-panel h3 {
+  margin-bottom: 7px;
+  font-size: 16px;
+}
+.party-panel ul {
+  margin: 0;
+  padding: 0;
+}
+.party-panel li {
+  padding-block: 9px;
+  min-height: 54px;
+  font-size: 14px;
+}
+.party-panel li + li {
+  border-top: 1px solid var(--border);
+}
+.party-panel li :is(strong, small) {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.party-panel .party-main {
+  font-size: 13px;
+  font-weight: 700;
+  gap: 6px;
+}
+.party-panel .party-leave {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 710;
+  padding-block: 12px;
+}
+.party-panel .party-leave:hover {
+  color: var(--text);
+}
+@media (max-width: 390px) {
+  .party-panel .btn {
+    padding-inline: 12px;
+  }
+  .party-panel .btn.compact {
+    font-size: 12px;
+  }
+}
+@media (max-width: 350px) {
+  .party-invite .btn.compact {
+    padding-inline: 8px;
+  }
+  .party-invite {
+    gap: 6px;
+  }
+}
+.party-timing {
+  margin-bottom: 12px;
+  padding-block: 12px;
+  border-block: 1px solid var(--border);
+  font-size: 13px;
+}
+.party-timing summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.party-panel .party-timing input[type='range'] {
+  width: 100%;
+  height: 24px;
+  margin: 0 0 6px;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}

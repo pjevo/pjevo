@@ -8,6 +8,7 @@ import player from './locales/player.ts'
 import requests from './locales/requests.ts'
 import browse from './locales/browse.ts'
 import metadata from './locales/metadata.ts'
+import party from './locales/party.ts'
 
 export const languages = { en: 'English', hr: 'Hrvatski' } as const
 type Language = keyof typeof languages
@@ -89,7 +90,7 @@ export function setLanguagePreference(value: string) {
 
 // English is the source text. Only plural entries with distinct Croatian
 // forms need a tuple, ordered [few, other]. The singular entry supplies "one".
-const hr = { ...common, ...app, ...account, ...errors, ...library, ...player, ...requests, ...browse, ...metadata }
+const hr = { ...common, ...app, ...account, ...errors, ...library, ...player, ...requests, ...browse, ...metadata, ...party }
 export type MessageKey = keyof typeof hr
 type Values = Record<string, string | number>
 const pluralRules = new Intl.PluralRules('hr')

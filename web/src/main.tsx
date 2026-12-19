@@ -101,6 +101,8 @@ import {
 } from './provider'
 import Queue from './Queue'
 import { useUpNext, type Action } from './useUpNext'
+import { useParty } from './useParty'
+import PartyControls from './PartyControls'
 import { reasonLabels, repairTitles, type Repair } from './Feedback'
 
 const tabs = [
@@ -270,7 +272,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     [playing, setPlaying] = useState(false)
   const [assignments, setAssignments] = useState<PlayerSetup>()
   const [resume] = useState(readPlayback)
-  const { queue, snapshot, restore, change, disconnect } = useUpNext(songs, refresh)
+  const localQueue = useUpNext(songs, refresh)
   const [current, setCurrent] = useState<string>(() => resume?.id ?? getStore('current', '')),
     [history, setHistory] = useState<string[] | null>(() => getStore('history', null)),
     [historyIndex, setHistoryIndex] = useState<number | null>(() => getStore('historyIndex', null))
@@ -316,9 +318,13 @@ function App({layout}: {layout?: LibraryLayout}) {
     setNotification(() => message)
     notice.current = window.setTimeout(() => setNotification(undefined), 3600)
   }
+  const party = useParty(localQueue.snapshot, (song) => showSong(song, true), notify)
+  const { room } = party
+  const queue = room?.queue ?? localQueue.queue
+  const snapshot = () => room?.queue ?? localQueue.snapshot()
   async function refresh() {
     const i = ++fetchNo.current
-    const before = snapshot()
+    const before = localQueue.snapshot()
     try {
       const library = api<Song[]>('songs')
       const [items, health, overview] = await Promise.all([
@@ -341,7 +347,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             })),
       ])
       if (i === fetchNo.current) {
-        restore(before, items, health.queuePriority === true)
+        localQueue.restore(before, items, health.queuePriority === true)
         setPlaylistSupport(health.playlists === true)
         const provider = configureProvider(providerFromHealth(health))
         setHosted(health.hosted === true)
@@ -355,7 +361,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       }
     } catch {
       if (i === fetchNo.current) {
-        disconnect()
+        localQueue.disconnect()
         setOffline(true)
       }
     }
@@ -375,17 +381,28 @@ function App({layout}: {layout?: LibraryLayout}) {
   const ready = songs.filter((s) => s.status === 'ready'),
     requests = songs.filter((s) => s.status !== 'ready')
   const linked = route.sing ? ready.find((s) => s.id === route.sing) : undefined
-  const active = linked ?? ready.find((s) => s.id === current) ?? ready[0] ?? null
-  const expanded = !!linked
+  const active = room
+    ? ready.find((s) => s.id === room.track.song) ?? null
+    : linked ?? ready.find((s) => s.id === current) ?? ready[0] ?? null
+  const expanded = room ? !!route.sing && !!active : !!linked
+  useEffect(() => {
+    if (!room) return
+    if ((room.track.song && !active) || queue.some((id) => !songs.some((s) => s.id === id)))
+      void refresh()
+  }, [room?.code, room?.track.generation, room?.queueRevision])
+  useEffect(() => {
+    if (room && active && route.sing && route.sing !== active.id)
+      navigate({ ...route, sing: active.id }, 'replace')
+  }, [room?.code, route.sing, active?.id, navigate])
   const panel = route.panel ?? (window.innerWidth > 875 ? 'mixer' : 'closed')
   const dock =
     !route.queue && panel !== 'closed' && (expanded || route.panel === 'devices') ? panel : null
   useEffect(() => {
-    if (active && current !== active.id) setCurrent(active.id)
-  }, [active?.id, current])
+    if (!room && active && current !== active.id) setCurrent(active.id)
+  }, [active?.id, current, room?.code])
   useEffect(() => {
     if (!loaded) return
-    if ((route.sing && !linked) || (route.dialog && !modal)) {
+    if ((route.sing && !linked && !room) || (route.dialog && !modal)) {
       // The cancellation confirmation can still be closing when its song disappears.
       if (route.dialog?.type !== 'cancel') notify('This song is unavailable in your library')
       navigate(
@@ -412,7 +429,8 @@ function App({layout}: {layout?: LibraryLayout}) {
   const activeSong = useRef(active)
   activeSong.current = active
   function updateQueue(ids: string[], action: Action, id?: string) {
-    change(ids, action, id, activeSong.current?.id)
+    if (room) party.change(ids, action, id)
+    else localQueue.change(ids, action, id, activeSong.current?.id)
   }
   const playable = queuedSongs.find((s) => s.status === 'ready')
   const playWindow = (song: Song) => {
@@ -468,8 +486,8 @@ function App({layout}: {layout?: LibraryLayout}) {
     }
   }, [refreshMs])
   useEffect(() => {
-    if (loaded) saveStore('current', active?.id)
-  }, [active?.id, loaded])
+    if (loaded && !room) saveStore('current', active?.id)
+  }, [active?.id, loaded, room?.code])
   const term = q.trim(),
     isLink = looksLikeLink(term),
     searching = !!term && !isLink
@@ -510,11 +528,11 @@ function App({layout}: {layout?: LibraryLayout}) {
     if (history) saveStore('history', history)
   }, [history])
   const readyById = new Map(ready.map((s) => [s.id, s]))
-  const past = playedIds.map((id) => readyById.get(id)).filter((s): s is Song => !!s)
+  const past = (room ? party.past : playedIds).map((id) => readyById.get(id)).filter((s): s is Song => !!s)
   // Identify a performance by its position, since one recording can appear
   // many times. A deleted recording must not shift the saved selection.
   const pastIndex =
-    historyIndex !== null && active && playedIds[historyIndex] === active.id
+    !room && historyIndex !== null && active && playedIds[historyIndex] === active.id
       ? playedIds.slice(0, historyIndex).filter((id) => readyById.has(id)).length
       : undefined
   const remainingHistoryTime =
@@ -522,7 +540,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       ? 0
       : past.slice(pastIndex + 1).reduce((total, song) => total + song.duration, 0)
   useEffect(() => {
-    if (!loaded) return
+    if (!loaded || room) return
     if (pastIndex === undefined && historyIndex !== null) setHistoryIndex(null)
     saveStore('historyIndex', pastIndex === undefined ? null : historyIndex)
   }, [loaded, pastIndex, historyIndex])
@@ -671,6 +689,11 @@ function App({layout}: {layout?: LibraryLayout}) {
     return () => window.removeEventListener('keydown', key)
   }, [route, modal, expanded])
   function startSong(s: Song, show: boolean, ids: string[], turn: number | null) {
+    if (room) {
+      party.change(ids, 'play', s.id)
+      showSong(s.id, show)
+      return
+    }
     setHistoryIndex(turn)
     started.current = null
     saveStore('started', null)
@@ -683,6 +706,7 @@ function App({layout}: {layout?: LibraryLayout}) {
   function play(s: Song, show = true, replay = false, order = snapshot()) {
     if (!readyToPlay()) return
     if (
+      !room &&
       pastIndex === undefined &&
       active &&
       (replay || active.id !== s.id) &&
@@ -694,6 +718,7 @@ function App({layout}: {layout?: LibraryLayout}) {
   function playPast(s: Song, turn: number) {
     if (!readyToPlay()) return
     if (past[turn]?.id !== s.id) return
+    if (room) return startSong(s, expanded, snapshot(), null)
     // Keep the entire sequence in place. Only the first jump needs to
     // remember the performance we were on at the end of the list.
     const ids = past.map((song) => song.id)
@@ -709,7 +734,11 @@ function App({layout}: {layout?: LibraryLayout}) {
   }
   function next() {
     if (!ready.length) return
-    if (pastIndex !== undefined && pastIndex + 1 < past.length)
+    if (room && !readyToPlay()) {
+      if (room.track.playing) party.transport(false, 0)
+      return
+    }
+    if (!room && pastIndex !== undefined && pastIndex + 1 < past.length)
       return playPast(past[pastIndex + 1], pastIndex + 1)
     const song = playable ?? ready[(ready.indexOf(active!) + 1) % ready.length]
     play(song, expanded)
@@ -717,12 +746,12 @@ function App({layout}: {layout?: LibraryLayout}) {
   function prev() {
     if (!readyToPlay()) return
     if (!active) return
-    if (pastIndex !== undefined) {
+    if (!room && pastIndex !== undefined) {
       const turn = Math.max(0, pastIndex - 1)
       return playPast(past[turn], turn)
     }
     const s = past.at(-1) ?? ready[(ready.indexOf(active) - 1 + ready.length) % ready.length]
-    setHistory(past.slice(0, -1).map((song) => song.id))
+    if (!room) setHistory(past.slice(0, -1).map((song) => song.id))
     startSong(s, expanded, [active.id, ...snapshot().filter((i) => i !== active.id)], null)
   }
   function enqueue(s: Song) {
@@ -752,8 +781,11 @@ function App({layout}: {layout?: LibraryLayout}) {
     }
   }
   function played(id: string) {
-    started.current = id
-    saveStore('started', id)
+    if (room && room.main !== party.self) return
+    if (!room) {
+      started.current = id
+      saveStore('started', id)
+    }
     send('songs/' + id + '/played')
       .then(refresh)
       .catch(() => {})
@@ -1559,7 +1591,8 @@ function App({layout}: {layout?: LibraryLayout}) {
           queueRequest={queueRequest}
           play={(s) => play(s)}
           remove={(s) => {
-            change(snapshot().filter((i) => i !== s.id))
+            localQueue.change(localQueue.snapshot().filter((i) => i !== s.id))
+            if (room) party.change(room.queue.filter((i) => i !== s.id), 'remove', s.id)
             void library.refresh()
             if (active?.id === s.id) {
               setToken(0)
@@ -1595,6 +1628,7 @@ function App({layout}: {layout?: LibraryLayout}) {
   const player = (layout?: PlayerLayout) => (
     <Player
       layout={layout}
+      party={party}
       theme={theme}
       astra={astra}
       repair={repairs.find((r) => r.songId === active?.id)}
@@ -1727,6 +1761,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             <Menu />
           </button>
           {searchField}
+          {!expanded && loaded && <PartyControls party={party} />}
           {!expanded && <AccountButton />}
         </div>
         <main>

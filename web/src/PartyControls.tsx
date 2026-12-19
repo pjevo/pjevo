@@ -1,0 +1,349 @@
+import { memo, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  Check,
+  LoaderCircle,
+  Link2,
+  LogOut,
+  Monitor,
+  MonitorSmartphone,
+  Plus,
+  Smartphone,
+  Tablet,
+  Tv,
+  Volume2,
+  WifiOff,
+  X,
+} from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
+import { metered } from './account'
+import { plural, t, useLanguage } from './i18n.ts'
+import type { Party } from './useParty'
+import './PartyControls.css'
+
+function defaultName() {
+  const agent = navigator.userAgent
+  if (/smart[- ]?tv|tizen|webos|web0s|hbbtv|android tv|appletv|googletv/i.test(agent)) return t('TV')
+  if (/ipad|tablet|android(?!.*mobile)/i.test(agent) || (/macintosh/i.test(agent) && navigator.maxTouchPoints > 1))
+    return t('Tablet')
+  return t(/mobile|iphone/i.test(agent) ? 'Phone' : 'Computer')
+}
+
+function deviceIcon(name: string) {
+  if (/\btv\b|television|televizor/i.test(name)) return Tv
+  if (/tablet|ipad/i.test(name)) return Tablet
+  if (/phone|mobitel|android|pixel|galaxy/i.test(name)) return Smartphone
+  return Monitor
+}
+
+function inviteCode(value: string) {
+  return value.replace(/^.*#party=/i, '').toUpperCase().replace(/[-\s]/g, '').slice(0, 8)
+}
+
+function Entry({ party, invite }: { party: Party; invite: string }) {
+  const [name, setName] = useState(defaultName)
+  const [code, setCode] = useState(invite)
+  const disabled = party.connecting || !name.trim()
+  const valid = /^[A-HJ-NP-Z2-9]{8}$/.test(code)
+  const invalid = /[^A-HJ-NP-Z2-9]/.test(code)
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!disabled && valid) party.join(name.trim(), code)
+      }}
+    >
+      <p>{t('Everyone can change the queue, control playback and choose which device plays the main mix.')}</p>
+      {metered() && (
+        <p className="party-cost">
+          {t('Each song costs 1 credit per account, even with personal sound off. Devices on the same account share that credit.')}
+        </p>
+      )}
+      <label>
+        {t('Device name')}
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          maxLength={24}
+          autoComplete="off"
+          disabled={party.connecting}
+        />
+      </label>
+      {!invite && (
+        <button
+          type="button"
+          className="btn primary full"
+          disabled={disabled}
+          onClick={() => party.create(name.trim())}
+        >
+          <Plus aria-hidden="true" />
+          {t('Start a party')}
+        </button>
+      )}
+      <div className="party-join">
+        <label>
+          {t('Invite code')}
+          <input
+            className="party-code"
+            value={code}
+            placeholder="ABCD 2345"
+            onChange={(e) => setCode(inviteCode(e.target.value))}
+            autoCapitalize="characters"
+            autoComplete="off"
+            spellCheck={false}
+            aria-invalid={invalid}
+            aria-describedby={invalid ? 'party-code-help' : undefined}
+            disabled={party.connecting}
+          />
+        </label>
+        <button className={invite ? 'btn primary' : 'btn'} disabled={disabled || !valid}>
+          {t('Join party')}
+        </button>
+      </div>
+      {invalid && (
+        <p id="party-code-help" role="alert">
+          {t('Invite codes never include I, O, 1 or 0. Check the code and try again.')}
+        </p>
+      )}
+    </form>
+  )
+}
+
+function Invite({ code }: { code: string }) {
+  const url = location.origin + '/#party=' + code
+  const [copy, setCopy] = useState<'copied' | 'manual'>()
+  useEffect(() => {
+    if (copy !== 'copied') return
+    const timeout = window.setTimeout(() => setCopy(undefined), 2200)
+    return () => clearTimeout(timeout)
+  }, [copy])
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopy('copied')
+    } catch {
+      setCopy('manual')
+    }
+  }
+
+  return (
+    <>
+      <p>{t('Scan the QR code or enter the invite code in Pjevo.')}</p>
+      <div className="party-invite">
+        <QRCodeSVG value={url} title={t('Scan to join the party')} level="M" marginSize={4} size={148} />
+        <div>
+          <small>{t('Invite code')}</small>
+          <strong className="party-code">{code.slice(0, 4)} {code.slice(4)}</strong>
+          <button type="button" className="btn compact" onClick={copyLink} aria-live="polite">
+            {copy === 'copied' ? <Check /> : <Link2 />}
+            {t(copy === 'copied' ? 'Copied' : 'Copy invite link')}
+          </button>
+        </div>
+      </div>
+      {copy === 'manual' && (
+        <input
+          readOnly
+          autoFocus
+          aria-label={t('Invite link')}
+          value={url}
+          onFocus={(event) => event.target.select()}
+        />
+      )}
+    </>
+  )
+}
+
+function PartyControls({ party }: { party: Party }) {
+  useLanguage()
+  const { room, self, offline, error } = party
+  const [invite, setInvite] = useState('')
+  const [open, setOpen] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  // Several guests may keep the same default name, such as “Phone”.
+  const devices = room?.devices.map(({ name, id }, _, all) => {
+    const same = all.filter((device) => device.name === name)
+    if (same.length > 1) name += ' ' + (same.findIndex((device) => device.id === id) + 1)
+    return { name, id }
+  }) ?? []
+  const stage = devices.find((device) => device.id === room?.main)
+  const others = devices.filter((device) => device.id !== room?.main)
+  const count = devices.length
+
+  useEffect(() => {
+    // Keep the invitation on screen for the creator. Guests see the song.
+    if (room) {
+      if (self !== room.main) close()
+      return
+    }
+    // A scan only fills in the form. Joining requires a gesture for audio and credits.
+    function scan() {
+      if (!location.hash.startsWith('#party=')) return
+      const code = inviteCode(location.hash)
+      history.replaceState(history.state, '', location.pathname + location.search)
+      setInvite(code)
+      setOpen(true)
+    }
+    scan()
+    window.addEventListener('hashchange', scan)
+    return () => window.removeEventListener('hashchange', scan)
+  }, [room?.code])
+
+  useEffect(() => {
+    if (!open) return
+    const panel = dialog.current!
+    panel.showModal()
+    return () => panel.close()
+  }, [open])
+
+  function close() {
+    setOpen(false)
+    setInvite('')
+  }
+
+  const label = [
+    t('Party'),
+    stage && plural(count, '{count} device', '{count} devices'),
+    stage && t('Main stage') + ' · ' + stage.name,
+    ...others.map((device) => device.name),
+    offline ? t('Reconnecting…') : error,
+  ].filter(Boolean).join(' · ')
+  const Icon = offline ? WifiOff : stage ? Volume2 : MonitorSmartphone
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
+  return (
+    <>
+      <button
+        type="button"
+        className="party-trigger"
+        data-active={!!room || undefined}
+        data-warning={offline || !!error || undefined}
+        title={label}
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        <Icon size={20} />
+        <span className="party-label">{stage?.name ?? t('Party')}</span>
+        {!!others.length && (
+          <span className="party-peers">
+            {others.slice(0, 3).map((device) => {
+              const Device = deviceIcon(device.name)
+              return <Device key={device.id} size={15} />
+            })}
+            {others.length > 3 && '+' + (others.length - 3)}
+          </span>
+        )}
+        {count > 0 && <b>{count}</b>}
+      </button>
+      {open && createPortal(
+        <dialog
+          ref={dialog}
+          className="modal party-panel"
+          aria-labelledby="party-heading"
+          onCancel={close}
+          onKeyDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            if (e.target === dialog.current) close()
+          }}
+        >
+          <div className="inside">
+            <div className="between">
+              <h2 id="party-heading">
+                {party.connecting
+                  ? <LoaderCircle aria-hidden="true" className="spin" />
+                  : <MonitorSmartphone aria-hidden="true" />}
+                {t(invite && !room ? 'Join party' : 'Party')}
+              </h2>
+              <button type="button" className="icon" aria-label={t('Close dialog')} onClick={close}>
+                <X />
+              </button>
+            </div>
+            {offline && <p role="status">{t('Reconnecting…')}</p>}
+            {error && <p role="alert">{error}</p>}
+            {room ? <Invite code={room.code} /> : <Entry key={invite} party={party} invite={invite} />}
+            {local && (
+              <p className="party-local">
+                {t('This address only works on this device. To connect a phone or TV, open Pjevo at an address both devices can reach.')}
+              </p>
+            )}
+            {room && (
+              <>
+                <h3>{t('Connected devices')} · {count}</h3>
+                <ul aria-live="polite">
+                  {devices.map(({ id, name }) => {
+                    const Device = deviceIcon(name)
+                    return (
+                      <li key={id}>
+                        <Device size={20} aria-hidden="true" />
+                        <div className="grow">
+                          <strong dir="auto">{name}</strong>
+                          {id === self && <small>{t('This device')}</small>}
+                        </div>
+                        {id === room.main ? (
+                          <span className="party-main">
+                            <Volume2 size={16} aria-hidden="true" /> {t('Main stage')}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn compact"
+                            aria-label={t('Make {device} the main stage', { device: name })}
+                            disabled={party.connecting || offline}
+                            onClick={() => party.transfer(id)}
+                          >
+                            {t('Make main')}
+                          </button>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+                <p>{t('For a separate mix, turn on personal sound in the mixer on a second device.')}</p>
+                <details className="party-timing">
+                  <summary>{t('Sound timing on this device')}</summary>
+                  <p>{t('If you hear an echo, move the sound earlier on the slower device.')}</p>
+                  <input
+                    type="range"
+                    min={-500}
+                    max={500}
+                    step={10}
+                    value={-party.advance}
+                    aria-label={t('Sound timing on this device')}
+                    aria-valuetext={t(party.advance >= 0 ? '{ms} ms earlier' : '{ms} ms later', {
+                      ms: Math.abs(party.advance),
+                    })}
+                    onChange={(e) => party.adjust(-Number(e.target.value))}
+                  />
+                  <div className="between">
+                    <span>{t('Earlier')}</span>
+                    <button className="btn compact" onClick={() => party.adjust(0)}>
+                      {t('Reset')} · {-party.advance} ms
+                    </button>
+                    <span>{t('Later')}</span>
+                  </div>
+                </details>
+                <div className="between">
+                  <button
+                    type="button"
+                    className="party-leave"
+                    onClick={() => {
+                      party.leave()
+                      close()
+                    }}
+                  >
+                    <LogOut size={17} /> {t('Leave party')}
+                  </button>
+                  <button type="button" className="btn primary" onClick={close}>{t('Done')}</button>
+                </div>
+              </>
+            )}
+          </div>
+        </dialog>,
+        document.body,
+      )}
+    </>
+  )
+}
+
+export default memo(PartyControls)

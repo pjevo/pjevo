@@ -110,6 +110,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/artwork/{id}", get(artwork))
         .route("/api/repairs", get(feedback::list))
         .route("/api/queue/events", post(recommend::event))
+        .route(
+            "/api/party",
+            post(accounts::party::handle).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
         .route("/api/suggestions", get(recommend::suggestions))
         .route(
             "/api/import",

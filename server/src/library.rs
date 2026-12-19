@@ -230,6 +230,7 @@ pub struct Library {
     pub timing: Mutex<crate::eta::Estimator>,
     pub dir: PathBuf,
     pub notify: Notify,
+    pub party_events: tokio::sync::broadcast::Sender<String>,
     pub stopping: tokio::sync::watch::Sender<bool>,
     pub repairs: Notify,
     // Preserve publication order even if the second split is cached or very short.
@@ -286,6 +287,7 @@ impl Library {
         crate::order::schema(&c)?;
         crate::playlists::schema(&c)?;
         crate::accounts::schema(&c)?;
+        crate::accounts::party::init(&c)?;
         for entry in fs::read_dir(&dir)? {
             let e = entry?;
             let id = e.file_name().to_string_lossy().to_string();
@@ -319,6 +321,7 @@ impl Library {
             timing: Mutex::new(crate::eta::Estimator::for_host(&root)),
             dir,
             notify: Notify::new(),
+            party_events: tokio::sync::broadcast::channel(64).0,
             stopping: tokio::sync::watch::channel(false).0,
             repairs: Notify::new(),
             finishing: tokio::sync::Mutex::new(()),

@@ -18,7 +18,7 @@ import {
   text,
   Problem,
 } from "./state.ts"
-import { balance, member, settle, entry, releaseDuplicateRequests } from "./wallet.ts"
+import { balance, member, settle, entry, releaseDuplicateRequests, releasePlayer } from "./wallet.ts"
 
 const cookie = "__Host-pjevo",
   day = 86400000
@@ -265,6 +265,7 @@ async function authenticate(db: DB, req: Request, a: Actor, path: string, p: Doc
     else {
       const current = db.get("active", u)
       if (current?.session === a.session.id) db.put("active", u, { ...current, session: session.session.id })
+      else if (current?.tickets) releasePlayer(db, u, a.session.id)
     }
     db.del("sessions", a.key)
     db.put("sessions", session.key, { ...session.session, user: target })
@@ -288,11 +289,7 @@ export async function account(db: DB, req: Request, a: Actor, path: string, p: D
     }
     return db.tx(() => {
       if (p.action === "logout" || p.action === "delete") {
-        const turn = db.get("active", u)
-        if (turn?.session === a.session.id) {
-          settle(db, turn.id, false)
-          db.del("active", u)
-        }
+        releasePlayer(db, u, a.session.id)
         if (p.action === "delete") purge(db, u)
         db.del("sessions", a.key)
         return Response.json({ codes: [] }, { headers: setCookie("", 0) })
@@ -303,11 +300,7 @@ export async function account(db: DB, req: Request, a: Actor, path: string, p: D
         db.del("credentials", p.id)
       } else if (p.action === "revoke") {
         check(typeof p.id === "string" && p.id !== a.session.id)
-        const turn = db.get("active", u)
-        if (turn?.session === p.id) {
-          settle(db, turn.id, false)
-          db.del("active", u)
-        }
+        releasePlayer(db, u, p.id)
         db.sql.exec(
           "DELETE FROM records WHERE scope='sessions' AND json_extract(value,'$.user')=? AND json_extract(value,'$.id')=?",
           u,

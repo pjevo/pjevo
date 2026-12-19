@@ -30,6 +30,19 @@ The mini player, karaoke controls and queue take their accent from the current c
 
 The server listens on the loopback interface. Keep it private, as anyone with local access can use the library.
 
+## Sing together on a phone and TV
+
+Open the same Pjevo library on both devices. Use [Pjevo](https://pjevo.com) or a shared HTTPS installation for separate devices. A `localhost` or `127.0.0.1` address only works on the computer running Pjevo.
+
+1. Choose **Party** at the top of the library or player. Name the device, then select **Start a party**. The first device keeps playing and brings its current **Up next** list.
+2. On the other device, scan the QR code, open the copied link or enter the eight-character code under **Party**. Choose **Join party** to confirm. A party can have up to 12 devices. Anyone with the code can join, change the queue, control playback and choose the main stage.
+3. Open the device list at the top and choose **Make main** beside the TV. The stage mix and volume move to the TV at the current song position. The phone stays connected as a controller.
+4. To hear just the lead on your phone, connect headphones and choose **Mix → This device**. Tap the microphone beside **Lead vocals**. Turn **Personal sound** off to silence the phone. Choose **Main stage** to change the TV’s mix and volume independently.
+
+Every device streams its own audio and follows a shared clock. Keep the player open. If a TV or Bluetooth device adds an audible delay, open **Party → Sound timing on this device** and move the slower speaker toward **Earlier**. This adjustment stays in that browser. Microphones and speaker selection stay local.
+
+With [accounts](ACCOUNTS.md#credit-rules), a performance uses one play credit per participating metered account, including silent controllers. Devices on the same account share the charge. **Leave party** returns to the personal queue. Closing or reloading the tab disconnects that device. If the main device leaves, another connected device takes over. The code expires when the last device leaves or the server restarts.
+
 ## Restart during processing
 
 After installing a new build, run `./restart.sh` in this directory with the same environment settings, including any custom `PORT` or `PJEVO_DATA`. It checks the installation before stopping the old server, then runs the new server in the foreground. To pause and start separately, use **Control-C** or `./stop.sh`, then `./run.sh` when ready.
@@ -141,7 +154,7 @@ During the final five seconds before a handoff, the cue fills from left to right
 
 Colors normally switch at lyric boundaries. Two lead parts can change within a line when each covers at least two seconds and two timed words, and the next word begins close to the detected change. If an ensemble enters mid-line and both parts cover at least 1.5 seconds of sung words, the cue can change within the line. Solo and Sing use the original audio analysis for the switch. Songs with one or no estimated parts keep their usual highlighting.
 
-The local analyzer compares overlapping three-second windows from the isolated lead and groups recurring sounds into up to six numbered parts. At a change between established parts, two strong matches can link a short phrase to the same part across a pause or ambiguous samples. A clear competing voice blocks that link. The analyzer can still miss quick exchanges, group two singers together or split a singer whose voice changes. Pjevo also checks whether the same distinct backing voices join the lead prominently at least twice and carry a separate passage on their own. When the evidence is strong, this ensemble gets a numbered part, marked with `ensemble: true` on its segments. Sing and Solo control the backing layer during those passages, including the doubles if present. Overlapping voices on one layer cannot be individually muted. Part numbers reflect the order of appearance, so a newly detected part can change a later part number. Cross-device sessions and scoring are still future work.
+The local analyzer compares overlapping three-second windows from the isolated lead and groups recurring sounds into up to six numbered parts. At a change between established parts, two strong matches can link a short phrase to the same part across a pause or ambiguous samples. A clear competing voice blocks that link. The analyzer can still miss quick exchanges, group two singers together or split a singer whose voice changes. Pjevo also checks whether the same distinct backing voices join the lead prominently at least twice and carry a separate passage on their own. When the evidence is strong, this ensemble gets a numbered part, marked with `ensemble: true` on its segments. Sing and Solo control the backing layer during those passages, including the doubles if present. Overlapping voices on one layer cannot be individually muted. Part numbers reflect the order of appearance, so a newly detected part can change a later part number. Scoring is still future work.
 
 The server checks existing recordings in the background when idle. New songs wait up to 25 seconds for this optional step before preparation can finish without it. The original stems remain available. The optional `vocalSplit` pair and `singers` timeline in `GET /api/songs/{id}` are cached with a `vocalVersion` alongside the stems. The app stores the part numbers and time ranges and discards voice embeddings.
 

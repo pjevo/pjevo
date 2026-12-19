@@ -43,6 +43,11 @@ export default {
     'Vokalni zapisi nisu dostupni. Svira izvorna snimka.',
   'Couldn’t load this recording': 'Učitavanje snimke nije uspjelo',
 
+  'Adjust mix for': 'Prilagodi miks za',
+  'Personal sound': 'Osobni zvuk',
+  'Personal volume': 'Osobna glasnoća',
+  'Stage volume': 'Glasnoća pozornice',
+
   // Audio mix and lyric timing
   'Vocal mixer': 'Mikser vokala',
   Mix: 'Miks',

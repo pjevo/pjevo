@@ -101,24 +101,25 @@ pub(super) fn close(c: &Connection, session: &str) -> rusqlite::Result<usize> {
 
 #[derive(Deserialize)]
 pub(super) struct Play {
-    id: String,
-    song: String,
-    action: String,
+    pub(super) id: String,
+    pub(super) song: String,
+    pub(super) action: String,
     #[serde(default)]
     elapsed: i64,
     previous: Option<String>,
+    party: Option<party::Grant>,
 }
 pub(super) async fn playback(State(app): State<App>, Json(p): Json<Play>) -> Result<Json<Value>> {
     let me = user()?;
     let mut c = app.conn.lock().unwrap();
+    party::expire(&c, now())?;
     let tx = c.transaction()?;
     me.live(&tx)?;
     let value = event(&tx, &me, p)?;
     tx.commit()?;
     Ok(Json(value))
 }
-pub(super) fn event(c: &Connection, me: &User, p: Play) -> Result<Value> {
-    let at = now();
+pub(super) fn event(c: &Connection, me: &User, mut p: Play) -> Result<Value> {
     if p.id.len() != 32
         || !p.id.bytes().all(|n| n.is_ascii_hexdigit())
         || !valid_id(&p.song)
@@ -127,15 +128,27 @@ pub(super) fn event(c: &Connection, me: &User, p: Play) -> Result<Value> {
     {
         return Err(ApiError::bad("Invalid playback session"));
     }
+    if let Some(grant) = p.party.take() {
+        return grant.play(c, me, p);
+    }
+    record(c, me, &p, false)
+}
+
+// Party reservations belong to an account, with a separate session-bound
+// ticket for each device. Only the validated ticket path can use one.
+pub(super) fn record(c: &Connection, me: &User, p: &Play, shared: bool) -> Result<Value> {
+    let at = now();
+    let session = (!shared).then_some(&me.session);
     let existing: Option<(String, bool, i64)> = c
         .query_row(
             "SELECT state,closed,elapsed FROM credit_reservations
-        WHERE id=? AND song=? AND owner=? AND session=? AND kind='play'",
-            params![p.id, p.song, me.id, me.session],
+        WHERE id=? AND song=? AND owner=? AND session IS ? AND kind='play'",
+            params![p.id, p.song, me.id, session],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let finish = matches!(p.action.as_str(), "end" | "cancel");
+    // Removing the last party ticket closes the shared reservation.
+    let finish = !shared && matches!(p.action.as_str(), "end" | "cancel");
     let conflict = || {
         ApiError(
             StatusCode::CONFLICT,
@@ -186,7 +199,7 @@ pub(super) fn event(c: &Connection, me: &User, p: Play) -> Result<Value> {
             ],
         )?;
     } else {
-        if p.action != "start" {
+        if shared || p.action != "start" {
             return Err(conflict());
         }
         if !c
@@ -214,22 +227,27 @@ pub(super) fn event(c: &Connection, me: &User, p: Play) -> Result<Value> {
         limit(c, &format!("play:{}", me.id), 20, 60_000)?;
         reserve(c, me, "play", &p.id, &p.song)?;
     }
-    Ok(balance(c, &me.id, at)?)
+    balance(c, &me.id, at)
 }
 
 pub fn authorize(c: &Connection, song: &str, play: Option<&str>) -> Result<()> {
     if let Some(me) = current()
         && !c
             .prepare_cached(
-                "SELECT 1 FROM credit_reservations WHERE id=? AND owner=? AND session=?
-        AND song=? AND kind='play' AND closed=0 AND touched>=?",
+                "SELECT 1 FROM credit_reservations WHERE owner=?2 AND song=?4
+        AND kind='play' AND closed=0 AND touched>=?5 AND (
+           (id=?1 AND session=?3) OR
+           (session IS NULL AND id IN (
+              SELECT t.lease FROM party_turns t JOIN party_devices d ON d.id=t.device
+              WHERE t.ticket=?1 AND d.session=?3 AND t.touched>=?5 AND d.touched>?6)))",
             )?
             .exists(params![
                 play,
                 me.id,
                 me.session,
                 song,
-                now().saturating_sub(45_000)
+                now().saturating_sub(45_000),
+                now().saturating_sub(party::IDLE_MS)
             ])?
     {
         return Err(ApiError(

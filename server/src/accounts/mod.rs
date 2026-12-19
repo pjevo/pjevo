@@ -2,6 +2,7 @@
 //! sessions or credits. The legacy, single-user desktop mode remains local.
 mod auth;
 mod ledger;
+pub(crate) mod party;
 mod profile;
 mod reports;
 #[cfg(test)]

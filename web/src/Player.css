@@ -1798,3 +1798,61 @@
 .cp-lyrics[data-players] .cp-turn-next {
   flex: none;
 }
+
+.cp-party-mix {
+  display: grid;
+  gap: var(--mix-gap, 8px);
+  font-size: 13px;
+}
+.cp-mix-target {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  border-radius: 12px;
+  padding: 3px;
+  background: #0004;
+}
+.cp-mix-target button {
+  gap: 6px;
+  min-height: 36px;
+  font-weight: 720;
+  border-radius: 10px;
+}
+.cp-mix-target button[aria-pressed='true'] {
+  background: var(--wash);
+  color: var(--active);
+}
+.cp-party-mix label,
+.cp-personal {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 16px;
+  min-height: 36px;
+  padding: 0 6px;
+  margin: 0;
+}
+.cp-personal button {
+  gap: 8px;
+  min-height: 36px;
+}
+.cp-personal i {
+  background: #ffffff40;
+  border-radius: 18px;
+  width: 32px;
+  padding: 3px;
+}
+.cp-personal i::after {
+  display: block;
+  content: '';
+  border-radius: 50%;
+  width: 13px;
+  height: 13px;
+  background: white;
+}
+.cp-personal [aria-checked='true'] i {
+  background: var(--active);
+}
+.cp-personal [aria-checked='true'] i::after {
+  transform: translateX(13px);
+  background: #191c18;
+}

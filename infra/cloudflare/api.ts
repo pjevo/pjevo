@@ -15,6 +15,7 @@ import {
   text,
 } from "./state.ts"
 import { account, identity, live, session } from "./accounts.ts"
+import { Parties } from "./party.ts"
 import { playback, releaseRequest } from "./wallet.ts"
 import { Catalog, external } from "./catalog.ts"
 import {
@@ -43,6 +44,7 @@ import { Scheduler, waitingForProcessing, listing } from "./jobs.ts"
 import { MAX, MB, upload, collect } from "./objects.ts"
 
 export class API {
+  private parties: Parties
   catalog: Catalog
   scheduler: Scheduler
   music: MusicBrainz
@@ -51,6 +53,7 @@ export class API {
     ctx: DurableObjectState,
   ) {
     migrateRequests(db)
+    this.parties = new Parties(db)
     this.music = new MusicBrainz(db)
     this.catalog = new Catalog(db)
     this.scheduler = new Scheduler(db, this.catalog, ctx)
@@ -94,7 +97,7 @@ export class API {
     this.music.start()
     const [, root, section, key = "", action = "", sub = "", ...extra] = path.split("/")
     if (root === "media" && (get || method === "HEAD") && valid(section) && !action)
-      return media(db, a, req, visibleSong(db, a, section), key)
+      return media(db, a, req, visibleSong(db, a, section), key, this.parties)
     check(root === "api" && !extra.length, "Unknown route", 404)
     if (section === "import" && method === "PUT") {
       check(valid(key) && ["file", "cover"].includes(action) && /^\d+$/.test(sub))
@@ -105,12 +108,21 @@ export class API {
       validate()
       return upload(db, req, "import:" + key, action, Number(sub), action === "file" ? MAX : 4 * MB, validate)
     }
-    const p = get ? {} : await body(req)
+    const p = get ? {} : await body(req, path === "/api/party" ? 64 * 1024 : undefined)
     live(db, a)
     // An async body read may have overlapped a concurrent account update.
     a.user = db.get("users", a.user.id)!
+    if (post && path === "/api/party") return this.parties.handle(a, p, req)
     if (section === "account") {
-      if (key !== "review") return account(db, req, a, [key, action].filter(Boolean).join("/"), p)
+      if (key !== "review") {
+        const response = await account(db, req, a, [key, action].filter(Boolean).join("/"), p)
+        // Session replacement, logout and revocation also retire open watches.
+        if (response.headers.has("Set-Cookie"))
+          this.parties.disconnect(a.user.id, key === "security" && p.action === "delete" ? undefined : a.session.id)
+        if (post && key === "security" && p.action === "revoke")
+          this.parties.disconnect(a.user.id, p.id)
+        return response
+      }
       admin(a)
       const issue = db.get("reports", get ? action : p.id)
       check(issue && issue.user !== a.user.id && issue.status === "pending", "Report unavailable", 403)
@@ -230,7 +242,7 @@ export class API {
       if (section === "playlists")
         return playlist(db, a, method, key, method === "DELETE" ? { revision: Number(q.get("revision")) } : p)
       if (section === "queue" && key === "events" && post) return event(db, a, p)
-      if (section === "playback" && post) return ok(playback(db, a, p))
+      if (section === "playback" && post) return ok(playback(db, a, p, this.parties))
       check(section === "songs" && valid(key), "Unknown route", 404)
       const s = visibleSong(db, a, key)
       if (!action && get) return ok(details(db, s, a))

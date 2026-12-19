@@ -1,0 +1,516 @@
+//! An invitation grants access to the shared controls, never to audio or an
+//! account. A device's private token is scoped to the session that joined.
+use super::*;
+use serde::Serialize;
+use std::{collections::HashSet, time::Duration};
+
+pub(super) const IDLE_MS: i64 = 30_000;
+
+pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(include_str!("party.sql"))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RequestBody {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    token: String,
+    #[serde(flatten)]
+    action: Action,
+}
+
+type Mix = [f64; 4];
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Action {
+    Clock,
+    Create {
+        name: String,
+        queue: Vec<String>,
+        mix: Mix,
+        volume: f64,
+        song: Option<String>,
+        playing: bool,
+        position: f64,
+        play_id: Option<String>,
+    },
+    Join {
+        name: String,
+    },
+    Watch {
+        revision: u32,
+    },
+    Leave,
+    Main {
+        device: String,
+    },
+    Mix {
+        mix: Mix,
+        volume: f64,
+    },
+    Queue {
+        queue: Vec<String>,
+        queue_revision: u32,
+    },
+    Select {
+        song: String,
+        queue: Vec<String>,
+        queue_revision: u32,
+        track_revision: u32,
+    },
+    Transport {
+        track_revision: u32,
+        playing: bool,
+        position: f64,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Room {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    main_at: Option<i64>,
+    queue: Vec<String>,
+    queue_revision: u32,
+    mix: Mix,
+    volume: f64,
+    track: Track,
+}
+#[derive(Serialize, Deserialize)]
+struct Track {
+    song: Option<String>,
+    playing: bool,
+    position: f64,
+    at: i64,
+    generation: u32,
+    revision: u32,
+}
+
+fn invite() -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    // Use only random bytes, skipping the UUID version and variant.
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    [0, 1, 2, 3, 4, 5, 9, 10]
+        .into_iter()
+        .map(|i| ALPHABET[(bytes[i] & 31) as usize] as char)
+        .collect()
+}
+fn check(ok: bool) -> Result<()> {
+    if !ok {
+        return Err(ApiError::bad("Invalid party settings"));
+    }
+    Ok(())
+}
+fn conflict() -> ApiError {
+    ApiError(StatusCode::CONFLICT, "Party changed. Try again.".into())
+}
+fn fresh(expected: u32, actual: u32) -> Result<()> {
+    if expected != actual {
+        return Err(conflict());
+    }
+    Ok(())
+}
+fn validate_mix(mix: &Mix, volume: f64) -> Result<()> {
+    check((0.0..=1.0).contains(&volume) && mix.iter().all(|n| (0.0..=100.0).contains(n)))
+}
+fn validate_queue(queue: &[String]) -> Result<()> {
+    let mut ids = HashSet::new();
+    check(queue.len() <= 1000 && queue.iter().all(|s| valid_id(s) && ids.insert(s)))
+}
+fn ready(c: &Connection, song: &str) -> Result<()> {
+    // All ready songs, and only ready songs, are visible to every account.
+    check(
+        valid_id(song)
+            && c.prepare_cached(
+                "SELECT 1 FROM songs WHERE id=? AND json_extract(body,'$.status')='ready'",
+            )?
+            .exists([song])?,
+    )
+}
+
+pub(crate) async fn handle(
+    State(app): State<App>,
+    body: crate::Incoming<RequestBody>,
+) -> Result<Json<Value>> {
+    let Json(p) = body.map_err(|_| ApiError::bad("Invalid party request"))?;
+    if matches!(p.action, Action::Clock) {
+        return Ok(Json(json!({"now":now()})));
+    }
+    let me = current();
+    // Subscribe before checking the revision so an intervening update can't
+    // be missed. Never sleep with the library locked.
+    let mut changes = app.party_events.subscribe();
+    let seen = now();
+    let reply = apply(&app, me.as_ref(), &p, seen)?;
+    if let Action::Watch { revision } = p.action
+        && reply["room"]["revision"] == revision
+    {
+        drop(reply);
+        let _ = tokio::time::timeout(Duration::from_secs(8), async {
+            while let Ok(code) = changes.recv().await {
+                if code == p.code {
+                    break;
+                }
+            }
+        })
+        .await;
+        return Ok(Json(apply(&app, me.as_ref(), &p, seen)?));
+    }
+    Ok(Json(reply))
+}
+
+fn apply(app: &App, me: Option<&User>, p: &RequestBody, seen: i64) -> Result<Value> {
+    let mut c = app.conn.lock().unwrap();
+    let at = now();
+    if let Some(user) = me {
+        user.live(&c)?;
+    }
+    let session = me.map_or("", |u| u.session.as_str());
+    if matches!(p.action, Action::Create { .. } | Action::Join { .. }) {
+        // Count failed guesses too, outside the room transaction.
+        limit(
+            &c,
+            &format!("party:{}", me.map_or("local", |u| &u.ip)),
+            40,
+            60_000,
+        )?;
+    }
+    expire(&c, at)?;
+    let tx = c.transaction()?;
+    let creating = matches!(p.action, Action::Create { .. });
+    let code = if creating {
+        if tx
+            .prepare_cached("SELECT 1 FROM party_rooms LIMIT 1 OFFSET 255")?
+            .exists([])?
+        {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many parties".into(),
+            ));
+        }
+        loop {
+            let code = invite();
+            if !tx
+                .prepare_cached("SELECT 1 FROM party_rooms WHERE code=?")?
+                .exists([&code])?
+            {
+                break code;
+            }
+        }
+    } else {
+        p.code.clone()
+    };
+    let joining = creating || matches!(p.action, Action::Join { .. });
+    let device = if joining {
+        uid()
+    } else {
+        // A watch returning from its wait must not extend an absent member's
+        // lifetime or overwrite a more recent heartbeat.
+        tx.query_row(
+            "UPDATE party_devices SET touched=max(touched,?)
+             WHERE code=? AND token=? AND session=? RETURNING id",
+            params![seen, code, p.token, session],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(ApiError::not_found)?
+    };
+    let reply = if matches!(p.action, Action::Leave) {
+        tx.execute("DELETE FROM party_devices WHERE id=?", [device])?;
+        json!({})
+    } else {
+        update(&tx, &p.action, &code, &device, session, me, at)?
+    };
+    tx.commit()?;
+    if !matches!(p.action, Action::Watch { .. }) {
+        let _ = app.party_events.send(code);
+    }
+    Ok(reply)
+}
+
+pub(super) fn expire(c: &Connection, at: i64) -> Result<()> {
+    c.execute("DELETE FROM party_devices WHERE touched<=?", [at - IDLE_MS])?;
+    Ok(())
+}
+
+fn update(
+    c: &Connection,
+    action: &Action,
+    code: &str,
+    device: &str,
+    session: &str,
+    me: Option<&User>,
+    at: i64,
+) -> Result<Value> {
+    let (mut revision, mut main, mut room) = match action {
+        Action::Create {
+            queue,
+            mix,
+            volume,
+            song,
+            playing,
+            position,
+            ..
+        } => {
+            validate_mix(mix, *volume)?;
+            validate_queue(queue)?;
+            check((0.0..=86400.0).contains(position) && (!playing || song.is_some()))?;
+            if let Some(song) = song {
+                ready(c, song)?;
+            }
+            c.execute("INSERT INTO party_rooms(code,body) VALUES(?,'')", [code])?;
+            (
+                0,
+                device.to_owned(),
+                Room {
+                    main_at: None,
+                    queue: queue.clone(),
+                    queue_revision: 1,
+                    mix: *mix,
+                    volume: *volume,
+                    track: Track {
+                        song: song.clone(),
+                        playing: *playing,
+                        position: *position,
+                        at,
+                        generation: 1,
+                        revision: 1,
+                    },
+                },
+            )
+        }
+        _ => {
+            let (revision, main, body): (u32, String, String) = c
+                .query_row(
+                    "SELECT revision,main,body FROM party_rooms WHERE code=?",
+                    [code],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(ApiError::not_found)?;
+            (revision, main, serde_json::from_str(&body)?)
+        }
+    };
+    let mut reply = json!({"self":device});
+    match action {
+        Action::Create { name, .. } | Action::Join { name } => {
+            let name = name.trim();
+            check((1..=40).contains(&name.chars().count()) && !name.chars().any(char::is_control))?;
+            if c.prepare_cached("SELECT 1 FROM party_devices WHERE code=? LIMIT 1 OFFSET 11")?
+                .exists([code])?
+            {
+                return Err(ApiError(StatusCode::CONFLICT, "Party is full".into()));
+            }
+            let token = uid() + &uid();
+            c.execute(
+                "INSERT INTO party_devices(id,code,session,token,name,touched) VALUES(?,?,?,?,?,?)",
+                params![device, code, session, token, name, at],
+            )?;
+            reply["token"] = json!(token);
+            if let Action::Create {
+                play_id: Some(id), ..
+            } = action
+            {
+                adopt(
+                    c,
+                    me.ok_or_else(conflict)?,
+                    device,
+                    id,
+                    room.track.song.as_deref().ok_or_else(conflict)?,
+                )?;
+            }
+        }
+        Action::Main { device } => {
+            check(
+                c.prepare_cached("SELECT 1 FROM party_devices WHERE id=? AND code=?")?
+                    .exists(params![device, code])?,
+            )?;
+            main.clone_from(device);
+            room.main_at = Some(at + 180);
+        }
+        Action::Mix { mix, volume } => {
+            validate_mix(mix, *volume)?;
+            room.mix = *mix;
+            room.volume = *volume;
+        }
+        Action::Queue {
+            queue,
+            queue_revision,
+        }
+        | Action::Select {
+            queue,
+            queue_revision,
+            ..
+        } => {
+            fresh(*queue_revision, room.queue_revision)?;
+            validate_queue(queue)?;
+            if let Action::Select {
+                song,
+                track_revision,
+                ..
+            } = action
+            {
+                fresh(*track_revision, room.track.revision)?;
+                ready(c, song)?;
+                c.execute(
+                    "DELETE FROM party_turns WHERE device IN (SELECT id FROM party_devices WHERE code=?)",
+                    [code],
+                )?;
+                room.track = Track {
+                    song: Some(song.clone()),
+                    playing: true,
+                    position: 0.0,
+                    at: at + 350,
+                    generation: room.track.generation + 1,
+                    revision: room.track.revision + 1,
+                };
+            }
+            room.queue.clone_from(queue);
+            room.queue_revision += 1;
+        }
+        Action::Transport {
+            track_revision,
+            playing,
+            position,
+        } => {
+            fresh(*track_revision, room.track.revision)?;
+            check(room.track.song.is_some() && (0.0..=86400.0).contains(position))?;
+            room.track.playing = *playing;
+            room.track.position = *position;
+            room.track.at = if *playing { at + 180 } else { at };
+            room.track.revision += 1;
+        }
+        Action::Watch { .. } => {}
+        Action::Clock | Action::Leave => unreachable!(),
+    }
+    if !matches!(action, Action::Watch { .. }) {
+        revision += 1;
+        c.execute(
+            "UPDATE party_rooms SET revision=?,main=?,body=? WHERE code=?",
+            params![revision, main, serde_json::to_string(&room)?, code],
+        )?;
+    }
+    let devices = c
+        .prepare_cached("SELECT id,name FROM party_devices WHERE code=? ORDER BY rowid")?
+        .query_map([code], |r| {
+            Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut state = serde_json::to_value(room)?;
+    state["devices"] = Value::Array(devices);
+    state["main"] = json!(main);
+    state["code"] = json!(code);
+    state["revision"] = json!(revision);
+    reply["room"] = state;
+    reply["now"] = json!(now());
+    Ok(reply)
+}
+
+// An existing solo turn can become the first party ticket without restarting
+// playback or resetting its elapsed time. The previous session check is
+// replaced atomically by the device ticket check in the same transaction.
+fn adopt(c: &Connection, me: &User, device: &str, ticket: &str, song: &str) -> Result<()> {
+    if c.execute(
+        "UPDATE credit_reservations SET session=NULL WHERE id=? AND owner=? AND session=?
+            AND song=? AND kind='play' AND closed=0",
+        params![ticket, me.id, me.session, song],
+    )? != 1
+    {
+        return Err(conflict());
+    }
+    c.execute(
+        "INSERT INTO party_turns(ticket,device,lease,touched) VALUES(?1,?2,?1,?3)",
+        params![ticket, device, now()],
+    )?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub(super) struct Grant {
+    code: String,
+    token: String,
+    generation: Option<u32>,
+}
+
+impl Grant {
+    pub(super) fn play(&self, c: &Connection, me: &User, mut p: ledger::Play) -> Result<Value> {
+        let finish = matches!(p.action.as_str(), "end" | "cancel");
+        let device: Option<String> = c
+            .query_row(
+                "SELECT d.id FROM party_devices d JOIN party_rooms r USING(code)
+             WHERE d.code=? AND d.token=? AND d.session=? AND d.touched>?
+             AND json_extract(r.body,'$.track.song')=?
+             AND (?6 IS NULL OR json_extract(r.body,'$.track.generation')=?6)",
+                params![
+                    self.code,
+                    self.token,
+                    me.session,
+                    now() - IDLE_MS,
+                    p.song,
+                    self.generation
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(device) = device else {
+            // A late finish after select or leave must not settle the next play.
+            if finish {
+                return Ok(json!({"closed":true}));
+            }
+            return Err(conflict());
+        };
+        let ticket = p.id.clone();
+        let lease: Option<String> = c
+            .query_row(
+                "UPDATE party_turns SET touched=? WHERE device=? AND ticket=? RETURNING lease",
+                params![now(), device, ticket],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(lease) = lease {
+            p.id = lease;
+        } else if p.action == "start" {
+            // Use only a reservation anchored in the same room and owned by
+            // this account. Select removes all tickets, including on replay.
+            let shared: Option<String> = c.query_row(
+                "SELECT t.lease FROM party_turns t JOIN party_devices d ON d.id=t.device
+                 JOIN credit_reservations r ON r.id=t.lease
+                 WHERE d.code=? AND r.owner=? AND r.song=? AND r.closed=0 AND r.session IS NULL LIMIT 1",
+                params![self.code, me.id, p.song],
+                |r| r.get(0),
+            )
+            .optional()?;
+            if let Some(lease) = shared {
+                if c.execute(
+                    "INSERT OR IGNORE INTO party_turns(ticket,device,lease,touched) VALUES(?,?,?,?)
+                     ON CONFLICT(device) DO UPDATE SET ticket=excluded.ticket,touched=excluded.touched",
+                    params![ticket, device, lease, now()],
+                )? != 1
+                {
+                    return Err(conflict());
+                }
+                p.id = lease;
+            } else {
+                let wallet = ledger::record(c, me, &p, false)?;
+                adopt(c, me, &device, &ticket, &p.song)?;
+                return Ok(wallet);
+            }
+        } else if finish {
+            return Ok(json!({"closed":true}));
+        } else {
+            return Err(conflict());
+        }
+        let wallet = ledger::record(c, me, &p, true)?;
+        if finish {
+            c.execute("DELETE FROM party_turns WHERE ticket=?", [ticket])?;
+            return ledger::balance(c, &me.id, now());
+        }
+        Ok(wallet)
+    }
+}

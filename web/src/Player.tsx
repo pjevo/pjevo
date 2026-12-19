@@ -108,6 +108,9 @@ import { DeviceAudio } from './DeviceAudio'
 import DeviceControls from './DeviceControls'
 import PlaylistPicker from './PlaylistPicker'
 import { usePlaylists } from './usePlaylists'
+import PartyControls from './PartyControls'
+import type { Party } from './useParty'
+import { partyStart, positionAt, type Mix, type Track } from './party'
 
 export type Dock =
   | 'mixer'
@@ -132,6 +135,7 @@ export type PlayerLayout = (controls: {
   receipt: string
 }) => ReactNode
 export type PlayerProps = {
+  party: Party
   layout?: PlayerLayout
   theme: ReturnType<typeof useCoverTheme>
   song: Song | null
@@ -163,7 +167,6 @@ export type PlayerProps = {
 }
 // Keep the original three storage and audio channels stable. The optional
 // doubles stem is appended on the audio bus but shown next to backing vocals.
-type Mix = [lead: number, backing: number, instruments: number, doubles: number]
 const channels = [
   { index: 0, name: 'Lead vocals', Icon: Mic2, color: 'var(--active)' },
   { index: 1, name: 'Backing vocals', Icon: UsersRound, color: '#c3aeff' },
@@ -281,6 +284,12 @@ class Transport {
   recording = ''
   listenedMs?: number
   recovery = readPlayback()
+  inParty = false
+  advance = 0
+  get latency() {
+    // The Web Audio processing clock runs ahead of the sound at the speaker.
+    return (this.ctx?.baseLatency || 0) + (this.ctx?.outputLatency || 0) + this.advance / 1000
+  }
   forgetPlayback() {
     this.recovery = null
     savePlayback(null)
@@ -292,6 +301,7 @@ class Transport {
     const time = this.position()
     creditCheckpoint(time, flush)
     listening.checkpoint(time, flush)
+    if (this.inParty) return
     savePlayback({
       id: this.recording,
       duration: this.duration,
@@ -360,12 +370,17 @@ class Transport {
     this.wanted = this.played = false
     this.offset = this.duration = 0
   }
-  setLevels(mix: Mix, volume: number, route: PartRoute | null) {
+  setLevels(mix: Mix, volume: number, route: PartRoute | null, handoff = 0) {
     this.route = route
     this.volume = volume
     this.mix = mix
     const t = this.ctx?.currentTime ?? 0
-    this.bus?.gain.setTargetAtTime(volume, t, 0.008)
+    if (this.bus) {
+      // Both devices already have scheduled audio. Change the gain at the
+      // agreed speaker time, leaving the sample clock running through a handoff.
+      if (this.inParty) this.bus.gain.cancelScheduledValues(t)
+      this.bus.gain.setTargetAtTime(volume, t + handoff, 0.008)
+    }
     if (this.opus) {
       if (!this.running) return
       const plan = layout(this.tracks.length, mix, route)
@@ -404,9 +419,16 @@ class Transport {
   private needs(i: number, start: number, end: number) {
     return this.tracks.length === 1 || needsChannel(this.route, i, this.mix[i], start, end)
   }
-  start() {
+  start(track?: Track, now?: () => number) {
     this.stop()
-    if (this.offset >= this.duration - 0.01) this.offset = 0
+    const planStart = track && now && partyStart(track, now(), this.latency)
+    if (planStart) {
+      this.offset = planStart.offset
+      if (this.offset >= this.duration) {
+        this.onEnd()
+        return false
+      }
+    } else if (this.offset >= this.duration - 0.01) this.offset = 0
     const index = this.blocks.findIndex((b) => b.start <= this.offset && this.offset < b.end)
     const current = this.blocks[index]
     // Starting straight into a solo selected while paused must include its
@@ -436,8 +458,9 @@ class Transport {
     this.blocks = this.blocks.slice(index)
     const ctx = this.context()
     this.bus = ctx.createGain()
+    this.bus.gain.value = 0
     this.bus.connect(this.devices.destination)
-    this.started = ctx.currentTime + 0.025
+    this.started = ctx.currentTime + (planStart?.wait ?? 0.025)
     this.connectMix(this.started, this.offset)
     this.bus.gain.setValueAtTime(0, this.started)
     this.bus.gain.linearRampToValueAtTime(this.volume, this.started + 0.008)
@@ -1166,7 +1189,7 @@ function Lyrics({
 }
 
 export default function Player(props: PlayerProps) {
-  const { song, expanded, playToken, onExpand, onQueue, onLike, hasNext, hasPrev, onNext } =
+  const { song, expanded, playToken, onExpand, onQueue, onLike, hasNext, hasPrev, onNext, party } =
     props
   const id = song?.id
   const { enabled: canSave, savedIds } = usePlaylists()
@@ -1189,10 +1212,21 @@ export default function Player(props: PlayerProps) {
   const [retry, setRetry] = useState(0)
   const [catalogPreview, setCatalogPreview] = useState(false)
   const [time, setTime] = useState(0)
-  const [mix, setMix] = useState<Mix>(savedMix)
+  const { room } = party
+  const track = room?.track
+  const main = !!room && room.main === party.self
+  const [remote, setRemote] = useState(false)
+  const [personal, setPersonal] = useState(false)
+  const [localMix, setMix] = useState<Mix>(savedMix)
+  const [personalMix, setPersonalMix] = useState<Mix>(savedMix)
+  const stage = !!room && (main || remote)
+  const mix = stage ? room.mix : room ? personalMix : localMix
   const [solo, setSolo] = useState(-1)
+  const beforeSolo = useRef<Mix | null>(null)
   const [part, setPart] = useState<PartChoice>(null)
-  const [volume, setVolume] = useState(() => clamp(read('volume', 80), 0, 100))
+  const [localVolume, setVolume] = useState(() => clamp(read('volume', 80), 0, 100))
+  const [personalVolume, setPersonalVolume] = useState(localVolume)
+  const volume = main ? Math.round(room.volume * 100) : room ? personal ? personalVolume : 0 : localVolume
   const lastVolume = useRef(volume || 80)
   const [delay, setDelay] = useState(0)
   const { dock, onDockChange } = props
@@ -1299,7 +1333,8 @@ export default function Player(props: PlayerProps) {
         })
       return
     }
-    if (!engine.start()) return
+    const current = propsRef.current.party
+    if (!engine.start(current.room?.track, current.now)) return
     setPlaying(true)
     if (!engine.played) {
       engine.played = true
@@ -1322,7 +1357,13 @@ export default function Player(props: PlayerProps) {
   }
   function toggle() {
     if (failure) {
+      if (track && !track.playing) party.transport(true, track.position)
       setRetry((n) => n + 1)
+      return
+    }
+    if (track) {
+      if (track.playing && !engine.wanted) play()
+      else party.transport(!track.playing, positionAt(track, party.now()))
       return
     }
     if (engine.wanted) pause()
@@ -1332,6 +1373,11 @@ export default function Player(props: PlayerProps) {
     }
   }
   function seek(t: number) {
+    if (track) {
+      const end = engine.duration || song?.duration || 0
+      party.transport(track.playing, clamp(t, 0, Math.max(0, end - 0.02)))
+      return
+    }
     if (!engine.duration) return
     setIntroSong(undefined)
     const restart = engine.wanted
@@ -1348,19 +1394,33 @@ export default function Player(props: PlayerProps) {
   function adjustVolume(n: number) {
     const value = clamp(n, 0, 100)
     if (value > 0) lastVolume.current = value
-    setVolume(value)
-    write('volume', value)
+    if (main) party.levels(room.mix, value / 100)
+    else if (room) {
+      setPersonal(value > 0)
+      if (value) setPersonalVolume(value)
+    } else {
+      setVolume(value)
+      write('volume', value)
+    }
   }
   function adjustLevels(levels: Mix) {
+    if (stage) return party.levels(levels, room.volume)
     setPart(null)
     setSolo(-1)
+    if (room) {
+      setPersonal(true)
+      setPersonalMix(levels)
+      return
+    }
     setMix(levels)
     levels.forEach((v, i) => write('level.' + i, v))
   }
   function setLevel(index: number, value: number) {
-    if (route && (routesPart(route, index) || route.choice.mode === 'solo')) setPart(null)
     const next: Mix = [...mix]
     next[index] = value
+    if (stage) return party.levels(next, room.volume)
+    if (route && (routesPart(route, index) || route.choice.mode === 'solo')) setPart(null)
+    if (room) return adjustLevels(next)
     // A listener without an independent preference keeps their legacy balance.
     if (index === 1 && engine.tracks.length === 3 && !Number.isFinite(read('level.3', NaN)))
       next[3] = value
@@ -1399,6 +1459,9 @@ export default function Player(props: PlayerProps) {
     }
     window.addEventListener('pjevo:leaseLost', lost)
     const pauseForReview = () => {
+      const current = propsRef.current.party
+      if (current.room?.track.playing)
+        current.transport(false, positionAt(current.room.track, current.now()))
       if (engine.wanted || engine.running) pause()
     }
     window.addEventListener('pjevo:review-start', pauseForReview)
@@ -1427,14 +1490,56 @@ export default function Player(props: PlayerProps) {
     }
   }, [engine])
   const parts = details?.id === id ? details?.singers : undefined
-  const route = useMemo(() => partRoute(parts, part), [parts, part])
+  // A silent controller follows the stage's stem layout, ready for handoff.
+  // Editing remote faders never changes an audible personal monitor.
+  const followStage = !!room && (main || !personal)
+  const route = useMemo(
+    () => followStage ? null : partRoute(parts, part),
+    [parts, part, followStage],
+  )
   const activeMix = useMemo<Mix>(() => {
+    if (followStage) return room.mix
     if (route?.choice.mode === 'solo') return [0, 0, 0, 0]
-    return solo < 0 ? mix : (mix.map((_, i) => (i === solo ? 100 : 0)) as Mix)
-  }, [mix, solo, route])
+    const levels = room ? personalMix : localMix
+    return solo < 0 ? levels : (levels.map((_, i) => (i === solo ? 100 : 0)) as Mix)
+  }, [localMix, personalMix, solo, route, followStage, room?.mix])
+  useLayoutEffect(() => {
+    engine.advance = room ? party.advance : 0
+  }, [room?.code, party.advance])
   useEffect(() => {
-    engine.setLevels(activeMix, volume / 100, route)
-  }, [engine, activeMix, volume, route])
+    const handoff = room?.mainAt
+      ? Math.max(0, (room.mainAt - party.now()) / 1000 - engine.latency)
+      : 0
+    engine.setLevels(activeMix, volume / 100, route, handoff)
+  }, [engine, activeMix, volume, route, room?.mainAt])
+  useLayoutEffect(() => {
+    engine.inParty = !!room
+    if (room) {
+      engine.forgetPlayback()
+      setPersonal(false)
+      setPersonalMix(localMix)
+      setPersonalVolume(localVolume || 80)
+    }
+    beforeSolo.current = null
+    setSolo(-1)
+    setPart(null)
+  }, [room?.code])
+  useLayoutEffect(() => setRemote(false), [main, room?.code])
+  useLayoutEffect(() => {
+    party.player.current = {
+      read: () => ({
+        song: id ?? null,
+        // On a running stage the room starts at the audible sample, not the
+        // samples the device has already queued for its output hardware.
+        position: engine.running
+          ? Math.max(0, engine.position() - engine.latency - party.advance / 1000)
+          : engine.position(),
+        playing: engine.wanted,
+        mix: engine.mix, volume: engine.volume,
+      }),
+      stop: () => pause(),
+    }
+  })
   useEffect(() => {
     propsRef.current.onTimeChange?.(Math.floor(time))
   }, [Math.floor(time), id])
@@ -1571,7 +1676,7 @@ export default function Player(props: PlayerProps) {
     lastRetry.current = retry
     const previous = !explicit && restore.current?.id === id ? restore.current : null
     restore.current = null
-    setSolo(-1)
+    if (!room) setSolo(-1)
     setPart(null)
     setPlaying(false)
     setPitchBlock(undefined)
@@ -1584,9 +1689,11 @@ export default function Player(props: PlayerProps) {
     setDelay(clamp(read('latency.' + id, 0), -20, 20))
     engine.recording = id
     if (!previous && (explicit || engine.recovery?.id !== id)) engine.forgetPlayback()
-    engine.wanted = previous?.wanted ?? (explicit || retrying || !!engine.recovery?.playing)
+    engine.wanted = track?.playing ?? previous?.wanted ?? (explicit || retrying || !!engine.recovery?.playing)
     engine.played = previous?.played ?? engine.recovery?.played ?? false
-    engine.offset = previous?.time ?? engine.recovery?.time ?? 0
+    engine.offset = track
+      ? Math.min(positionAt(track, party.now()), Math.max(0, song.duration - 0.02))
+      : previous?.time ?? engine.recovery?.time ?? 0
     setTime(engine.offset)
     const controller = new AbortController()
     const { signal } = controller
@@ -1622,12 +1729,21 @@ export default function Player(props: PlayerProps) {
       engine.played = false
       engine.forgetPlayback()
       setPlaying(false)
-      if (account()) {
-        void finishTurn(true).then(() => {
-          if (engine.recording === id && !engine.wanted && propsRef.current.hasNext)
-            propsRef.current.onNext()
-        })
-      } else if (propsRef.current.hasNext) propsRef.current.onNext()
+      const ended = propsRef.current.party.room?.track
+      const advance = () => {
+        const { party, hasNext, onNext } = propsRef.current
+        if (engine.recording !== id || engine.wanted) return
+        // Only the stage advances the queue. A follower can reach the last
+        // sample slightly earlier, or finish settling its credit later.
+        if (ended && !party.room) return
+        if (party.room) {
+          if (party.room.main !== party.self || ended?.revision !== party.room.track.revision) return
+          if (!hasNext) return party.transport(false, 0)
+        }
+        if (hasNext) onNext()
+      }
+      if (account()) void finishTurn(true).then(advance)
+      else advance()
     }
     async function prepare(trackId: string) {
       const response = await fetch('/api/songs/' + encodeURIComponent(trackId), {
@@ -1646,6 +1762,7 @@ export default function Player(props: PlayerProps) {
         trackId,
         !explicit && !!(engine.recovery || previous || activeTurn()),
         signal,
+        propsRef.current.party.grant,
       )
       signal.throwIfAborted()
       const ctx = engine.context()
@@ -1812,7 +1929,7 @@ export default function Player(props: PlayerProps) {
       engine.unload()
     }
     // playToken handles explicit restarts in a separate effect, without refetching.
-  }, [id, retry, engine, props.repairPlay])
+  }, [id, retry, engine, props.repairPlay, party.performanceId])
   // Take up a completed background analysis only while paused. Never reload
   // a playing song just because the server finished a new stem.
   const triedVersion = useRef('')
@@ -1858,13 +1975,55 @@ export default function Player(props: PlayerProps) {
     play()
   }, [playToken, id])
   useEffect(() => {
+    if (!track || !id || track.song !== id || engine.recording !== id) return
+    if (!track.playing) {
+      pause()
+      engine.offset = track.position
+      setTime(engine.offset)
+      return
+    }
+    if (engine.running) {
+      const target = positionAt(track, party.now() + engine.latency * 1000)
+      if (Math.abs(engine.position() - target) < 0.008 && track.at <= party.now()) return
+      engine.stop(false)
+    }
+    if (engine.tracks.length || !engine.wanted) play()
+  }, [id, room?.code, track?.revision, party.advance])
+  useEffect(() => {
+    if (!track?.playing || !playing) return
+    // A laptop waking from sleep or a suspended audio device may miss several
+    // seconds. Require persistent drift before rescheduling for a small skew.
+    let skewed = false
+    function align() {
+      if (!engine.running || !engine.ctx || engine.ctx.state !== 'running') return
+      const now = party.now() + engine.latency * 1000
+      if (!track || now < track.at || engine.duration - engine.position() < 0.2) return
+      const delta = Math.abs(engine.position() - positionAt(track, now))
+      if (delta > 0.15 || (skewed && delta > 0.04)) {
+        engine.stop(false)
+        play()
+      }
+      skewed = delta > 0.04
+    }
+    const timer = window.setInterval(align, 1000)
+    document.addEventListener('visibilitychange', align)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', align)
+    }
+  }, [track?.revision, playing, room?.code])
+  useEffect(() => {
     if (!playing) return
     const checkpoint = window.setInterval(() => engine.remember(), 1000)
     let frame = 0,
       last = 0
     function tick(now: number) {
       if (now - last > (expanded ? 25 : 150)) {
-        setTime(engine.position())
+        const current = propsRef.current.party
+        const shared = current.room?.track
+        setTime(shared?.playing
+          ? Math.min(engine.duration, positionAt(shared, current.now()))
+          : engine.position())
         last = now
       }
       frame = requestAnimationFrame(tick)
@@ -1903,13 +2062,15 @@ export default function Player(props: PlayerProps) {
           if (!engine.wanted) toggle()
           break
         case 'pause':
-          pause()
+          if (track) party.transport(false, positionAt(track, party.now()))
+          else pause()
           break
         case 'toggle':
           toggle()
           break
         case 'stop':
-          pause(true)
+          if (track) party.transport(false, 0)
+          else pause(true)
           break
         case 'previoustrack':
           previous()
@@ -2082,7 +2243,7 @@ export default function Player(props: PlayerProps) {
       value={time}
       aria-label={t('Seek')}
       aria-valuetext={t('{time} of {duration}', { time: clock(time), duration: clock(duration) })}
-      disabled={!engine.duration}
+      disabled={!engine.duration && !track}
       onChange={(e) => seek(+e.target.value)}
       style={seekStyle}
     />
@@ -2226,15 +2387,21 @@ export default function Player(props: PlayerProps) {
         </div>
       </div>
     )
-  const canMix = engine.tracks.length >= 3
+  const channelCount = engine.tracks.length ||
+    (room && details?.hasStems ? details.vocalSplit ? 4 : 3 : 0)
+  const canMix = channelCount >= 3
   const editLyrics = librarian() && details?.id === song.id && (
     <button type="button" className="cp-edit" onClick={() => openDock('editor')}>
       <FilePenLine size={16} aria-hidden="true" />
       {t(lyrics.length ? 'Edit lyrics' : 'Add timed lyrics')}
     </button>
   )
-  const visibleChannels = channels.filter(({ index }) => index < engine.tracks.length)
+  const visibleChannels = channels.filter(({ index }) => index < channelCount)
+  const soloIndex = stage
+    ? mix.findIndex((value, i) => value === 100 && mix.every((v, j) => i === j || !v))
+    : solo
   function displayLevel(i: number) {
+    if (stage) return mix[i]
     if (route && routesPart(route, i))
       return partLevel(route, currentPart === route.choice.singer, mix[i])
     if (route?.choice.mode === 'solo') return 0
@@ -2253,8 +2420,7 @@ export default function Player(props: PlayerProps) {
               title={t(name)}
               onClick={() => adjustLevels(levels)}
               aria-pressed={
-                !part &&
-                solo < 0 &&
+                (stage || (!part && solo < 0)) &&
                 visibleChannels.every(({ index }) => levels[index] === mix[index])
               }
             >
@@ -2263,7 +2429,7 @@ export default function Player(props: PlayerProps) {
           )
         })}
       </div>
-      {part && (
+      {!stage && part && (
         <button className="cp-part-exit" onClick={() => setPart(null)}>
           {t(part.mode === 'sing' ? 'Singing part {number} · Reset' : 'Solo part {number} · Reset', {
             number: part.singer,
@@ -2276,22 +2442,31 @@ export default function Player(props: PlayerProps) {
         const soloLabel = t('Solo {channel}', { channel: t(name).toLowerCase() })
         return (
           <div
-            className={'cp-stem' + (solo >= 0 && solo !== i ? ' cp-dim' : '')}
+            className={'cp-stem' + (soloIndex >= 0 && soloIndex !== i ? ' cp-dim' : '')}
             key={name}
             style={{ '--stem': color } as CSSProperties}
           >
             <button
               type="button"
               className="cp-isolate"
-              title={solo === i ? t('Exit solo') : soloLabel}
-              aria-pressed={solo === i}
+              title={soloIndex === i ? t('Exit solo') : soloLabel}
+              aria-pressed={soloIndex === i}
               aria-label={soloLabel}
               onClick={() => {
+                if (stage) {
+                  if (soloIndex === i) adjustLevels(beforeSolo.current ?? presets.Karaoke.levels)
+                  else {
+                    if (soloIndex < 0) beforeSolo.current = mix
+                    adjustLevels(mix.map((_, j) => j === i ? 100 : 0) as Mix)
+                  }
+                  return
+                }
+                if (room) setPersonal(true)
                 setPart(null)
-                setSolo(solo === i ? -1 : i)
+                setSolo(soloIndex === i ? -1 : i)
               }}
             >
-              {solo === i ? <Headphones size={17} /> : <Icon size={17} />}
+              {soloIndex === i ? <Headphones size={17} /> : <Icon size={17} />}
             </button>
             <StemFader channel={channel} level={displayLevel(i)} onChange={setLevel} />
           </div>
@@ -2328,9 +2503,10 @@ export default function Player(props: PlayerProps) {
       updatePlayers={updatePlayers}
       time={time}
       duration={duration}
-      canMix={canMix}
-      choice={part}
+      canMix={canMix && !stage}
+      choice={stage ? null : part}
       choose={(value) => {
+        if (room && value) setPersonal(true)
         setSolo(-1)
         setPart(value)
       }}
@@ -2401,6 +2577,50 @@ export default function Player(props: PlayerProps) {
           <X />
         </button>
       </div>
+      {room && (
+        <div className="cp-party-mix">
+          {!main && (
+            <div className="cp-mix-target" role="group" aria-label={t('Adjust mix for')}>
+              <button aria-pressed={!remote} onClick={() => setRemote(false)}>
+                <Headphones size={16} /> {t('This device')}
+              </button>
+              <button aria-pressed={remote} onClick={() => setRemote(true)}>
+                <Volume2 size={16} /> {t('Main stage')}
+              </button>
+            </div>
+          )}
+          {stage ? (
+            <label>
+              <span>{t('Stage volume')}</span>
+              <input
+                type="range"
+                className="cp-range"
+                value={Math.round(room.volume * 100)}
+                onChange={(e) => party.levels(room.mix, +e.target.value / 100)}
+                style={progress(room.volume * 100)}
+              />
+            </label>
+          ) : (
+            <div className="cp-personal">
+              <button
+                role="switch"
+                aria-checked={personal}
+                onClick={() => setPersonal(!personal)}
+              >
+                <i /> {t('Personal sound')}
+              </button>
+              <input
+                type="range"
+                className="cp-range"
+                aria-label={t('Personal volume')}
+                value={volume}
+                onChange={(e) => adjustVolume(+e.target.value)}
+                style={progress(volume)}
+              />
+            </div>
+          )}
+        </div>
+      )}
       {levelsPanel}
       {leadParts}
       {timing}
@@ -2634,6 +2854,7 @@ export default function Player(props: PlayerProps) {
           )}
         </div>
         <div className="cp-actions">
+          <PartyControls party={party} />
           <button
             className="cp-icon cp-good"
             title={feedbackReceipt === 'Rating saved' ? receipt : t('Good')}

@@ -107,6 +107,155 @@ async function putOutputs(mf, base, names = ["original", "lead", "backing", "ins
   return files
 }
 
+test("Party watches, concurrent edits, safe handoff and session boundaries", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf), b = await browser(mf)
+  assert.ok((await a.send("party", { action: "clock" })).now)
+  const settings = { mix: [0, 100, 100, 100], volume: 0.75 }
+  const create = {
+    ...settings, action: "create", name: "Phone", song: null, playing: false, position: 0, queue: [],
+  }
+  await a.send("party", { ...create, playing: true }, 400)
+  const { room, token, self } = await a.send("party", create)
+  const { code, revision } = room
+  assert.match(code, /^[A-HJ-NP-Z2-9]{8}$/)
+  assert.equal(room.main, self)
+  assert.equal(room.mainAt, undefined)
+  const phone = { code, token }
+  const watch = { ...phone, action: "watch", revision }
+  await b.send("party", watch, 404)
+  const pending = a.send("party", watch)
+  await delay(50)
+  const joined = await b.send("party", { code, action: "join", name: "TV" })
+  const tv = { code, token: joined.token }
+  const updated = await pending
+  assert.deepEqual(updated.room, joined.room)
+  assert.equal(updated.token, undefined)
+  assert.deepEqual(updated.room.devices, [{ id: self, name: "Phone" }, { id: joined.self, name: "TV" }])
+  for (const secret of [token, joined.token, a.guest.id, b.guest.id, a.guest.session, b.guest.session])
+    assert.ok(!JSON.stringify(updated.room).includes(secret))
+  const change = { action: "queue", queue: ["a".repeat(32)], queueRevision: room.queueRevision }
+  await b.send("party", { ...tv, ...change, queue: [...change.queue, ...change.queue] }, 400)
+  const queued = await b.send("party", { ...tv, ...change })
+  await a.send("party", { ...phone, ...change, queue: [] }, 409)
+  await a.send("party", { ...phone, action: "main", device: "stranger" }, 400)
+  await b.send("party", { ...tv, action: "mix", ...settings, volume: 2 }, 400)
+  const mixed = await b.send("party", { ...tv, action: "mix", ...settings, volume: 0.5 })
+  const handed = await a.send("party", { ...phone, action: "main", device: joined.self })
+  assert.equal(handed.room.main, joined.self)
+  assert.equal(handed.room.mainAt, handed.now + 180)
+  assert.equal(handed.room.volume, 0.5)
+  assert.deepEqual(handed.room.track, mixed.room.track)
+  assert.deepEqual(handed.room.queue, queued.room.queue)
+  const leaving = b.send("party", { ...tv, action: "watch", revision: handed.room.revision }, 404)
+  await delay(50)
+  await b.send("party", { ...tv, action: "leave" })
+  await leaving
+  const remaining = await a.send("party", watch)
+  assert.equal(remaining.room.main, self)
+  assert.equal(remaining.room.devices.length, 1)
+  const again = await b.send("party", { code, action: "join", name: "TV" })
+  const oldSession = b.send("party", { code, token: again.token, action: "watch", revision: again.room.revision }, 401)
+  await delay(50)
+  await register(b)
+  await oldSession
+  await b.send("party", { code, token: again.token, action: "watch", revision: 0 }, 404)
+  assert.deepEqual((await a.send("party", watch)).room.devices, remaining.room.devices)
+  await a.send("party", { ...phone, action: "leave" })
+  await b.send("party", { code, action: "join", name: "TV" }, 404)
+})
+
+test("Party playback shares a hold per account and performance with separate live media tickets", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf), b = await browser(mf), guest = await browser(mf)
+  const login = await register(a)
+  await login(b)
+  const upload = await a.send("import", {})
+  await put(mf, "/api/import/" + upload.token + "/file/0", a.headers, Buffer.from("song"))
+  const { id: song } = await a.send("import/" + upload.token + "/finish", { title: "Test", size: 4 })
+  const job = await claim(mf), base = job.id + "/" + job.attempt + "/"
+  const files = await putOutputs(mf, base)
+  await json(processor(mf, base + "finish", { files, duration: 20 }))
+  const url = origin + (await a.send("songs/" + song)).audio.original
+  async function media(client, play, status) {
+    const headers = { ...client.headers, Range: "bytes=0-8", "X-Pjevo-Play": play.id }
+    const result = await mf.dispatchFetch(url, { headers })
+    await result.arrayBuffer()
+    assert.equal(result.status, status)
+  }
+  const start = () => ({ id: randomBytes(16).toString("hex"), action: "start", elapsed: 0, song })
+  const phone = start(), tv = start(), guestPlay = start()
+  const original = await a.send("playback", phone)
+  assert.equal(original.reserved, 1)
+  await b.send("playback", tv, 409)
+  const create = {
+    action: "create", name: "Phone", song, playing: true, position: 3.5,
+    queue: [], mix: [0, 100, 100, 100], volume: 0.75, playId: phone.id,
+  }
+  await b.send("party", create, 409)
+  const { room, token } = await a.send("party", create)
+  const { code, track } = room
+  const join = async (client, name) => {
+    const member = await client.send("party", { action: "join", code, name })
+    return { code, token: member.token, generation: member.room.track.generation }
+  }
+  phone.party = { code, token, generation: track.generation }
+  tv.party = await join(b, "TV")
+  guestPlay.party = await join(guest, "Guest")
+  await b.send("playback", { ...tv, party: phone.party }, 404)
+  await b.send("playback", { ...tv, party: { ...tv.party, generation: 99 } }, 409)
+  assert.equal((await b.send("playback", tv)).available, original.available)
+  assert.equal((await guest.send("playback", guestPlay)).available, 4)
+  await media(a, phone, 206)
+  await media(b, tv, 206)
+  await media(b, phone, 403)
+  await media(a, tv, 403)
+  await media(guest, tv, 403)
+  await a.send("playback", start(), 409)
+  await a.send("playback", { ...phone, action: "progress", elapsed: 6500 })
+  const partial = await b.send("playback", { ...tv, action: "progress", elapsed: 7000 })
+  assert.equal(partial.reserved, 1)
+  await a.send("playback", { ...phone, action: "cancel", elapsed: 8000 })
+  await media(a, phone, 403)
+  await media(b, tv, 206)
+  const spent = await b.send("playback", { ...tv, action: "progress", elapsed: 10000 })
+  assert.equal(spent.available, original.available)
+  assert.equal(spent.reserved, 0)
+  assert.equal((await b.send("songs/" + song)).plays, 1)
+  const seek = { action: "transport", playing: true, position: 6, trackRevision: track.revision }
+  const seeking = await b.send("party", { ...tv.party, ...seek })
+  assert.equal(seeking.room.track.at, seeking.now + 180)
+  await a.send("party", { ...phone.party, ...seek }, 409)
+  const replay = await a.send("party", {
+    ...phone.party, action: "select", song, queue: [], queueRevision: room.queueRevision,
+    trackRevision: seeking.room.track.revision,
+  })
+  assert.equal(replay.room.track.at, replay.now + 350)
+  await media(b, tv, 403)
+  await media(guest, guestPlay, 403)
+  assert.equal((await guest.send("account/balance")).reserved, 0)
+  const next = { ...start(), party: { ...phone.party, generation: replay.room.track.generation } }
+  assert.equal((await a.send("playback", next)).reserved, 1)
+  assert.deepEqual(await b.send("playback", { ...tv, action: "cancel" }), { closed: true })
+  assert.deepEqual(await guest.send("playback", { ...guestPlay, action: "end" }), { closed: true })
+  await b.send("playback", tv, 409)
+  await media(a, next, 206)
+  await a.send("party", { ...phone.party, action: "leave" })
+  await media(a, next, 403)
+  assert.equal((await b.send("account/balance")).reserved, 0)
+  const solo = start()
+  await a.send("playback", solo)
+  await media(a, solo, 206)
+  const guestNext = { ...start(), party: { ...guestPlay.party, generation: replay.room.track.generation } }
+  await guest.send("playback", guestNext)
+  await media(guest, guestNext, 206)
+  await mf.reconfigure({ PJEVO_REVISION: "restart" })
+  await guest.send("party", { ...guestNext.party, action: "watch", revision: 0 }, 404)
+  assert.equal((await guest.send("account/balance")).reserved, 0)
+  await media(guest, guestNext, 403)
+  await media(a, solo, 206)
+})
+
 test("Guest, passkey upgrade, login with guest merge, preferences and playlist revisions", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const a = await browser(mf)

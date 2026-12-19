@@ -1,6 +1,7 @@
 import { account, accountCall, promptAccount, wallet, type Wallet } from './account'
+import type { PartyGrant } from './party'
 
-type Turn = { song: string; id: string; elapsed: number }
+type Turn = { song: string; id: string; elapsed: number; party?: PartyGrant }
 let turn: Turn | undefined
 let position: number | undefined
 let reported = 0
@@ -9,7 +10,7 @@ let tail = Promise.resolve()
 const key = 'pjevo.playId'
 
 function save() {
-  if (turn) sessionStorage.setItem(key, JSON.stringify(turn))
+  if (turn && !turn.party) sessionStorage.setItem(key, JSON.stringify(turn))
   else sessionStorage.removeItem(key)
 }
 function transmit(p: Turn, action: string, previous?: string) {
@@ -34,7 +35,18 @@ export function readyToPlay() {
   promptAccount()
   return false
 }
-export async function beginTurn(song: string, resume: boolean, signal: AbortSignal) {
+export function adoptPartyTurn(id: string | undefined, party: PartyGrant) {
+  if (turn && turn.id === id) {
+    turn.party = party
+    save()
+  }
+}
+export async function beginTurn(
+  song: string,
+  resume: boolean,
+  signal: AbortSignal,
+  party?: PartyGrant,
+) {
   if (!account()) return
   let stored: Turn | undefined
   try {
@@ -42,9 +54,12 @@ export async function beginTurn(song: string, resume: boolean, signal: AbortSign
   } catch {}
   const previous = turn ?? stored
   const p: Turn =
-    resume && previous?.song === song
+    resume &&
+    previous?.song === song &&
+    previous.party?.token === party?.token &&
+    previous.party?.generation === party?.generation
       ? previous
-      : { song, id: crypto.randomUUID().replaceAll('-', ''), elapsed: 0 }
+      : { song, id: crypto.randomUUID().replaceAll('-', ''), elapsed: 0, party }
   if (turn && p !== turn) await finishTurn(false)
   signal.throwIfAborted()
   turn = p
