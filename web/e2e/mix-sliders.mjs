@@ -78,8 +78,46 @@ async function run(browser, width, height) {
   const ready = () => page.locator('.cp-stage .cp-play[aria-label="Play"]:enabled').waitFor()
   const levels = () => stems.locator('input').evaluateAll((els) => els.map((el) => +el.value))
   try {
+    // Hold each stem halfway through the first load, then hold decoding separately.
+    await page.addInitScript(() => {
+      if (sessionStorage.testedLoading) return
+      sessionStorage.testedLoading = 'yes'
+      const downloads = new Promise((resolve) => (window.finishDownloads = resolve))
+      const decoding = new Promise((resolve) => (window.finishDecoding = resolve))
+      const request = window.fetch
+      window.fetch = async (...args) => {
+        const response = await request(...args)
+        if (!response.url.endsWith('.wav')) return response
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        const stream = new ReadableStream({
+          async start(controller) {
+            controller.enqueue(bytes.subarray(0, bytes.length / 2))
+            await downloads
+            controller.enqueue(bytes.subarray(bytes.length / 2))
+            controller.close()
+          },
+        })
+        return new Response(stream, { headers: { 'Content-Length': String(bytes.length) } })
+      }
+      const decode = AudioContext.prototype.decodeAudioData
+      AudioContext.prototype.decodeAudioData = async function (bytes) {
+        await decoding
+        return decode.call(this, bytes)
+      }
+    })
     await page.goto(origin + '/sing/mix?panel=mixer')
+    const meter = page.locator('.cp-mix').getByRole('progressbar')
+    await page.locator('.cp-mix [aria-valuenow="50"]').waitFor()
+    assert.equal(await meter.getAttribute('aria-label'), 'Loading audio…')
+    assert.match(await meter.innerText(), /50%/)
+    assert.match(await page.locator('.cp-meta').innerText(), /50%/)
+    assert.ok(await button('Loading audio').isDisabled())
+    await page.evaluate(() => window.finishDownloads())
+    await page.getByRole('progressbar', { name: 'Preparing audio…' }).waitFor()
+    assert.equal(await meter.getAttribute('aria-valuenow'), null)
+    await page.evaluate(() => window.finishDecoding())
     await ready()
+    assert.equal(await meter.count(), 0)
     const checkPanel = async (side) => {
       const panel = await page.locator('.cp-mix').boundingBox()
       const lyrics = await page.locator('.cp-lyrics').boundingBox()

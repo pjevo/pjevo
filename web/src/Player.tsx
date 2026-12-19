@@ -2,6 +2,7 @@ import { t, plural, tIfKnown, useLanguage, type MessageKey } from './i18n.ts'
 import { LibraryCredits } from './MusicLibrary'
 import { AccountButton, AccountDock } from './AccountButton'
 import { account, accountHeaders, librarian } from './account'
+import { audioProgress, readAudio, type AudioDownload, type AudioProgress } from './audioDownload'
 import {
   activeTurn,
   beginTurn,
@@ -818,7 +819,8 @@ export default function Player(props: PlayerProps) {
   const [pendingAudio, setPendingAudio] = useState('')
   const drafts = useRef(new Map<string, string>())
   const [playing, setPlaying] = useState(false)
-  const [loading, setLoading] = useState(false)
+  const [load, setLoad] = useState<AudioProgress | null>(null)
+  const loading = load !== null
   const [failure, setFailure] = useState('')
   const [warning, setWarning] = useState<MessageKey | ''>('')
   const [retry, setRetry] = useState(0)
@@ -1207,7 +1209,7 @@ export default function Player(props: PlayerProps) {
     setSolo(-1)
     setPart(null)
     setPlaying(false)
-    setLoading(!!id)
+    setLoad(id ? {} : null)
     lastPlayToken.current = playToken
     if (!id) {
       setTime(0)
@@ -1247,7 +1249,7 @@ export default function Player(props: PlayerProps) {
       signal.throwIfAborted()
       setDetails(data)
       if (account() && !engine.wanted) {
-        setLoading(false)
+        setLoad(null)
         return
       }
       const ticket = await beginTurn(
@@ -1258,7 +1260,25 @@ export default function Player(props: PlayerProps) {
       signal.throwIfAborted()
       const ctx = engine.context()
       if (engine.wanted && !engine.recovery) engine.unlock()
-      async function decode(url: string) {
+      let activeFiles: AudioDownload[] = []
+      let last: AudioProgress = {}
+      function updateProgress() {
+        if (signal.aborted) return
+        const next = audioProgress(activeFiles)
+        if (
+          last.percent === next.percent &&
+          last.megabytes === next.megabytes &&
+          last.preparing === next.preparing
+        )
+          return
+        last = next
+        setLoad(next)
+      }
+      function track(url: string) {
+        const file = { received: 0, total: 0, done: false }
+        return { file, buffer: decode(url, file) }
+      }
+      async function decode(url: string, file: AudioDownload) {
         if (!url || new URL(url, location.href).origin !== location.origin)
           throw new Error('No local audio file')
         const r = await fetch(url, {
@@ -1267,9 +1287,18 @@ export default function Player(props: PlayerProps) {
           headers: ticket ? { 'X-Pjevo-Play': ticket } : undefined,
         })
         if (!r.ok) throw new Error('Audio unavailable')
-        const bytes = await r.arrayBuffer()
+        const bytes = await readAudio(r, file, updateProgress)
         signal.throwIfAborted()
         return ctx.decodeAudioData(bytes)
+      }
+      async function synchronized(parts: ReturnType<typeof track>[]) {
+        activeFiles = parts.map((part) => part.file)
+        updateProgress()
+        const loaded = await Promise.all(parts.map((part) => part.buffer))
+        const durations = loaded.map((b) => b.duration)
+        if (Math.max(...durations) - Math.min(...durations) > 0.2)
+          throw new Error('Stems out of sync')
+        return loaded
       }
       const { original, lead, backing, instrumental } = data.audio
       const split = data.vocalSplit
@@ -1277,15 +1306,8 @@ export default function Player(props: PlayerProps) {
       if (lead && instrumental && (backing || split)) {
         // Reuse the lead and instrument decodes if the optional pair fails.
         // Never mix the legacy combined backing with either of its components.
-        const vocals = decode(lead),
-          band = decode(instrumental)
-        async function synchronized(parts: Promise<AudioBuffer>[]) {
-          const loaded = await Promise.all(parts)
-          const durations = loaded.map((b) => b.duration)
-          if (Math.max(...durations) - Math.min(...durations) > 0.2)
-            throw new Error('Stems out of sync')
-          return loaded
-        }
+        const vocals = track(lead),
+          band = track(instrumental)
         if (
           split?.backing &&
           split.doubles &&
@@ -1294,12 +1316,7 @@ export default function Player(props: PlayerProps) {
           split.backing !== split.doubles
         ) {
           try {
-            buffers = await synchronized([
-              vocals,
-              decode(split.backing),
-              band,
-              decode(split.doubles),
-            ])
+            buffers = await synchronized([vocals, track(split.backing), band, track(split.doubles)])
           } catch {
             signal.throwIfAborted()
             setWarning('Doubled vocals unavailable. Using combined backing vocals.')
@@ -1307,14 +1324,14 @@ export default function Player(props: PlayerProps) {
         }
         if (!buffers.length) {
           try {
-            buffers = await synchronized([vocals, decode(backing ?? ''), band])
+            buffers = await synchronized([vocals, track(backing ?? ''), band])
           } catch {
             signal.throwIfAborted()
             setWarning('Vocal tracks unavailable. Playing the original.')
           }
         }
       }
-      if (!buffers.length) buffers = [await decode(original)]
+      if (!buffers.length) buffers = await synchronized([track(original)])
       signal.throwIfAborted()
       const saved = engine.recovery
       const duration = buffers[0].duration
@@ -1336,15 +1353,16 @@ export default function Player(props: PlayerProps) {
       engine.duration = duration
       engine.offset = clamp(engine.offset, 0, Math.max(0, duration - 0.02))
       setTime(engine.offset)
-      setLoading(false)
+      setLoad(null)
       if (engine.wanted) play()
       else engine.remember()
     }
     prepare(id).catch((e) => {
       if (signal.aborted) return
+      controller.abort()
       void finishTurn(false)
       engine.unload()
-      setLoading(false)
+      setLoad(null)
       setPlaying(false)
       setFailure(
         e instanceof Error && (account() || e.message === 'Song details unavailable')
@@ -1557,6 +1575,14 @@ export default function Player(props: PlayerProps) {
   const index = lyricIndex(lyrics, time - delay, cues)
   const duration = engine.duration || song.duration || 0
   const retryMessage = t(failure ? 'Retry' : playing ? 'Pause' : 'Play')
+  const loadLabel = t(load?.preparing ? 'Preparing audio…' : 'Loading audio…')
+  const loadValue =
+    load?.percent != null
+      ? load.percent + '%'
+      : load?.megabytes
+        ? load.megabytes.toLocaleString(language) + ' MB'
+        : ''
+  const loadText = loadValue ? loadValue + ' · ' + t('Loading…') : loadLabel
   const failureMessage = failure && tIfKnown(failure)
   const receipt = feedbackReceipt && t(feedbackReceipt)
   const controls = (
@@ -1572,7 +1598,7 @@ export default function Player(props: PlayerProps) {
       <button
         type="button"
         className="cp-play"
-        title={retryMessage}
+        title={loading ? loadText : retryMessage}
         aria-label={loading ? t('Loading audio') : retryMessage}
         onClick={toggle}
         disabled={loading}
@@ -1670,7 +1696,7 @@ export default function Player(props: PlayerProps) {
             (failure
               ? failureMessage + ' · ' + t('Retry')
               : loading
-                ? t('Loading audio…')
+                ? loadText
                 : warning
                   ? t(warning)
                   : expanded ? <LibraryCredits song={song} artistsOnly /> : song.artist)}
@@ -1824,11 +1850,24 @@ export default function Player(props: PlayerProps) {
         )
       })}
     </>
+  ) : load ? (
+    <div
+      className="cp-message cp-loading"
+      role="progressbar"
+      aria-label={loadLabel}
+      aria-valuenow={load.percent}
+      aria-valuetext={loadValue || undefined}
+      style={load.percent != null ? progress(load.percent) : undefined}
+    >
+      <div className="cp-between">
+        {loadLabel}
+        <strong>{loadValue}</strong>
+      </div>
+      <div className="cp-loading-bar" />
+    </div>
   ) : (
     <p className="cp-message">
-      {loading
-        ? t('Preparing audio…')
-        : failureMessage || t('This song has one audio track. Vocal controls need separated audio.')}
+      {failureMessage || t('This song has one audio track. Vocal controls need separated audio.')}
     </p>
   )
   const leadParts = parts && (
