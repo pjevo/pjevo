@@ -81,6 +81,7 @@ Reviewers see all requests and the full processing order. Each row identifies th
 - Pjevo keeps local averages in `data/processing-rates-v1-*.json` across restarts. The profile depends on the processor, system and thread settings. Core ML, Metal and CPU rates stay separate. The file contains no song IDs, lyrics or audio. A missing or unreadable profile starts with default estimates.
 - The player streams short sections of the stored tracks. Playback can begin with 1.5 seconds of audio and the player buffers up to about 10 seconds ahead. The player skips muted parts and cancels their pending requests. When you turn a part back up, buffered audio plays immediately. A part that needs audio joins at the current position as soon as its first section arrives. The other parts keep playing. In Sing and Solo modes, the player prepares upcoming vocal cues within the same window. Pausing or skipping cancels pending audio requests. Seeking outside the buffer loads the section around the new position.
 - In both the full and mini players, the seek bar uses the song’s accent color for playback progress. Light gray shows sections ready to play in the current mix. The rest of the bar stays dim.
+- On a repeat play, the browser can reuse saved audio ranges after checking with the server. Cache availability depends on the browser and its storage settings. The [audio delivery study](infra/audio-delivery.md) compares options for reducing first-play traffic.
 
 ## Artists, albums and MusicBrainz
 

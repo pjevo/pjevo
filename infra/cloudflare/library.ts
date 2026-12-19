@@ -156,7 +156,21 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string) {
   }
   const file = version(db, s, m[1]).files[m[2]]
   check(file, "Missing recording", 404)
-  return download(db, file, req)
+  // The path includes the immutable version and stem. Revalidate each reuse
+  // after checking the current play, even if the previous play was authorized.
+  if (review || !req.headers.has("Range")) return download(db, file, req)
+  const etag = '"' + path + '"'
+  const cached = req.headers.get("If-None-Match")?.split(",").some((value) => {
+    const tag = value.trim()
+    return tag === "*" || tag === etag || tag === "W/" + etag
+  })
+  const response = cached ? new Response(null, { status: 304 }) : download(db, file, req)
+  if (response.status === 206 || response.status === 304) {
+    response.headers.set("Cache-Control", "private, no-cache, must-revalidate")
+    response.headers.set("Vary", "Cookie, X-Pjevo-Review")
+    response.headers.set("ETag", etag)
+  }
+  return response
 }
 export function playlist(db: DB, a: Actor, method: string, key: string, p: Doc) {
   const scope = "lists:" + a.user.id

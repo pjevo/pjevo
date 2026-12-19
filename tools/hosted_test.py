@@ -56,7 +56,8 @@ class Hydrator(BaseHTTPRequestHandler):
         elif self.server.fail:
             self.send_error(502)
         else:
-            self.server.target.write_bytes(FLAC)
+            if self.server.target.read_bytes() != FLAC:
+                self.server.target.write_bytes(FLAC)
             self.send_response(204)
             self.end_headers()
 
@@ -328,14 +329,28 @@ class Hosted(unittest.TestCase):
 
         response, data = self.http(MEDIA, status=206, headers={"Range": "bytes=60-67"})
         self.assertEqual(response.getheader("Content-Range"), f"bytes 60-67/{len(FLAC)}")
-        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        self.assertEqual(response.getheader("Cache-Control"), "private, no-cache, must-revalidate")
         self.assertEqual(data, FLAC[60:68])
         self.assertEqual(self.blob.calls, [("/hydrate", HYDRATE)])
+        etag = response.getheader("ETag")
+        self.assertTrue(etag)
+        validate = {"Range": "bytes=60-67", "If-None-Match": etag}
+        self.http(MEDIA, status=403, headers={**validate, "X-Pjevo-Play": "b" * 32})
+        self.assertEqual(len(self.blob.calls), 1)
+        checked, data = self.http(MEDIA, status=304, headers=validate)
+        self.assertEqual(checked.getheader("ETag"), etag)
+        self.assertEqual(data, b"")
+        # A local repair can replace a stem without changing its size or URL.
+        stamp = self.blob.target.stat().st_mtime_ns + 1_000_000_000
+        os.utime(self.blob.target, ns=(stamp, stamp))
+        changed, data = self.http(MEDIA, status=206, headers=validate)
+        self.assertNotEqual(changed.getheader("ETag"), etag)
+        self.assertEqual(data, FLAC[60:68])
 
         # Fail closed even if an earlier read left a file on disk.
         self.blob.fail = True
-        self.http(MEDIA, status=503)
-        self.assertEqual(self.blob.calls, [("/hydrate", HYDRATE)] * 2)
+        self.http(MEDIA, status=503, headers=validate)
+        self.assertEqual(self.blob.calls, [("/hydrate", HYDRATE)] * 4)
 
 
 if __name__ == "__main__":

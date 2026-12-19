@@ -22,7 +22,7 @@ Submit an issue, then open **Account → Review reports** and approve it. A qual
 ## Hosted deployment
 
 - Set `PJEVO_PUBLIC_ORIGIN` to the canonical HTTPS origin, for example `https://pjevo.com`. This always enables accounts. The hostname is the passkey relying party ID. Use a stable hostname before registering real users.
-- Keep the proxy's same-origin checks, public host and forwarded HTTPS scheme. Forward `Cookie`, `Set-Cookie`, `X-Pjevo-Account`, `X-Pjevo-Play` and `X-Pjevo-Review` to and from the orchestrator as appropriate. Never cache personalized API or audio responses. The trusted edge supplies the client IP for rate limits.
+- Keep the proxy's same-origin checks, public host and forwarded HTTPS scheme. Forward `Cookie`, `Set-Cookie`, `X-Pjevo-Account`, `X-Pjevo-Play` and `X-Pjevo-Review` to and from the orchestrator as appropriate. Never cache personalized API or audio responses at the proxy. Preserve the browser's range and validation headers. The trusted edge supplies the client IP for rate limits.
 - Route one library to one orchestrator. Include its SQLite database in the existing checkpoint and restore path. In-flight passkey prompts expire on restart and can be repeated.
 - To enable human report review, register a trusted operator, copy their ID from **Account → Profile**, and configure `PJEVO_REVIEWER_ID` on the Rust server. **This role also controls shared-library edits, deletion, manual repair decisions and priority overrides.** A reviewer cannot approve their own report. Without a reviewer, subjective reports stay pending.
 
@@ -57,7 +57,7 @@ Reviewers see an infinity symbol on their account button. The server reports `ba
 
 The unique play ID survives a reload in the same tab. A new performance requires another credit. Only one independent player can be active per account. After 45 seconds without updates another player can take over. Unsettled playback holds are released after two minutes without updates when the wallet is checked. Queue progression stops at zero available credits after the current performance.
 
-The media route checks the play ID, account, session and song before loading audio. The mixer decodes full tracks in the browser. Elapsed listening time relies on client checkpoints, so these checks cannot prevent a modified client from retaining audio it already received.
+The media route checks the play ID, account, session and song before serving or revalidating audio. The mixer fetches short byte ranges. The browser can keep them privately and must check with the server on reuse. A matching ETag allows an authorized replay to reuse the bytes with a `304` response. A new play still follows the same credit rules. Review audio and personalized API responses use `no-store`. Elapsed listening time relies on client checkpoints, so these checks cannot prevent a modified client from retaining audio it already received.
 
 Matching catalog IDs and byte-identical plain uploads share one processing job. Each account that requests the recording while it is queued or processing reserves 10 credits once, including when a saved link matches an active job. Repeated submissions by the same account and automatic retries keep the existing hold. A request that stays saved for later or matches an already playable recording costs no processing credits.
 

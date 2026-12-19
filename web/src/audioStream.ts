@@ -47,7 +47,6 @@ export async function openTrack(
     const r = await fetch(url, {
       signal,
       headers,
-      cache: 'no-store',
       mode: 'same-origin',
       redirect: 'error',
     })

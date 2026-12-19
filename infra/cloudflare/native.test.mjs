@@ -544,11 +544,29 @@ test("Chunked upload, lease isolation, commit, media ranges, credits and repair"
   assert.equal(res.status, 206)
   assert.equal(await res.text(), "fLaC")
   assert.equal(res.headers.get("Content-Range"), "bytes 0-3/42")
+  const etag = res.headers.get("ETag")
+  assert.ok(etag?.startsWith('"'))
+  assert.equal(res.headers.get("Cache-Control"), "private, no-cache, must-revalidate")
+  assert.equal(res.headers.get("Vary"), "Cookie, X-Pjevo-Review")
+  const replay = (owner = a, tag = etag) =>
+    mf.dispatchFetch(audio, {
+      headers: { ...owner.headers, ...h, "X-Pjevo-Play": play.id, "If-None-Match": tag },
+    })
+  assert.equal((await replay(other)).status, 403)
+  const stale = await replay(a, '"old"')
+  assert.equal(stale.status, 206)
+  assert.equal(await stale.text(), "fLaC")
   const canceled = await a.send("playback", { ...play, action: "cancel" })
+  assert.equal((await replay()).status, 403)
   assert.equal(canceled.available, 90)
   assert.equal((await a.send("songs/" + s.id + "/played", {})).plays, 0)
   play.id = "c".repeat(32)
   await a.send("playback", { ...play, action: "start" })
+  const hit = await replay()
+  assert.equal(hit.status, 304)
+  assert.equal(hit.headers.get("ETag"), etag)
+  assert.equal(hit.headers.get("Cache-Control"), res.headers.get("Cache-Control"))
+  assert.equal(await hit.text(), "")
   for (let i = 0; i < 2; i++)
     assert.equal((await a.send("playback", { ...play, action: "progress", elapsed: 10000 })).available, 89)
   assert.equal((await a.send("songs/" + s.id + "/played", {})).plays, 1)
@@ -568,6 +586,8 @@ test("Chunked upload, lease isolation, commit, media ranges, credits and repair"
     }),
   )
   assert.equal((await a.send("songs/" + s.id)).singers.count, 1)
+  // The earlier media URL no longer names the active version.
+  assert.equal((await replay()).status, 403)
   assert.deepEqual((await a.send("songs"))[0].music, detail.music)
   assert.equal((await a.send("repairs"))[0].status, "applied")
   assert.deepEqual(await other.send("repairs"), [])

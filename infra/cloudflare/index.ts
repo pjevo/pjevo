@@ -17,7 +17,7 @@ export class Library extends DurableObject<Env> {
       const response = await this.api.handle(req)
       if (response.status === 101) return response
       const result = new Response(response.body, response)
-      result.headers.set("Cache-Control", "private, no-store")
+      if (!result.headers.has("Cache-Control")) result.headers.set("Cache-Control", "private, no-store")
       result.headers.set("X-Content-Type-Options", "nosniff")
       return result
     } catch (error) {

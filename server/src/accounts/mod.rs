@@ -354,7 +354,8 @@ pub async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Resu
     }
     response
         .headers_mut()
-        .insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+        .entry(header::CACHE_CONTROL)
+        .or_insert(header::HeaderValue::from_static("private, no-store"));
     Ok(response)
 }
 fn cookie_name() -> &'static str {

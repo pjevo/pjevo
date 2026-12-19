@@ -20,7 +20,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State, rejection::JsonRejection},
-    http::StatusCode,
+    http::{StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -850,7 +850,7 @@ async fn review(State(app): State<App>, Path(id): Path<String>) -> Result<Json<V
 async fn media(
     State(app): State<App>,
     Path((id, file)): Path<(String, String)>,
-    req: Request,
+    mut req: Request,
 ) -> Result<Response> {
     let Some((name, ext)) = file.split_once('.') else {
         return Err(ApiError::not_found());
@@ -919,8 +919,48 @@ async fn media(
             return Err(ApiError::not_found());
         }
     }
-    let result = ServeFile::new(path).try_call(req).await?;
-    Ok(result.map(Body::new))
+    if !req.headers().contains_key(header::RANGE)
+        || req.headers().contains_key("x-pjevo-review")
+        || matches!(ext, "jpg" | "jpeg" | "png" | "webp")
+    {
+        return Ok(ServeFile::new(path).try_call(req).await?.map(Body::new));
+    }
+
+    // A repaired local recording can keep its URL. Only validate after
+    // authorization and hydration, using finer precision than Last-Modified.
+    let meta = tokio::fs::metadata(&path).await?;
+    let modified = meta.modified()?.duration_since(std::time::UNIX_EPOCH)?;
+    let etag = format!("\"{:x}-{:x}\"", meta.len(), modified.as_nanos());
+    let cached = req
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|tags| {
+            tags.split(',')
+                .map(str::trim)
+                .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+        });
+    let mut response = if cached {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        if req.headers().contains_key(header::IF_NONE_MATCH) {
+            req.headers_mut().remove(header::IF_MODIFIED_SINCE);
+        }
+        ServeFile::new(path).try_call(req).await?.map(Body::new)
+    };
+    if matches!(
+        response.status(),
+        StatusCode::PARTIAL_CONTENT | StatusCode::NOT_MODIFIED
+    ) {
+        let headers = response.headers_mut();
+        headers.insert(header::ETAG, etag.parse()?);
+        headers.insert(header::VARY, "Cookie, X-Pjevo-Review".parse()?);
+        headers.insert(
+            header::CACHE_CONTROL,
+            "private, no-cache, must-revalidate".parse()?,
+        );
+    }
+    Ok(response)
 }
 
 struct Upload(PathBuf);

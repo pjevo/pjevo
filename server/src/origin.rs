@@ -163,7 +163,9 @@ pub async fn guard(State(policy): State<Policy>, req: Request, next: Next) -> Re
         headers.insert(header::CONTENT_SECURITY_POLICY, csp);
     }
     if private {
-        headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        headers
+            .entry(header::CACHE_CONTROL)
+            .or_insert(header::HeaderValue::from_static("no-store"));
     }
     res
 }

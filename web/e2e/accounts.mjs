@@ -73,6 +73,41 @@ async function start(port = '0', reviewer = '') {
 try {
   const url = await start()
   browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
+  // Use a real HTTP cache. Request interception disables it, and fetch sees
+  // the reconstructed 206 even when only a 304 crossed the network.
+  const replay = await browser.newPage()
+  replay.setDefaultTimeout(7500)
+  const network = await replay.context().newCDPSession(replay)
+  const ranges = new Set()
+  const statuses = []
+  await network.send('Network.enable')
+  network.on('Network.requestWillBeSent', ({ requestId, request }) => {
+    if (
+      request.url === url + '/media/' + song + '/track.wav' &&
+      new Headers(request.headers).get('Range') === 'bytes=0-8191'
+    )
+      ranges.add(requestId)
+  })
+  network.on('Network.responseReceivedExtraInfo', ({ requestId, statusCode }) => {
+    if (ranges.has(requestId)) statuses.push(statusCode)
+  })
+  await replay.goto(url + '/sing/' + song)
+  for (const [action, id] of [
+    ['Play', song],
+    ['Next song', second],
+    ['Previous or restart', song],
+  ]) {
+    const opening = replay.waitForResponse(
+      (r) => r.url() === url + '/media/' + id + '/track.wav' && r.ok(),
+    )
+    await replay.getByRole('button', { name: action, exact: true }).click()
+    await opening
+    await replay.waitForURL('**/sing/' + id + '*')
+    await replay.locator('.cp-play[aria-label="Pause"]').waitFor()
+  }
+  assert.deepEqual(statuses, [206, 304])
+  await replay.close()
+  console.log('Next and Previous revalidate cached audio with a new play grant')
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 } })
   page.setDefaultTimeout(7500)
   const errors = []
