@@ -1,7 +1,6 @@
 import type { Details, Line, SearchResult, Song } from '../../types'
 import type { Repair } from '../../Feedback'
 import type { Playlist } from '../../usePlaylists'
-import soundtrack from '../../playlists/crno-bijeli-svijet.json'
 import { duration, sound, soundURL } from './sound'
 
 const tracks = [
@@ -273,10 +272,6 @@ export function previewFetch(key: string): typeof fetch {
   if (key === 'songs/empty') library.forEach((s) => (s.liked = false))
   if (key === 'lyrics/no-lyrics') library[0].hasLyrics = false
   if (key === 'cover/missing-cover') library[0].cover = null
-  if (key === 'soundtrack/mixed')
-    soundtrack[0].tracks.slice(0, 3).forEach(({ title, artist }, i) => {
-      Object.assign(library[i + 4], { title, artist })
-    })
   const catalog: SearchResult[] = all
     .slice(6)
     .map((s, i) => ({

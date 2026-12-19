@@ -133,10 +133,12 @@ test("Guest, passkey upgrade, login with guest merge, preferences and playlist r
   const mf = await preview(t, undefined, undefined, env)
   const a = await browser(mf)
   assert.equal(a.guest.balance.available, 5)
+  assert.deepEqual(await a.send("playlists"), [])
   const login = await register(a)
   assert.equal((await a.send("account")).balance.available, 100)
   const b = await browser(mf)
   const list = await b.send("playlists", { name: "Guest list", songIds: [] })
+  assert.deepEqual(await a.send("playlists"), [])
   await a.send("playlists/" + list.id, { revision: 1, name: "Not mine" }, 404, "PATCH")
   await b.send("account/preferences", { values: { roster: "one" }, base: { roster: null } })
   assert.equal(

@@ -192,15 +192,6 @@ export const examples = [
   ),
   example(
     'Library',
-    'soundtrack',
-    'Curated soundtrack',
-    'Soundtrack',
-    'Filter by episode or availability. Ready tracks use the same sample audio as the rest of this preview.',
-    ['Mixed', '/playlists/crno-bijeli-svijet'],
-    ['None ready', '/playlists/crno-bijeli-svijet'],
-  ),
-  example(
-    'Library',
     'picker',
     'Playlist picker',
     'PlaylistPicker',

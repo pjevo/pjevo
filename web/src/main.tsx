@@ -57,7 +57,6 @@ import {
 } from 'lucide-react'
 import Player, { type PlayerLayout } from './Player'
 import Requests from './Requests'
-import Soundtrack from './Soundtrack'
 import { LibraryCredits, MusicContext, MusicPage, MusicResults } from './MusicLibrary'
 import { musicIndex } from './musicIndex'
 import { artists, pageRoute, playlistRoute, resolveModal, urlFor } from './navigation'
@@ -109,12 +108,8 @@ const tabs = [
   ['Albums', Disc3],
   ['Liked songs', Heart],
   ['Recently played', History],
-  ['Crno-bijeli svijet', ListMusic],
 ] as const
 type ImportPreset = Pick<Song, 'artist' | 'title'> & { album?: string }
-function pageTitle(page: Page) {
-  return page === 'Crno-bijeli svijet' ? page : t(page)
-}
 
 function LanguagePicker() {
   const { language, preference } = useLanguageSettings()
@@ -394,7 +389,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     setDrawer(false)
   }, [route])
   useEffect(() => {
-    const title = linked?.title || (q ? t('Search') : (playlistName ?? collectionName ?? pageTitle(page)))
+    const title = linked?.title || (q ? t('Search') : (playlistName ?? collectionName ?? t(page)))
     document.title = (route.queue ? t('Queue') + ' · ' : '') + title + ' · Pjevo'
   }, [route, linked?.title, playlistName, collectionName, language])
   const byId = (id: string) => ready.find((s) => s.id === id)
@@ -979,12 +974,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               credits={<LibraryCredits song={found?.status === 'ready' ? found : r} />}
               catalog={catalogName(r.externalId, r.catalogSource)}
               listenedMs={searching ? found?.listenedMs : undefined}
-              status={
-                found?.status === 'processing' &&
-                (found.retry || searching || page !== 'Crno-bijeli svijet')
-                  ? estimate(found)
-                  : undefined
-              }
+              status={found?.status === 'processing' ? estimate(found) : undefined}
             />
           </div>
         </div>
@@ -1340,21 +1330,6 @@ function App({layout}: {layout?: LibraryLayout}) {
           deleted={() => navigate(pageRoute('Songs'), 'replace', true)}
         />
       )
-    if (page === 'Crno-bijeli svijet')
-      return (
-        <Soundtrack
-          title={page}
-          songs={songs}
-          activeId={active?.id}
-          upcoming={upcoming}
-          row={row}
-          online={online}
-          search={music || videos ? search : undefined}
-          importAudio={(track) => open({ type: 'import' }, track)}
-          play={(first, order) => play(first, true, false, order)}
-          append={appendPlaylist}
-        />
-      )
     if (page === 'Home')
       return (
         <>
@@ -1435,7 +1410,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       )
     return (
       <>
-        <h1>{pageTitle(page)}</h1>
+        <h1>{t(page)}</h1>
         <div className="between listActions">
           <span className="quiet">
             {plural(local.length, '{count} song', '{count} songs')}
@@ -1667,25 +1642,10 @@ function App({layout}: {layout?: LibraryLayout}) {
           <img src={pjevoLogo} width="112" height="35" alt="Pjevo" />
         </button>
         <nav>
-          {tabs.map(([dest, Icon], i) =>
+          {tabs.map(([dest, Icon]) =>
             !explore && dest === 'Explore' ? null : (
               <div key={dest}>
-                {i === 3 && <div className="navLabel">{t('Your library')}</div>}
-                {dest === 'Crno-bijeli svijet' && (
-                  <div className="navLabel between">
-                    {t('Playlists')}
-                    {playlistSupport && (
-                      <button
-                        className="icon pl-create"
-                        aria-label={t('Create playlist')}
-                        title={t('Create playlist')}
-                        onClick={() => open({ type: 'new-playlist' })}
-                      >
-                        <Plus />
-                      </button>
-                    )}
-                  </div>
-                )}
+                {dest === 'Songs' && <div className="navLabel">{t('Your library')}</div>}
                 <a
                   href={urlFor({ ...pageRoute(dest), sort })}
                   onClick={(event) => {
@@ -1703,16 +1663,31 @@ function App({layout}: {layout?: LibraryLayout}) {
                   aria-current={page === dest && !term ? 'page' : undefined}
                 >
                   <Icon />
-                  {pageTitle(dest)}
+                  {t(dest)}
                   {dest === 'Requests' && !!pendingCount && <span>{pendingCount}</span>}
                 </a>
               </div>
             ),
           )}
-          <PlaylistLinks
-            selected={!term ? route.playlist : undefined}
-            choose={(id) => navigate(playlistRoute(id), 'push', true)}
-          />
+          {playlistSupport && (
+            <>
+              <div className="navLabel between">
+                {t('Playlists')}
+                <button
+                  className="icon pl-create"
+                  aria-label={t('Create playlist')}
+                  title={t('Create playlist')}
+                  onClick={() => open({ type: 'new-playlist' })}
+                >
+                  <Plus />
+                </button>
+              </div>
+              <PlaylistLinks
+                selected={!term ? route.playlist : undefined}
+                choose={(id) => navigate(playlistRoute(id), 'push', true)}
+              />
+            </>
+          )}
         </nav>
         <div className="sideEnd">
           <button className="navBtn" onClick={() => open({ type: 'import' })}>

@@ -806,10 +806,6 @@ nav a span {
 .listActions {
   margin: 14px 0 8px;
 }
-.playlistActions {
-  flex-wrap: wrap;
-  gap: 12px;
-}
 .sort {
   font-size: 13px;
   color: #d4d4d6;
@@ -891,19 +887,6 @@ nav a span {
 @media (max-width: 535px) {
   .searchFilters .searchSort:not(:only-child) :is(span, svg:last-of-type) {
     display: none;
-  }
-}
-@media (max-width: 430px) {
-  .playlistActions > .flex {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    width: 100%;
-  }
-  .playlistActions .btn {
-    padding: 5px 9px;
-    white-space: normal;
-    text-align: center;
-    line-height: 1.2;
   }
 }
 .empty {

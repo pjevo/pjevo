@@ -209,7 +209,6 @@
   [data-component='songs'],
   [data-component='discovery'],
   [data-component='search'],
-  [data-component='soundtrack'],
   [data-component='playlists'],
   [data-component='feedback'],
   [data-component='dialogs']
@@ -261,8 +260,7 @@
   [data-component='playlists'],
   [data-component='discovery'],
   [data-component='search'],
-  [data-component='feedback'],
-  [data-component='soundtrack']
+  [data-component='feedback']
 ) {
   --height: 520px;
 }

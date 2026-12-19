@@ -155,8 +155,9 @@ async function run(engine) {
     await language(page, 'hr')
     assert.equal(await picker.inputValue(), 'auto')
     await openMenu()
-    await page.getByRole('link', { name: 'Crno-bijeli svijet' }).click()
-    await page.locator('.playlistActions').waitFor()
+    await page.getByRole('link', { name: 'Search', exact: true }).click()
+    await page.getByRole('heading', { name: 'Search', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Preimenuj popis pjesama' }).waitFor()
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     assert.deepEqual(errors, [])
     console.log(

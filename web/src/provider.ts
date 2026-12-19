@@ -93,22 +93,6 @@ function recordingPlugins(id: string, source?: 'video') {
   ) ?? []
 }
 
-// Curated references are local labels. Only a connected plugin can translate
-// one into an ID, and the result must belong to that plugin's namespace.
-export function recordingsFor(ref: string): Recording[] {
-  const found: Recording[] = []
-  for (const plugin of provider.plugins ?? []) {
-    if (!record(plugin.recordings) || !Object.hasOwn(plugin.recordings, ref)) continue
-    const item = plugin.recordings[ref]
-    if (!item || !validExternalId(item.externalId)) continue
-    const { externalId, catalogSource } = item
-    if (catalogSource != null && catalogSource !== 'video') continue
-    if (!recordingPlugins(externalId, catalogSource).includes(plugin)) continue
-    found.push(catalogSource ? { externalId, catalogSource } : { externalId })
-  }
-  return found
-}
-
 export function catalogName(id?: string | null, source?: 'video') {
   if (!id) return
   const matches = recordingPlugins(id, source)

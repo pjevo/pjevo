@@ -11,7 +11,6 @@ const paths: Record<Exclude<Page, 'Playlist'>, string> = {
   Albums: 'albums',
   'Liked songs': 'liked',
   'Recently played': 'recent',
-  'Crno-bijeli svijet': 'playlists/crno-bijeli-svijet',
 }
 export const artists = [
   'Queen',
@@ -91,10 +90,9 @@ export function readRoute(url: URL): Route {
   const slug = sing || path === 'search' ? params.get('from') : path
   const completed = slug === 'requests/completed'
   const playlist = /^playlists\/([\w-]{1,96})$/.exec(slug ?? '')?.[1]
-  const route =
-    playlist && slug !== paths['Crno-bijeli svijet']
-      ? playlistRoute(playlist)
-      : pageRoute(completed ? 'Requests' : (bySlug(paths, slug) ?? 'Home'))
+  const route = playlist
+    ? playlistRoute(playlist)
+    : pageRoute(completed ? 'Requests' : (bySlug(paths, slug) ?? 'Home'))
   if (completed) route.completed = true
   const collection = params.get('id')
   if ((route.page === 'Artists' || route.page === 'Albums') && collection)

@@ -26,17 +26,14 @@ test('all sidebar URLs round trip with their actual page names', () => {
     'Explore',
     'Recently played',
     'Liked songs',
-    'Crno-bijeli svijet',
   ]) {
     const route = pageRoute(page)
     assert.deepEqual(parse(urlFor(route)), route)
   }
 })
-test('singing from the soundtrack keeps a working return path', () => {
-  const route = parse('/playlists/crno-bijeli-svijet')
-  assert.equal(route.page, 'Crno-bijeli svijet')
-  const stage = { ...route, sing: 'song-1', panel: 'mixer' }
-  assert.deepEqual(parse(urlFor(stage)), stage)
+test('the former built-in playlist URL resolves like any library playlist', () => {
+  const playlist = 'crno-bijeli-svijet'
+  assert.deepEqual(parse('/playlists/' + playlist), { ...pageRoute('Playlist'), playlist })
 })
 test('shared playlist links survive search, saving a song and the Sing picker', () => {
   const list = { ...pageRoute('Playlist'), playlist: 'id-2' }

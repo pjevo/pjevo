@@ -60,7 +60,7 @@ Search and suggestions query eligible plugins in parallel. Pjevo combines result
 
 Pjevo sends a pasted HTTPS link only to resolvers that advertise its exact hostname. The resolver must return one recording and reject ambiguous input. Pjevo never uses the pasted link as a network destination. To link back to a source, advertise a public HTTPS template per surface with one `{id}` placeholder on an advertised host.
 
-Optional `recordings` map up to 256 curated playlist references to exact raw IDs. Each entry contains `externalId` and an optional `catalogSource` of `music` or `video`. These mappings, names, IDs, capabilities, namespaces, surfaces and public links are visible to clients through app health. The private endpoint, token and token location stay on the server. Without a mapping, the playlist can match a unique local artist and title or offer search or file import.
+Optional `recordings` map up to 256 references to exact raw IDs. Each entry contains `externalId` and an optional `catalogSource` of `music` or `video`. These mappings, names, IDs, capabilities, namespaces, surfaces and public links are visible to clients through app health. The private endpoint, token and token location stay on the server. Recording mappings do not create playlists.
 
 ### Upgrading older libraries
 

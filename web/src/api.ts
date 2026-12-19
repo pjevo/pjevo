@@ -21,7 +21,6 @@ export type Page =
   | 'Liked songs'
   | 'Recently played'
   | 'Playlist'
-  | 'Crno-bijeli svijet'
 export type Modal =
   | { type: 'new-playlist' }
   | { type: 'playlists'; song: Song }

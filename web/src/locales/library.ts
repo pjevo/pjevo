@@ -127,18 +127,6 @@ export default {
   'Your playlists': 'Tvoji popisi pjesama',
   'Playlist full': 'Popis je pun',
 
-  // Soundtrack
-  'Season {number}': '{number}. sezona',
-  Soundtrack: 'Glazba iz serije',
-  'More songs from episode titles': 'Još pjesama iz naslova epizoda',
-  'Other references': 'Ostale spomenute pjesme',
-  'Episode titles': 'Naslovi epizoda',
-  'Play ready': 'Reproduciraj spremne',
-  'Queue ready': 'Dodaj spremne u red',
-  'Playlist filters': 'Filtri popisa pjesama',
-  'Songs will appear here as they finish processing.':
-    'Pjesme će se prikazati ovdje nakon obrade.',
-
   // Recording credits
   'Linked recording': 'Povezana snimka',
   'Lyric reference': 'Izvor teksta pjesme',

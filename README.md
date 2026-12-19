@@ -135,9 +135,9 @@ The server checks existing recordings in the background when idle. New songs wai
 
 ## Playlists
 
-Use **+** beside **Playlists** in the sidebar to create a list. In **Songs**, use the bookmark beside the heart. In **Sing**, choose **Save** or the bookmark icon on small screens. Toggle a list to add or remove the current song, or create a new list with the song already in it. A checked bookmark means the song belongs to at least one custom playlist. The picker leaves playback running.
+Pjevo starts with no playlists. Use **+** beside **Playlists** in the sidebar to create one. In **Songs**, use the bookmark beside the heart. In **Sing**, choose **Save** or the bookmark icon on small screens. Toggle a list to add or remove the current song, or create a new list with the song already in it. A checked bookmark means the song belongs to at least one playlist. The picker leaves playback running.
 
-Open a custom playlist from the sidebar to play it, add it to **Up next**, rename it, or remove songs. Drag the handles to reorder songs or focus a handle and use the arrow keys. **Add to queue** skips the current song and songs already queued. Playlists are shared within the local library. A conflicting edit from a different browser reloads the list so you can check the changes. Deleting a playlist leaves the songs in the library. The curated **Crno-bijeli svijet** list remains read-only.
+Open a playlist from the sidebar to play it, add it to **Up next**, rename it, or remove songs. Drag the handles to reorder songs or focus a handle and use the arrow keys. **Add to queue** skips the current song and songs already queued. Playlists are shared within the local library. A conflicting edit from a different browser reloads the list so you can check the changes. Deleting a playlist leaves the songs in the library.
 
 ## Queue and suggestions
 
@@ -290,7 +290,6 @@ node e2e/nav-resume.mjs
 node e2e/mix-sliders.mjs
 node e2e/search-popularity.mjs
 node e2e/catalog-requests.mjs
-node e2e/soundtrack.mjs
 node e2e/priority.mjs
 node e2e/queue-sync.mjs
 # Requires the debug server binary. Uses an isolated offline library.

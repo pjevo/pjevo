@@ -90,6 +90,7 @@ async function test(browser, origin, width) {
   }
   const dialog = page.getByRole('dialog')
   const rows = page.locator('main .songRow')
+  const playlistLinks = page.locator('.sidebar a[href^="/playlists/"]')
   const shot = async (label) => {
     if (process.env.SHOTS)
       await page.screenshot({ path: path.join(process.env.SHOTS, label + '-' + width + '.png') })
@@ -102,7 +103,11 @@ async function test(browser, origin, width) {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
   }
   try {
-    await page.goto(origin + '/songs')
+    await page.goto(origin + '/playlists/crno-bijeli-svijet')
+    await page.getByRole('heading', { name: 'This playlist is no longer available' }).waitFor()
+    assert.deepEqual(await list(), [])
+    assert.equal(await playlistLinks.count(), 0)
+    await button('Browse songs').click()
     await button('Save to playlist · Dawn').waitFor()
     assert.equal(await rows.locator('.songMeta span').count(), 0)
     assert.equal(await rows.filter({ hasText: 'Dawn' }).locator('.songMeta').count(), 0)
@@ -124,6 +129,7 @@ async function test(browser, origin, width) {
       await button('Close dialog').click()
     }
     await menu()
+    assert.deepEqual(await playlistLinks.allTextContents(), ['Evening'])
     await page.getByRole('link', { name: 'Evening', exact: true }).click()
     await check(['Dawn', 'Harbor'])
     await button('Reorder Harbor, position 2 of 2').press('ArrowUp')
@@ -176,6 +182,7 @@ async function test(browser, origin, width) {
     await button('Delete playlist', dialog).click()
     await page.waitForURL(origin + '/songs')
     assert.deepEqual(await list(), [])
+    assert.equal(await playlistLinks.count(), 0)
     await button('Save to playlist · Dawn').waitFor()
     assert.equal(await rows.count(), 4)
     assert.deepEqual(errors, [])
