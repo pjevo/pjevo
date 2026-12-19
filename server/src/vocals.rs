@@ -103,10 +103,9 @@ pub struct Queue {
 impl Queue {
     pub fn versions(&self, rows: &mut [eta::Row]) {
         let map = self.versions.lock().unwrap();
-        for row in rows
-            .iter_mut()
-            .filter(|r| r.song.status == "ready" && r.song.vocal_version.is_none())
-        {
+        for row in rows.iter_mut().filter(|r| {
+            r.song.status == "ready" && !r.song.instrumental && r.song.vocal_version.is_none()
+        }) {
             row.song.vocal_version = map.get(&row.song.id).map(|(version, _)| version.clone());
         }
     }
@@ -520,6 +519,9 @@ fn readable<'a>(
 
 // Historical snapshots must not replace the live detector cache or queue work.
 pub(crate) fn preview_singers(app: &App, d: &Details) -> Option<Singers> {
+    if d.song.instrumental {
+        return None;
+    }
     if let Some(fix) = &d.part_fix {
         return Some(fix.singers.clone());
     }
@@ -536,6 +538,9 @@ fn attach_for(app: &App, d: &mut Details, current: Option<(u64, bool)>) {
     d.song.vocal_version = None;
     d.singers = None;
     d.vocal_split = None;
+    if d.song.instrumental {
+        return;
+    }
     let selected = readable(&app.dir, d, current).next();
     if let Some((source, m, upgrade)) = selected {
         let id = &d.song.id;
@@ -725,6 +730,7 @@ pub async fn prepare(app: &App, d: &Details) -> bool {
 pub(crate) fn backlog(app: &App) -> Result<VecDeque<String>> {
     let c = app.conn.lock().unwrap();
     let mut q=c.prepare("SELECT id FROM songs WHERE json_extract(body,'$.status')='ready'
+        AND NOT COALESCE(json_extract(body,'$.instrumental'),0)
         AND json_extract(body,'$.audio.lead') IS NOT NULL AND json_extract(body,'$.audio.backing') IS NOT NULL
         ORDER BY json_extract(body,'$.playedAt') DESC,rowid DESC")?;
     Ok(q.query_map([], |r| r.get(0))?
@@ -756,6 +762,7 @@ pub async fn worker(app: App) {
         if let Some(id) = next
             && let Ok(d) = app.get(&id)
             && d.song.status == "ready"
+            && !d.song.instrumental
             && let Err(e) = analyze(&app, &d).await
         {
             eprintln!("Optional vocal analysis skipped for {id}: {e}");

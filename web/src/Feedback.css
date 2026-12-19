@@ -59,6 +59,9 @@
   text-align: left;
   border-radius: 10px;
 }
+.fb .fb-options[data-instrumental] button:first-child {
+  grid-column: 1 / -1;
+}
 .fb .fb-options svg {
   flex: none;
   opacity: 0.9;

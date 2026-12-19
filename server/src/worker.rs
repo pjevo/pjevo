@@ -647,7 +647,28 @@ async fn decode_source(app: &App, id: &str) -> Result<()> {
     Ok(())
 }
 fn needs_lyrics(d: &Details) -> bool {
-    (d.lyrics.is_empty() || d.lyrics_draft) && !d.lyrics_edited
+    !d.song.instrumental && (d.lyrics.is_empty() || d.lyrics_draft) && !d.lyrics_edited
+}
+fn missing_words(d: &Details) -> bool {
+    d.lyrics.is_empty() && needs_lyrics(d)
+}
+async fn detect_instrumental(tmp: &Path) -> bool {
+    // Both desktop and cloud run this same check on completed separation
+    // output. A failed or unavailable detector must never suppress speech.
+    let result = run(
+        Command::new("python")
+            .args(["-B", "tools/instrumental.py"])
+            .arg(tmp),
+        "Instrumental detection",
+        60,
+        None,
+    )
+    .await
+    .and_then(|out| Ok(serde_json::from_slice::<bool>(&out)?));
+    result.unwrap_or_else(|e| {
+        eprintln!("Instrumental detection skipped: {e}");
+        false
+    })
 }
 fn same_recording(a: &Song, b: &Song) -> bool {
     a.id == b.id
@@ -716,13 +737,14 @@ async fn match_lyrics(app: &App, song: &Song) -> Result<Option<LyricContext>> {
             let input = serde_json::json!({"title":d.song.title,"artist":d.song.artist,
                 "album":d.song.album,"duration":duration,"cooldowns":retry::cooldowns(app)?});
             match crate::providers::request(app, "lyrics", &input, 22).await {
-                Ok(data) => {
-                    if let Some(CatalogMatch::Timed(timings, source)) = parse_match(&data, duration)
-                    {
+                Ok(data) => match parse_match(&data, duration) {
+                    Some(CatalogMatch::Timed(timings, source)) => {
                         lines = timings;
                         credit = Some(source);
                     }
-                }
+                    Some(CatalogMatch::Plain(reference)) => context = Some(reference),
+                    None => (),
+                },
                 Err(e) if e.is::<Retry>() => return Err(e),
                 Err(_) => (),
             }
@@ -835,8 +857,6 @@ async fn finish_stems(
     };
     if !separated {
         stage(Phase::Lead, "Separating lead and backing vocals")?;
-    } else if transcribe() && d.lyrics.is_empty() && !d.lyrics_edited {
-        stage(Phase::Transcribe, "Resuming transcription")?;
     } else {
         stage(Phase::Save, "Resuming save")?;
     }
@@ -870,11 +890,20 @@ async fn finish_stems(
     // mix. Keep a single publishing lane so the queue cannot overtake itself.
     let _finish = app.finishing.lock().await;
     let mut candidate = app.get(id)?;
-    let needs_draft = transcribe() && candidate.lyrics.is_empty() && !candidate.lyrics_edited;
     let matches = |s: &Song| {
         s.title == d.song.title && s.artist == d.song.artist && s.external_id == d.song.external_id
     };
     let context = context.as_ref().filter(|_| matches(&candidate.song));
+    if missing_words(&candidate) && context.is_none() && detect_instrumental(tmp).await {
+        candidate = app.change(id, |d| {
+            // A user could have attached lyrics during the detector run.
+            if missing_words(d) {
+                d.song.instrumental = true;
+            }
+            Ok(())
+        })?;
+    }
+    let needs_draft = transcribe() && missing_words(&candidate);
     // The next split can start while this mix finishes, but never while
     // a transcription is still using the GPU. Wake the waiting scheduler.
     let release_split = || {
@@ -929,6 +958,9 @@ async fn finish_stems(
         candidate.audio = encode_stems(id, folder, tmp).await?;
         sample(Phase::Save, started);
         candidate.ready();
+        if candidate.song.instrumental {
+            return Ok(());
+        }
         let advance = |step| app.timing.lock().unwrap().advance_mix(step);
         if !advance(MixStage::Parts) {
             stage(Phase::Parts, "Finding lead parts and doubles")?;

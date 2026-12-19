@@ -272,6 +272,9 @@ impl Timeline {
         let parts_start = post + (save - age).max(0.);
         let warm_parts = (d * r.parts_rate(Some(parts_gpu))).clamp(0.5, 25.);
         let parts = job.and_then(|a| a.parts_secs).unwrap_or_else(|| {
+            if s.instrumental {
+                return 0.;
+            }
             (warm_parts
                 + startup(
                     self.singer,
@@ -296,7 +299,7 @@ impl Timeline {
         } else {
             save + parts
         };
-        if !mix_done {
+        if !mix_done && !s.instrumental {
             self.singer.warm_for = post + mix_left + self.singer.idle;
         }
 
@@ -332,7 +335,7 @@ impl Timeline {
                 );
         let probability = if phase == Some(Transcribe) {
             1.
-        } else if in_post || !transcribe || s.has_lyrics {
+        } else if in_post || !transcribe || s.has_lyrics || s.instrumental {
             0.
         } else if s.external_id.is_some() && !e.matched.contains(&s.id) {
             e.draft_probability()

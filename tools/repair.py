@@ -318,6 +318,12 @@ def repair(body):
                 reasons.add(key)
     result = {}
     reports = []
+    # A generic note (including "missing bass") must not start a transcription
+    # on an instrumental. Require an explicit correction from the singer.
+    if song.get("instrumental") and not {"missing_lyrics", "wrong_words"}.intersection(body["reasons"]):
+        reasons.difference_update({"other", "early", "late", "drift", "missing_lyrics", "wrong_words"})
+        if not reasons:
+            return {"summary": "Kept the instrumental recording."}
     if "wrong_part" in reasons:
         parts_progress = progress("parts")
         parts_progress(0, "read")

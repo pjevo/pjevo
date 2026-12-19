@@ -251,6 +251,10 @@ fn require_audio(song: &Song) -> Result<()> {
     Ok(())
 }
 fn visible_song(mut song: Song) -> Song {
+    // The processing queue projects its own in-flight lyric stage.
+    if song.instrumental && song.status == "ready" {
+        song.lyrics_stage = Some("instrumental");
+    }
     if song
         .cover
         .as_ref()
@@ -444,6 +448,7 @@ async fn edit(
     if let Some(lines) = &p.lyrics {
         check_lines(lines)?;
     }
+    let mut resume_parts = false;
     let mut updated = app.change(&id, |d| {
         if let Some(v) = p.liked
             && accounts::owner().is_none()
@@ -451,6 +456,7 @@ async fn edit(
             d.song.liked = v;
         }
         if let Some(v) = p.lyrics {
+            resume_parts = d.song.instrumental;
             d.lyrics = v;
             d.lyrics_draft = false;
             d.lyrics_edited = true;
@@ -466,6 +472,9 @@ async fn edit(
         }
         Ok(())
     })?;
+    if resume_parts {
+        app.vocals.refresh(&id);
+    }
     music::project(&app.conn.lock().unwrap(), &mut updated.song)?;
     updated.song = visible_song(updated.song);
     vocals::attach(&app, &mut updated);

@@ -33,6 +33,17 @@ def fixture():
 
 
 class Repairs(unittest.TestCase):
+    def test_instrumental_needs_explicit_lyric_feedback(self):
+        with TemporaryDirectory() as folder, patch("repair.inspect_vocals") as speech:
+            body = dict(song=dict(instrumental=True, lyrics=[], duration=30),
+                        folder=folder, output=folder, reasons=["other"], note="Missing bass")
+            self.assertNotIn("lyrics", repair(body))
+            speech.assert_not_called()
+            speech.return_value = ([line(0)], [], "Speech")
+            with patch("repair.for_repair", return_value=(None, None)), patch.dict(os.environ, PJEVO_OFFLINE="1"):
+                repair({**body, "reasons": ["missing_lyrics"]})
+            speech.assert_called_once()
+
     def test_decoder_progress_is_opt_in_bounded_and_monotonic(self):
         samples = [0, 10, 5, float("nan"), *range(101), 1000]
         segments = [SimpleNamespace(end=t, text="private") for t in samples]

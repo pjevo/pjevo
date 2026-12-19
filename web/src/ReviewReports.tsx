@@ -17,7 +17,7 @@ export type Issue = {
   status: string
   repair: keyof typeof repairTitles | null
 }
-type Snapshot = Pick<Details, 'audio' | 'lyrics' | 'singers'>
+type Snapshot = Pick<Details, 'audio' | 'lyrics' | 'singers' | 'instrumental'>
 type Comparison = {
   status: keyof typeof repairTitles
   duration: number
@@ -270,7 +270,9 @@ function ReviewPlayer({ player }: { player: Audition }) {
             line.text
           )
         ) : (
-          <small>{version?.lyrics.length ? t('Instrumental') : t('No timed lyrics')}</small>
+          <small>
+            {version?.instrumental || version?.lyrics.length ? t('Instrumental') : t('No timed lyrics')}
+          </small>
         )}
       </div>
       <input

@@ -16,6 +16,9 @@ const songs = ['Opening', 'Quiet & Bright', 'Finale'].map((title, i) => ({
   cover: null,
   status: 'ready',
   stage: 'Ready',
+  instrumental: i === 0,
+  hasLyrics: i === 1,
+  lyricsStage: ['instrumental', 'ready', 'unavailable'][i],
   plays: 0,
   playedAt: null,
 }))
@@ -85,7 +88,7 @@ async function run(browser, mobile) {
     }
     if (req.method() === 'POST') {
       if (p === '/api/queue/events') return reply({ ok: true })
-      if (p === '/api/songs/' + songs[1].id + '/feedback') {
+      if (songs.some((s) => p === '/api/songs/' + s.id + '/feedback')) {
         ratings.push(req.postDataJSON())
         return reply({ good: 1, bad: ratings.length - 1, job: null })
       }
@@ -176,6 +179,12 @@ async function run(browser, mobile) {
 
     const query = songs[1].title
     const search = page.locator('.search input')
+    const instrumental = page.locator('main .songRow').filter({ hasText: songs[0].title })
+    await instrumental.getByText('Instrumental', { exact: false }).waitFor()
+    assert.equal(await instrumental.getByText('No lyrics').count(), 0)
+    await search.fill(songs[0].title)
+    await route('/search', { q: songs[0].title })
+    await instrumental.locator('.songByline').filter({ hasText: 'Instrumental' }).waitFor()
     await search.fill(query)
     await route('/search', { q: query })
     await page.getByRole('heading', { name: 'Search results' }).waitFor()
@@ -318,6 +327,17 @@ async function run(browser, mobile) {
     await button('Close dialog').click()
     await mini.locator('.cp-play').click()
     assert.deepEqual(played, [query, songs[2].title, songs[0].title])
+    await mini.locator('.cp-info').click()
+    await track(songs[0])
+    await player.locator('.cp-empty').getByText('Instrumental', { exact: true }).waitFor()
+    assert.equal(await button('Add timed lyrics').count(), 0)
+    await button('Report a problem').click()
+    await button('Add timed lyrics').waitFor()
+    assert.equal(await button('Lyrics too early').count(), 0)
+    await button('This song has vocals').click()
+    await button('Send report').click()
+    await player.getByText('Report sent', { exact: true }).waitFor()
+    assert.deepEqual(ratings.at(-1).reasons, ['missing_lyrics'])
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ engine, mobile, resumed, before, after, pass: true }))
   } finally {

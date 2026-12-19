@@ -149,6 +149,7 @@ impl Limits {
             return Some(download.clone());
         }
         if !song.has_lyrics
+            && !song.instrumental
             && let (Some(a), Some(b)) = (self.get("music"), self.get("lrclib"))
             && lib.dir.join(&song.id).join("source").is_file()
             && !lib.dir.join(&song.id).join("lyrics.lrc").is_file()

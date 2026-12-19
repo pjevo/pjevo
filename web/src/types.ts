@@ -56,13 +56,14 @@ export type Song = {
   listenedMs?: number
   lyricsDraft?: boolean
   hasLyrics: boolean
+  instrumental?: boolean
   hasStems: boolean
   vocalVersion?: string
   alignmentVersion?: string
   status: 'ready' | 'processing' | 'failed' | 'requested'
   stage: string
   retry?: Retry
-  lyricsStage?: 'unavailable' | 'pending' | 'matching' | 'transcribing' | 'ready'
+  lyricsStage?: 'unavailable' | 'pending' | 'matching' | 'transcribing' | 'ready' | 'instrumental'
   mixStage?: 'saving' | 'parts' | 'done'
   progress?: number
   etaSeconds?: number

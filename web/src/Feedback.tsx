@@ -80,6 +80,12 @@ const reasons = [
   ['artifacts', 'Distortion', AudioWaveform],
   ['other', 'Other', MessageCircleMore],
 ] as const
+// Keep an explicit correction path for a false positive without suggesting
+// timing or singer repairs on a recording with no detected vocals.
+const instrumentalReasons = [
+  ['missing_lyrics', 'This song has vocals', MicVocal],
+  ...reasons.filter(([key]) => key === 'artifacts' || key === 'other'),
+] as const
 export type Repair = Omit<Job, 'summary' | 'position'> & {
   songId: string
   requesters?: Requester[]
@@ -290,8 +296,8 @@ function Form({
           ) : (
             <strong>{t('What needs fixing?')}</strong>
           )}
-          <div className="fb-options">
-            {reasons.map(([key, text, Icon]) => (
+          <div className="fb-options" data-instrumental={song.instrumental || undefined}>
+            {(song.instrumental ? instrumentalReasons : reasons).map(([key, text, Icon]) => (
               <button
                 key={key}
                 type="button"

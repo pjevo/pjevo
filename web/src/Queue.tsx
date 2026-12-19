@@ -323,11 +323,11 @@ export default function Queue({
     }
     const { label: key, Icon, locked } = buttonState()
     const label = t(key)
+    const queuedCount = !processing && s.source === 'local' && s.count
     const hint =
       issue ||
-      (local?.status === 'processing'
-        ? queueStatus(local)
-        : s.artist + (s.source === 'local' && s.count ? ' · ' + t('{count}× queued next', { count: s.count }) : ''))
+      (local ? queueStatus(local) : s.artist) +
+        (queuedCount ? ' · ' + t('{count}× queued next', { count: queuedCount }) : '')
     const action = key === 'Add' ? t('Add to queue') : label
     const announcement = position ? queued(action, s.title, position) : action + ' ' + s.title
     const playable = local?.status === 'ready'
@@ -352,7 +352,11 @@ export default function Queue({
                 {hint}
               </small>
             ) : (
-              <Byline track={s} listenedMs={search ? local?.listenedMs : undefined} />
+              <Byline
+                track={s}
+                instrumental={local?.instrumental}
+                listenedMs={search ? local?.listenedMs : undefined}
+              />
             )}
           </span>
         </Title>
@@ -395,7 +399,7 @@ export default function Queue({
       <Artwork cover={active.cover} />
       <span className="sq-label">
         <b>{active.title}</b>
-        <small>{active.artist}</small>
+        <small>{queueStatus(active)}</small>
       </span>
       <CurrentPlayers setup={assignments} />
       <em>{t(playing ? 'Playing' : 'Selected')}</em>
@@ -501,7 +505,7 @@ export default function Queue({
                         <b>{s.title}</b>
                         <small>
                           {i === shown.length - 1 && t('Played') + ' · '}
-                          {s.artist}
+                          {queueStatus(s)}
                         </small>
                       </span>
                     </button>

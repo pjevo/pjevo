@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import requests
 import soundfile as sf
 
+from tools.instrumental import is_instrumental
 from workers import acquisition, remote, transfer
 
 BLOCK = 8 * 1024**2
@@ -156,13 +157,18 @@ class Attempt:
         sheet = self.job.get("sheet") or {}
         repair = self.job.get("repair")
         request = self.job.get("acquire")
-        expected = set(STEMS) if repair else (set() if request else {"source"})
-        transfer.check(not (repair and request))
+        scan = self.job.get("checkInstrumental")
+        expected = set(STEMS[:3]) if scan else set(STEMS) if repair else (set() if request else {"source"})
+        transfer.check(sum(map(bool, (repair, request, scan))) <= 1)
         transfer.check(set(self.job["inputs"]) == expected)
         files = {}
         for name, size in self.job["inputs"].items():
-            dest = folder / (name + ".flac" if repair else "source")
+            dest = folder / (name + ".flac" if repair or scan else "source")
             await asyncio.to_thread(self.client.read, self.base + "input/" + name, dest, size)
+        if scan:
+            instrumental = await asyncio.to_thread(is_instrumental, folder)
+            await self.client.post(self.base + "finish", instrumental=instrumental)
+            return
         if request:
             async def progress(n):
                 if not n or time.monotonic() - self.last >= 0.6:
@@ -201,14 +207,19 @@ class Attempt:
                 sheet = lookup["sheet"]
             await self.stage("Separating vocals", 8)
             await self.infer("split", folder, folder, {}, ["original.wav"])
+            # Missing lyrics alone never imply an instrumental. Respect even
+            # untimed catalog words before deciding to skip the speech models.
+            instrumental = (not any(sheet.get(k) for k in ("lyrics", "lyricsEdited", "context"))
+                            and await asyncio.to_thread(is_instrumental, folder))
             transcribing = not sheet.get("lyrics") and os.getenv("PJEVO_TRANSCRIBE") != "0"
-            await self.stage("Transcribing" if transcribing else "Finding lead parts and doubles", 77)
+            if not instrumental:
+                await self.stage("Transcribing" if transcribing else "Finding lead parts and doubles", 77)
             split = ["lead.wav", "backing.wav"]
             lyrics = [dict(line, end=min(duration, line["end"])) for line in sheet.get("lyrics", [])
                       if line["start"] < duration]
 
             async def speech():
-                if os.getenv("PJEVO_TRANSCRIBE") == "0":
+                if instrumental or os.getenv("PJEVO_TRANSCRIBE") == "0":
                     return {}
                 if lyrics:
                     request = {"task": "align", "input": {"lyrics": lyrics, "duration": duration}}
@@ -229,8 +240,9 @@ class Attempt:
                 # Raw separation can exceed full scale before the volume filter.
                 await encoders["lead"]
                 await encoders["backing"]
-                await self.infer("parts", folder, out, {"task": "parts"}, ["lead.flac", "backing.flac"])
-            fields = dict(transcript.result(), duration=duration, tags=tags)
+                if not instrumental:
+                    await self.infer("parts", folder, out, {"task": "parts"}, ["lead.flac", "backing.flac"])
+            fields = dict(transcript.result(), duration=duration, tags=tags, instrumental=instrumental)
             if (out / "singers.json").is_file():
                 fields["singers"] = json.loads((out / "singers.json").read_text())
             if (out / "doubles.flac").is_file():
@@ -295,7 +307,7 @@ async def main():
             try:
                 if shutil.disk_usage(tempfile.gettempdir()).free < 3 * 1024**3:
                     raise OSError("Insufficient scratch space")
-                job = await client.post("claim", acquisitionProviders=list(providers))
+                job = await client.post("claim", acquisitionProviders=list(providers), checkInstrumental=True)
                 if not job.get("idle"):
                     attempt = Attempt(client, models, job, providers)
                     try:

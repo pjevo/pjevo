@@ -21,6 +21,7 @@ export default {
   Feedback: 'Ocjena',
   'Close feedback': 'Zatvori ocjenjivanje',
   'Report a problem': 'Prijavi problem',
+  'This song has vocals': 'Pjesma ima vokale',
   'Could not save rating': 'Spremanje ocjene nije uspjelo',
   'Loading audio': 'Učitavanje zvuka',
   'Loading audio…': 'Učitavanje zvuka…',

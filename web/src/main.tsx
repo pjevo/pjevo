@@ -912,7 +912,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             </b>
             <small>{job.reasons.map((key) => reasonLabels[key] ? t(reasonLabels[key]) : key).join(' · ')}</small>
           </div>
-        ) : canPlay && (!s.hasLyrics || s.lyricsDraft) ? (
+        ) : canPlay && !s.instrumental && (!s.hasLyrics || s.lyricsDraft) ? (
           <span className="songMeta quiet">{s.hasLyrics ? t('Draft lyrics') : t('No lyrics')}</span>
         ) : null}
         {job?.status === 'applied' ? (
@@ -990,6 +990,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             {songTitle(r.title, on)}
             <Byline
               track={r}
+              instrumental={found?.instrumental}
               credits={<LibraryCredits song={found?.status === 'ready' ? found : r} />}
               listenedMs={searching ? found?.listenedMs : undefined}
               status={found?.status === 'processing' ? estimate(found) : undefined}

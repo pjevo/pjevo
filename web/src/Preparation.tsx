@@ -94,11 +94,9 @@ export function estimate(s: Song) {
   return t('About {time} left', { time: minutesAndSeconds(seconds) })
 }
 export function queueStatus(s: Song) {
-  return s.status === 'failed'
-    ? t('Needs attention')
-    : s.status === 'processing'
-      ? (s.retry ? '' : (s.progress ?? 0) + '% · ') + estimate(s)
-      : s.artist
+  if (s.status === 'failed') return t('Needs attention')
+  if (s.status === 'processing') return (s.retry ? '' : (s.progress ?? 0) + '% · ') + estimate(s)
+  return s.instrumental ? [s.artist, t('Instrumental')].filter(Boolean).join(' · ') : s.artist
 }
 
 // Each visible percentage has its own clock. Mounting a running job picks up
@@ -246,7 +244,7 @@ function MeterLine({
 
 type Step = { label: string; Icon: typeof Mic2; state: string }
 function StepIndicator({ label, Icon, state, eta }: Step & { eta?: number }) {
-  const done = state === 'Done' || state === 'Ready'
+  const done = state === 'Done' || state === 'Ready' || state === 'Instrumental'
   const value = state.endsWith('%') ? parseInt(state) : undefined
   const shown = useMeter(value, label, done, done ? undefined : eta, 100, true)
   const title = tIfKnown(label)
@@ -460,7 +458,7 @@ export function Preparation({
   stages.splice(afterVocals ? 4 : 2, 0, {
     label: 'Timed lyrics',
     Icon: ListMusic,
-    state: lyrics,
+    state: s.instrumental ? 'Instrumental' : lyrics,
   })
   const risk =
     until != null &&

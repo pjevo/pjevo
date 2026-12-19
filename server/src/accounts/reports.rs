@@ -93,7 +93,8 @@ pub(super) async fn preview(
     let snapshot = |mut d: Details| {
         let singers = crate::vocals::preview_singers(&app, &d);
         crate::alignment::preview(&app, &mut d);
-        json!({"audio": d.audio, "lyrics": d.lyrics, "singers": singers})
+        json!({"audio": d.audio, "lyrics": d.lyrics, "singers": singers,
+               "instrumental": d.song.instrumental})
     };
     Ok(Json(
         json!({"status":status, "duration":original.song.duration,

@@ -527,6 +527,8 @@ impl Estimator {
             }
             let lyrics_stage = if row.song.has_lyrics {
                 "ready"
+            } else if row.song.instrumental {
+                "instrumental"
             } else if self.matching_ahead.as_ref() == Some(&row.song.id) {
                 "matching"
             } else if let Some(a) = active {
@@ -655,6 +657,30 @@ mod tests {
         e.finish_at("one", true, after(97));
         assert!(e.backing > 26. / 130.);
     }
+    #[test]
+    fn instrumental_queue_omits_speech_and_parts_from_remaining_work() {
+        let mut e = reference();
+        let mut s = song("music");
+        s.has_lyrics = false;
+        let t = Instant::now();
+        e.event("music", Save, s.duration, 0., t);
+        let normal = e.estimate(&s, true, true, t).0;
+        s.instrumental = true;
+        let remaining = e.estimate(&s, true, true, t).0;
+        assert!(remaining > 0. && remaining < normal);
+        let mut rows = [Row {
+            song: s,
+            priority: 0,
+            draft: false,
+            estimate: None,
+        }];
+        e.project_on(&mut rows, |_| true, |_| true, true, Timeline::warm());
+        assert_eq!(
+            serde_json::to_value(&rows).unwrap()[0]["lyricsStage"],
+            "instrumental"
+        );
+    }
+
     #[test]
     fn serial_queue_includes_active_and_skips_ready() {
         let mut e = reference();

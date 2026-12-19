@@ -9,6 +9,7 @@ export type Version = {
   songId: string
   files: Files
   lyrics: Doc[]
+  instrumental?: boolean
   catalogLyrics?: Doc[]
   singers?: Doc
   lyricsEdited?: boolean
@@ -23,17 +24,26 @@ export function version(db: DB, s: Doc, v = s.version) {
   check(current && current.songId === s.id, "Version unavailable", 404)
   return current
 }
+function lyricStatus(v: Version) {
+  return {
+    hasLyrics: !!v.lyrics.length,
+    instrumental: v.instrumental,
+    lyricsDraft: !!v.lyricsDraft,
+    lyricsStage: v.instrumental ? "instrumental" : v.lyrics.length ? "ready" : "unavailable",
+  }
+}
 export function publishVersion(db: DB, s: Doc, v: Version) {
+  // Lyric edits and successful corrections always supersede a prior detection.
+  if (v.lyrics.length || v.lyricsEdited || v.singers?.segments?.length) delete v.instrumental
+  db.del("instrumentalScan", s.id)
   db.put("version", v.id, v)
   publish(db, v.files)
   Object.assign(s, {
     version: v.id,
     hasStems: !!v.files.lead,
-    hasLyrics: !!v.lyrics.length,
-    lyricsDraft: !!v.lyricsDraft,
+    ...lyricStatus(v),
     vocalVersion: v.id,
     alignmentVersion: v.id,
-    lyricsStage: v.lyrics.length ? "ready" : "unavailable",
   })
   db.put("song", s.id, s)
 }
@@ -92,7 +102,8 @@ export function visibleSong(db: DB, a: Actor, key: string) {
 export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
   const info = summary(withMusic(db, s), a ? db.get("personal:" + a.user.id, s.id) : undefined, a?.reviewer)
   if (!v) return { ...info, lyrics: [], audio: {} }
-  const { files, id: key, songId, ...record } = version(db, s, v)
+  const selected = version(db, s, v)
+  const { files, id: key, songId, ...record } = selected
   const url = (slot: string) => "/media/" + s.id + "/" + key + "-" + slot + ".flac"
   const audio = Object.fromEntries(
     ["original", "lead", "backing", "instrumental"].filter((k) => files[k]).map((k) => [k, url(k)]),
@@ -100,6 +111,7 @@ export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
   return {
     ...info,
     ...record,
+    ...lyricStatus(selected),
     audio,
     vocalSplit:
       files.doubles && files.harmony ? { backing: url("harmony"), doubles: url("doubles") } : undefined,
@@ -381,7 +393,8 @@ export function remove(db: DB, s: Doc) {
     db.del("jobs", j.id)
   }
   // Imported songs have a checksum receipt in the migrated scope.
-  for (const name of ["song", "cover", "source", "sheet", "migrated", "savedRequests"]) db.del(name, s.id)
+  for (const name of ["song", "cover", "source", "sheet", "migrated", "savedRequests", "instrumentalScan"])
+    db.del(name, s.id)
   for (const key of [s.externalId, s.requestedExternalId]) if (key) db.del("recordings", key)
   if (s.sourceKey) db.del("uploads", s.sourceKey)
   for (const play of db.all("active").filter((p) => p.song === s.id)) settle(db, play.id, false)

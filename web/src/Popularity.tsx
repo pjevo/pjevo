@@ -95,20 +95,26 @@ export function SearchSort({
 
 export function Byline({
   track,
+  instrumental = track.instrumental,
   credits,
   status,
   listenedMs,
 }: {
-  track: Track & { artist: string }
+  track: Track & { artist: string; instrumental?: boolean }
+  instrumental?: boolean
   credits?: ReactNode
   status?: string
   listenedMs?: number
 }) {
   const count = label(track) ?? localTime(listenedMs)
+  const suffix = instrumental ? t('Instrumental') : count
   return (
     <small className="songByline" title={status}>
-      <span>{status ? status.replace(/^About /, '') : credits ?? track.artist}</span>
-      {count && <span> · {count}</span>}
+      <span>
+        {status ? status.replace(/^About /, '') : credits ?? track.artist}
+        {instrumental && count && <> · {count}</>}
+      </span>
+      {suffix && <span> · {suffix}</span>}
     </small>
   )
 }

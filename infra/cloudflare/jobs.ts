@@ -4,6 +4,7 @@ import { type Catalog, Retry, artistNames, musicText } from "./catalog.ts"
 import { type Asset, type Files, upload, collect, download, MAX, MB, publish, keys } from "./objects.ts"
 import { type Version, version, publishVersion, decision, sharedRequest, summary } from "./library.ts"
 import { settleRequest } from "./wallet.ts"
+import { claimScan, eligibleForDetection, scanInputs } from "./instrumentals.ts"
 
 const leaseTime = 120000
 const outputs = ["original", "lead", "backing", "instrumental", "harmony", "doubles"]
@@ -234,7 +235,9 @@ export class Scheduler {
       const needsSheet = j.repair
         ? db
             .get("repair", j.id)
-            ?.reasons.some((r: string) => ["missing_lyrics", "wrong_words", "other"].includes(r))
+            ?.reasons.some((r: string) =>
+              r === "missing_lyrics" || r === "wrong_words" || (r === "other" && !s.instrumental),
+            )
         : !cached
       const sheet =
         needsSheet && s.duration > 0 && !cached?.lyricsEdited ? await this.catalog.lyrics(s) : undefined
@@ -262,7 +265,7 @@ export class Scheduler {
       if (current(db, j)) db.tx(() => retry(db, j, e instanceof Retry ? e : undefined))
     }
   }
-  claim(worker: string, providers: string[]) {
+  claim(worker: string, providers: string[], checkInstrumental: boolean) {
     const db = this.db,
       now = Date.now()
     const jobs = sorted(db)
@@ -276,7 +279,10 @@ export class Scheduler {
             (db.get<number>("cooldown", "plugin:" + j.acquire.provider + ":audio") ?? 0) <= now)) &&
         !jobs.some((other) => other.songId === j.songId && other.phase === "leased"),
     )
-    if (!j) return ok({ idle: true })
+    if (!j) {
+      const scan = checkInstrumental && !jobs.length && claimScan(db, worker, now, leaseTime)
+      return ok(scan || { idle: true })
+    }
     const s = song(db, j.songId),
       sheet = db.get("sheet", s.id)
     const r = j.repair ? db.get("repair", j.id) : undefined
@@ -304,6 +310,7 @@ export class Scheduler {
             duration: s.duration,
             externalId: s.externalId,
             lyrics: v.lyrics,
+            instrumental: v.instrumental,
             credit: v.credit,
             singers: v.singers,
             lyricsEdited: v.lyricsEdited,
@@ -335,21 +342,21 @@ export class Scheduler {
       return new Response(null, { status: 101, webSocket: pair[0] })
     }
     if (path === "claim" && req.method === "POST") {
-      const { acquisitionProviders = [] } = await body(req, 4096)
+      const { acquisitionProviders = [], checkInstrumental } = await body(req, 4096)
       check(
         Array.isArray(acquisitionProviders) &&
           acquisitionProviders.length <= 32 &&
           acquisitionProviders.every((id) => typeof id === "string" && /^[a-z][a-z0-9-]{0,47}$/.test(id)),
       )
       db.put("worker", worker, { at: Date.now() })
-      const response = db.tx(() => this.claim(worker, acquisitionProviders))
+      const response = db.tx(() => this.claim(worker, acquisitionProviders, checkInstrumental === true))
       this.plan(false)
       return response
     }
     const [key, attempt, op, file, index, ...extra] = path.split("/")
     check(valid(key) && valid(attempt) && !extra.length, "Unknown job", 404)
     const leased = () => {
-      const j = db.get("jobs", key)
+      const j = db.get("jobs", key) ?? db.get("instrumentalScan", key)
       check(
         j && j.phase === "leased" && j.worker === worker && j.attempt === attempt && j.expires > Date.now(),
         "Lease expired",
@@ -358,6 +365,29 @@ export class Scheduler {
       return j
     }
     const job = leased()
+    if (job.checkInstrumental) {
+      const s = song(db, job.songId)
+      check(s.version === job.version, "Recording changed", 409)
+      if (op === "input" && req.method === "GET" && scanInputs.includes(file))
+        return download(db, version(db, s).files[file], req)
+      check(req.method === "POST" && !file)
+      const p = await body(req, 4096)
+      return db.tx(() => {
+        const scan = leased()
+        if (op === "finish") {
+          check(typeof p.instrumental === "boolean")
+          const current = song(db, scan.songId)
+          check(current.version === scan.version, "Recording changed", 409)
+          publishVersion(db, current, { ...version(db, current), instrumental: p.instrumental })
+        } else {
+          check(op === "progress" || op === "fail")
+          scan.expires = op === "fail" ? 0 : Date.now() + leaseTime
+          db.put("instrumentalScan", key, scan)
+          db.put("worker", worker, { at: Date.now() })
+        }
+        return ok()
+      })
+    }
     if (op === "input" && req.method === "GET") {
       const s = song(db, job.songId)
       const asset =
@@ -550,6 +580,7 @@ export class Scheduler {
     if (!prev) {
       // The decoded callback is skipped for pre-timed uploads and known durations.
       applyTags(s, p.tags)
+      if (typeof p.instrumental === "boolean") v.instrumental = p.instrumental && eligibleForDetection(sheet)
       if (original?.length) {
         v.catalogLyrics = original
         v.credit = sheet!.credit
@@ -569,6 +600,9 @@ export class Scheduler {
         mixStage: "done",
       })
       publishVersion(db, s, v)
+      // Older agents can still complete an in-flight separation during rollout.
+      if (p.instrumental === undefined && eligibleForDetection(v) && eligibleForDetection(sheet))
+        db.put("instrumentalScan", s.id, { songId: s.id, version: v.id })
       queueMusic(db, s)
       settleRequest(db, j.id, true)
       const old = db.get("speed", j.worker)?.ratio,

@@ -1217,6 +1217,7 @@ export default function Player(props: PlayerProps) {
           lyricsDraft,
           lyricsStage,
           hasLyrics,
+          instrumental,
           credit,
         } = updated
         setDetails((prev) =>
@@ -1237,6 +1238,7 @@ export default function Player(props: PlayerProps) {
                   lyricsDraft,
                   lyricsStage,
                   hasLyrics,
+                  instrumental,
                   credit,
                 }),
               }
@@ -2129,7 +2131,12 @@ export default function Player(props: PlayerProps) {
       {artwork}
       <h3>{song.title}</h3>
       <p><LibraryCredits song={song} /></p>
-      {active !== 'feedback' && active !== 'editor' && editLyrics}
+      {details.instrumental || song.instrumental ? (
+        <span className="cp-instrumental">
+          <Music2 size={15} aria-hidden="true" />
+          {t('Instrumental')}
+        </span>
+      ) : active !== 'feedback' && active !== 'editor' && editLyrics}
     </div>
   )
   const panels = (

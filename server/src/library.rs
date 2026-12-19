@@ -106,8 +106,12 @@ pub struct Song {
     pub played_at: Option<u64>,
     pub plays: u64,
     pub has_lyrics: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub instrumental: bool,
     pub has_stems: bool,
     // These projections are attached only to responses, never loaded as song metadata.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub lyrics_stage: Option<&'static str>,
     #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub requested_by_me: bool,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -187,6 +191,7 @@ impl Details {
         }
     }
     pub fn queue(&mut self) {
+        self.song.instrumental = false;
         self.song.status = "processing".into();
         self.song.stage = "Queued".into();
         self.song.error = None;
@@ -203,6 +208,9 @@ impl Details {
     }
     pub fn refresh(&mut self) {
         self.song.has_lyrics = !self.lyrics.is_empty();
+        if self.song.has_lyrics || self.lyrics_edited || self.part_fix.is_some() {
+            self.song.instrumental = false;
+        }
         self.song.has_stems = self.audio.lead.is_some()
             && self.audio.backing.is_some()
             && self.audio.instrumental.is_some();

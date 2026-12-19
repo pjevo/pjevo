@@ -16,6 +16,7 @@ pub(crate) fn mark_checked(c: &Connection, id: &str, at: u64) -> Result<()> {
 
 fn eligible(d: &Details) -> bool {
     d.song.status == "ready"
+        && !d.song.instrumental
         && !d.lyrics_edited
         && (d.lyrics_draft || d.lyrics.is_empty())
         && valid_id(&d.song.id)
@@ -35,6 +36,7 @@ fn due(app: &App, at: u64) -> Result<Option<Details>> {
           WHERE COALESCE(h.checked_at,0)<=?1
             AND length(s.video) BETWEEN 1 AND 145
             AND json_extract(s.body,'$.status')='ready'
+            AND NOT COALESCE(json_extract(s.body,'$.instrumental'),0)
             AND NOT COALESCE(json_extract(s.body,'$.lyricsEdited'),0)
             AND (json_extract(s.body,'$.lyricsDraft') OR json_array_length(s.body,'$.lyrics')=0)
             AND COALESCE((SELECT status FROM repairs WHERE song=s.id ORDER BY rowid DESC LIMIT 1),'')
@@ -201,6 +203,38 @@ mod tests {
         }];
         save(&app.conn.lock().unwrap(), &mut d)?;
         Ok((tmp, app, d, lines))
+    }
+
+    #[tokio::test]
+    async fn instrumentals_are_ready_and_excluded_from_background_work() -> Result<()> {
+        let (_tmp, app, mut d, lines) = sample()?;
+        d.lyrics.clear();
+        d.lyrics_draft = false;
+        d.transcription_model = None;
+        d.song.instrumental = true;
+        d.audio.lead = Some("/media/test/lead.flac".into());
+        d.audio.backing = Some("/media/test/backing.flac".into());
+        d.audio.instrumental = Some("/media/test/instrumental.flac".into());
+        {
+            let c = app.conn.lock().unwrap();
+            save(&c, &mut d)?;
+            c.execute("INSERT INTO acquisition VALUES ('test')", [])?;
+        }
+        let track = app.get("test")?;
+        assert!(track.song.instrumental && track.song.has_stems && !track.song.has_lyrics);
+        assert_eq!(visible_song(track.song).lyrics_stage, Some("instrumental"));
+        assert!(vocals::backlog(&app)?.is_empty());
+        assert!(due(&app, DAY)?.is_none());
+        assert!(!apply_match(&app, &d, lines.clone(), SOURCE)?);
+        let updated = app.change("test", |d| {
+            d.lyrics = lines;
+            d.lyrics_edited = true;
+            Ok(())
+        })?;
+        assert!(updated.song.has_lyrics && !updated.song.instrumental);
+        assert!(serde_json::to_value(updated)?.get("instrumental").is_none());
+        assert_eq!(vocals::backlog(&app)?[0], "test");
+        Ok(())
     }
 
     #[tokio::test]

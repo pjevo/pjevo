@@ -629,6 +629,17 @@
   color: var(--gray);
   font-size: 16px;
 }
+.cp-instrumental {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  color: var(--active);
+  background: color-mix(in srgb, var(--active) 12%, transparent);
+  font-size: 13px;
+  font-weight: 700;
+}
 .cp-root .cp-edit {
   display: inline-flex;
   align-items: center;

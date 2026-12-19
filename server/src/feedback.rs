@@ -76,6 +76,8 @@ impl Job {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Version {
     lyrics: Vec<Line>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    instrumental: bool,
     draft: bool,
     #[serde(default)]
     edited: bool,
@@ -89,6 +91,7 @@ impl Version {
     fn current(d: &Details) -> Self {
         Self {
             lyrics: d.lyrics.clone(),
+            instrumental: d.song.instrumental,
             draft: d.lyrics_draft,
             edited: d.lyrics_edited,
             repair_credit: d.repair_credit.clone(),
@@ -98,6 +101,7 @@ impl Version {
     }
     fn assign(&self, d: &mut Details) {
         d.lyrics = self.lyrics.clone();
+        d.song.instrumental = self.instrumental;
         d.audio = self.audio.clone();
         d.part_fix = self.part_fix.clone();
         d.lyrics_draft = self.draft;
@@ -576,6 +580,7 @@ fn commit_version(
         "Track changed"
     );
     let audio_changed = d.audio != to.audio;
+    let classification_changed = d.song.instrumental != to.instrumental;
     let alignment_changed = audio_changed || d.lyrics != to.lyrics || d.lyrics_draft != to.draft;
     verify_urls(&app.dir, id, &to.audio)?;
     to.assign(&mut d);
@@ -589,7 +594,7 @@ fn commit_version(
         crate::accounts::verified(&tx, &item.job.id)?;
     }
     tx.commit()?;
-    if audio_changed {
+    if audio_changed || classification_changed {
         app.vocals.refresh(id);
     }
     if alignment_changed {
@@ -874,6 +879,7 @@ async fn validate_output(
     {
         check_fix(&lines, d.song.duration)?;
         next.lyrics = lines;
+        next.instrumental = false;
         if !d.lyrics_edited && (d.lyrics_draft || d.lyrics.is_empty()) {
             next.draft = !proposal.catalog_verified;
         }
@@ -1004,6 +1010,10 @@ fn repair_context(
     reasons: &[String],
 ) -> Result<(bool, Option<LyricContext>)> {
     if d.lyrics_edited
+        || (d.song.instrumental
+            && !reasons
+                .iter()
+                .any(|r| matches!(r.as_str(), "missing_lyrics" | "wrong_words")))
         || !(d.lyrics_draft || d.lyrics.is_empty())
         || !reasons.iter().any(|r| {
             matches!(
@@ -1488,6 +1498,28 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn reported_instrumental_can_gain_lyrics_and_be_reverted() -> Result<()> {
+        let (_tmp, app) = fixture()?;
+        app.change("demo", |d| {
+            d.song.instrumental = true;
+            Ok(())
+        })?;
+        let _ = record(&app, "demo", bad("missing_lyrics"))?;
+        let (item, d) = claim(&app)?.unwrap();
+        let proposal = serde_json::from_value(json!({
+            "summary": "Recovered words", "lyrics": changed(&item).lyrics
+        }))?;
+        let result = validate_output(&app.dir, &d, &app.dir, proposal).await;
+        assert!(complete(&app, &item, result)?);
+        let active = app.get("demo")?.song;
+        assert!(active.has_lyrics && !active.instrumental);
+        let _ = decide(&app, "demo", &item.job.id, true).unwrap();
+        let old = app.get("demo")?.song;
+        assert!(old.instrumental && !old.has_lyrics);
+        Ok(())
+    }
+
     #[test]
     fn repair_hydration_selects_only_possible_inputs() {
         let mut d = Details::fresh();
@@ -1557,6 +1589,10 @@ mod tests {
             .execute("INSERT INTO acquisition VALUES(?)", ["demo"])?;
         assert!(config(&d)?.0);
         assert!(!repair_context(&app, &d, &["lead_bleed".into()])?.0);
+        d.song.instrumental = true;
+        assert!(!repair_context(&app, &d, &["other".into()])?.0);
+        assert!(config(&d)?.0);
+        d.song.instrumental = false;
         d.lyrics = changed(&Repair::queued(&d, vec![], String::new(), None)).lyrics;
         assert!(!config(&d)?.0);
         d.lyrics_draft = true;

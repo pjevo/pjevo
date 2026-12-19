@@ -398,6 +398,87 @@ test("Each withdrawal refunds only its own hold and the last permits a fresh imp
   assert.equal((await a.send("account/balance")).reserved, 10)
 })
 
+async function completeTrack(mf, client, title, result, lyrics) {
+  const { token } = await client.send("import", {})
+  const data = Buffer.from(title)
+  await put(mf, "/api/import/" + token + "/file/0", client.headers, data)
+  const song = await client.send("import/" + token + "/finish", { title, size: data.length, lyrics })
+  const job = await claim(mf)
+  const base = job.id + "/" + job.attempt + "/"
+  const files = await putOutputs(mf, base)
+  await json(processor(mf, base + "finish", { files, duration: 20, ...result }))
+  return client.send("songs/" + song.id)
+}
+
+test("Instrumental classification respects lyrics, explicit corrections and previous versions", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  const inst = await completeTrack(mf, a, "Piano", { instrumental: true })
+  assert.equal(inst.status, "ready")
+  assert.equal(inst.instrumental, true)
+  assert.equal(inst.hasLyrics, false)
+  assert.equal(inst.lyricsStage, "instrumental")
+  assert.equal((await a.send("songs"))[0].instrumental, true)
+  const timed = await completeTrack(mf, a, "Duet", { instrumental: true }, "[00:01.00]Voice")
+  assert.ok(!timed.instrumental && timed.hasLyrics)
+  assert.equal(timed.lyricsStage, "ready")
+  const unknown = await completeTrack(mf, a, "Unknown", { instrumental: false })
+  assert.ok(!unknown.instrumental && !unknown.hasLyrics)
+  assert.equal(unknown.lyricsStage, "unavailable")
+  const feedback = "songs/" + inst.id + "/feedback"
+  await a.send(feedback, { rating: "bad", reasons: ["missing_lyrics"] })
+  const repair = await claim(mf, { checkInstrumental: true })
+  assert.deepEqual(repair.repair.reasons, ["missing_lyrics"])
+  const lyrics = [{ start: 1, end: 3, text: "Voice" }]
+  await json(processor(mf, repair.id + "/" + repair.attempt + "/finish", { lyrics }))
+  const fixed = await a.send("songs/" + inst.id)
+  assert.ok(!fixed.instrumental && fixed.hasLyrics)
+  assert.deepEqual(fixed.lyrics, lyrics)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
+  await a.send(feedback + "/revert", { jobId: repair.id })
+  assert.equal((await a.send("songs/" + inst.id)).instrumental, true)
+  const edited = await a.send("songs/" + inst.id, { lyrics }, 200, "PATCH")
+  assert.ok(edited.hasLyrics && !edited.instrumental)
+  assert.equal((await json(processor(mf, "claim", { checkInstrumental: true }))).idle, true)
+})
+
+test("Idle processors can classify previously untagged stems once without changing audio or credits", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  const track = await completeTrack(mf, a, "Legacy", {})
+  const balance = (await a.send("account/balance")).available
+  assert.equal((await json(processor(mf, "claim"))).idle, true)
+  const capabilities = { checkInstrumental: true }
+  const scan = await claim(mf, capabilities)
+  assert.equal(scan.checkInstrumental, true)
+  assert.deepEqual(scan.inputs, { original: 42, lead: 42, backing: 42 })
+  const base = scan.id + "/" + scan.attempt + "/"
+  const input = (name) => mf.dispatchFetch(origin + "/processor/v2/" + base + "input/" + name, { headers: worker })
+  assert.equal((await input("lead")).status, 200)
+  assert.notEqual((await input("source")).status, 200)
+  await json(processor(mf, base + "progress"))
+  await json(processor(mf, base + "finish", { instrumental: 1 }), 400)
+  await json(processor(mf, base + "finish", { instrumental: true }))
+  await json(processor(mf, base + "finish", { instrumental: true }), 409)
+  assert.equal((await json(processor(mf, "claim", capabilities))).idle, true)
+  const tagged = await a.send("songs/" + track.id)
+  assert.equal(tagged.instrumental, true)
+  assert.equal(tagged.lyricsStage, "instrumental")
+  assert.deepEqual(tagged.audio, track.audio)
+  assert.equal((await a.send("account/balance")).available, balance)
+  assert.deepEqual(await a.send("repairs"), [])
+
+  const next = await completeTrack(mf, a, "Concurrent", {})
+  const pending = await claim(mf, capabilities)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
+  const path = "songs/" + next.id
+  await a.send(path, { lyrics: [{ start: 1, end: 3, text: "Voice" }] }, 200, "PATCH")
+  await json(processor(mf, pending.id + "/" + pending.attempt + "/finish", { instrumental: true }), 409)
+  assert.equal((await a.send(path)).lyricsStage, "ready")
+})
+
 test("Chunked upload, lease isolation, commit, media ranges, credits and repair", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const a = await browser(mf),
