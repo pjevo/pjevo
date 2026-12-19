@@ -50,7 +50,7 @@ Playback time is measured from the audio clock across repeats. Pauses, jumps and
 
 **Requests → Active** shows your requests, imports and repairs in processing order. Each card shows the current step, overall progress, milestones and any available wait estimate. Hover over a milestone to see its status. On a shared installation, counts and positions include only your requests. Wait estimates include all work ahead of you.
 
-When two people request the same recording before it is ready, Pjevo processes it once. Both can follow its progress. Each account reserves 10 credits when it starts or joins processing. Repeat requests from the same account cost nothing extra. Pjevo settles the charges when the song is ready and releases both reservations if processing fails.
+When several people request the same recording, Pjevo processes it once and everyone can follow its progress. Each account reserves 10 credits when it starts or joins processing. Repeat requests and automatic retries keep the same reservation. Pjevo charges each account when the song is ready. If processing fails, Pjevo releases every requester’s reservation. A manual retry reserves credits only for the person who starts it.
 
 Choose **Cancel request** on a saved or queued song and confirm its title. This releases any credits reserved for your request. If someone else requested the same recording, it stays in their requests and remains queued for processing. Canceling the last request removes the song and any attached audio. Once the processor starts, cancellation is unavailable, even if progress still reads 0%.
 

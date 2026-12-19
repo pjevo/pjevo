@@ -1,9 +1,9 @@
-import { preview, origin } from "./runtime.mjs"
+import { preview, origin, processorEnv, json, processor, claim } from "./runtime.mjs"
 import assert from "node:assert/strict"
 const { chromium } = await import(process.env.PLAYWRIGHT || "playwright")
 import { test } from "node:test"
-test("Hosted UI account, passkey and import", async (t) => {
-  const mf = await preview(t)
+test("Hosted UI accounts, shared imports, cancellation and failure refunds", async (t) => {
+  const mf = await preview(t, undefined, undefined, processorEnv)
   const browser = await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 940 } })
@@ -104,6 +104,12 @@ test("Hosted UI account, passkey and import", async (t) => {
   await page.getByRole("link", { name: "Active 1", exact: true }).waitFor()
   await button(/Account and credits, 90/).waitFor()
   const secondCookies = await page.context().cookies()
+  const switchAccount = async (cookies) => {
+    await page.goto("about:blank")
+    await page.context().clearCookies()
+    await page.context().addCookies(cookies)
+    await page.goto(origin + "/requests")
+  }
   await page.goto("about:blank")
   await mf.reconfigure({ PJEVO_REVIEWER_ID: "" })
   await page.context().clearCookies()
@@ -129,15 +135,40 @@ test("Hosted UI account, passkey and import", async (t) => {
   await button("Cancel request").click()
   await page.getByRole("link", { name: "Active 0", exact: true }).waitFor()
   await button(/Account and credits, 100/).waitFor()
-  await page.goto("about:blank")
-  await page.context().clearCookies()
-  await page.context().addCookies(secondCookies)
-  await page.goto(origin + "/requests")
+  await switchAccount(secondCookies)
   await button(/Account and credits, 90/).waitFor()
   await page.getByRole("link", { name: "Active 1", exact: true }).waitFor()
   await button("Cancel request · Two blocks").click()
   await button("Cancel request").click()
   await page.getByRole("link", { name: "Active 0", exact: true }).waitFor()
+  await button(/Account and credits, 100/).waitFor()
+
+  // Both accounts reserve again for a new job. Only the final failure
+  // releases their credits, even if a processor repeats the failure report.
+  const shared = await importSong()
+  await button(/Account and credits, 90/).waitFor()
+  await switchAccount(memberCookies)
+  await button(/Account and credits, 100/).waitFor()
+  assert.equal((await importSong()).id, shared.id)
+  await button(/Account and credits, 90/).waitFor()
+  for (let i = 0; i < 3; i++) {
+    const job = await claim(mf, {}, 200)
+    await json(processor(mf, job.id + "/" + job.attempt + "/fail"))
+    const balance = await page.evaluate(async () => (await fetch("/api/account/balance")).json())
+    assert.equal(balance.reserved, 10)
+  }
+  const last = await claim(mf, {}, 200)
+  // Start a fresh page so the 15-second balance poll cannot hide a stale badge.
+  await page.reload()
+  await page.getByRole("link", { name: "Active 1", exact: true }).waitFor()
+  await button(/Account and credits, 90/).waitFor()
+  const failure = last.id + "/" + last.attempt + "/fail"
+  await json(processor(mf, failure))
+  await json(processor(mf, failure), 409)
+  await page.getByText("Processing failed", { exact: true }).waitFor()
+  await button(/Account and credits, 100/).waitFor()
+  await switchAccount(secondCookies)
+  await page.getByText("Processing failed", { exact: true }).waitFor()
   await button(/Account and credits, 100/).waitFor()
   assert.deepEqual(errors, [])
 })

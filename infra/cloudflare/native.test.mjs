@@ -3,20 +3,13 @@ import assert from "node:assert/strict"
 import { randomBytes, createHash, generateKeyPairSync, sign } from "node:crypto"
 import { isoCBOR } from "@simplewebauthn/server/helpers"
 import { setTimeout as delay } from "node:timers/promises"
-import { preview, origin } from "./runtime.mjs"
+import {
+  preview, origin, processorKey as key, worker, processorEnv as env, json, processor, claim,
+} from "./runtime.mjs"
 
-const key = "a".repeat(64),
-  worker = { Authorization: "Bearer mac." + key }
-const env = { PROCESSORS: JSON.stringify({ mac: key }) }
 const sha = (b) => createHash("sha256").update(b).digest()
 const b64 = (b) => Buffer.from(b).toString("base64url")
 
-async function json(response, status = 200) {
-  const res = await response,
-    raw = await res.text()
-  assert.equal(res.status, status, raw.slice(0, 250))
-  return JSON.parse(raw)
-}
 async function browser(mf) {
   const headers = { Origin: origin, "Content-Type": "application/json" }
   async function send(path, p, code = 200, method = p === undefined ? "GET" : "POST") {
@@ -90,21 +83,6 @@ async function register(b) {
     })
     delete guest.headers["X-Pjevo-Account"]
   }
-}
-function processor(mf, path, body = {}, headers = worker) {
-  return mf.dispatchFetch(origin + "/processor/v2/" + path, {
-    method: "POST",
-    headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  })
-}
-async function claim(mf, capabilities = {}) {
-  for (let n = 0; n < 80; n++) {
-    const job = await json(processor(mf, "claim", capabilities))
-    if (!job.idle) return job
-    await delay(50)
-  }
-  assert.fail("No job became available")
 }
 async function put(mf, path, headers, bytes, code = 200, checksum = sha(bytes).toString("hex")) {
   return json(
@@ -590,6 +568,7 @@ test("One catalog job and one reservation per requester through progress, retrie
     assert.equal((await client.send("account/balance")).reserved, 10)
   }
   await json(processor(mf, job.id + "/" + job.attempt + "/fail"))
+  for (const client of [a, b]) assert.equal((await client.send("account/balance")).reserved, 10)
   const again = await claim(mf)
   assert.equal(again.id, job.id)
   assert.notEqual(again.attempt, job.attempt)
@@ -1124,17 +1103,29 @@ test("Processor acquisition requires a matching lease and saves the source exact
   const denied = await claim(mf, supported)
   const joiner = await browser(mf)
   await register(joiner)
-  assert.equal((await joiner.send("requests", { externalId: "studio~two" })).id, unapproved.id)
-  assert.equal((await joiner.send("account/balance")).reserved, 10)
-  await json(processor(mf, base(denied) + "acquisition-error", { error: "denied" }))
-  assert.equal((await joiner.send("account/balance")).reserved, 0)
-  assert.equal((await joiner.send("account/balance")).available, 100)
-  assert.equal((await a.send("songs/" + unapproved.id)).status, "failed")
+  for (const client of [other, joiner])
+    assert.equal((await client.send("requests", { externalId: "studio~two" })).id, unapproved.id)
+  // The original requester already paid for the completed song above.
+  const requesters = [[a, 90], [other, 100], [joiner, 100]]
+  for (const [client, total] of requesters) {
+    const balance = await client.send("account/balance")
+    assert.equal(balance.available, total - 10)
+    assert.equal(balance.reserved, 10)
+  }
+  const fail = () => processor(mf, base(denied) + "acquisition-error", { error: "denied" })
+  await json(fail())
+  await json(fail(), 409)
+  for (const [client, total] of requesters) {
+    assert.equal((await client.send("songs/" + unapproved.id)).status, "failed")
+    const balance = await client.send("account/balance")
+    assert.equal(balance.reserved, 0)
+    assert.equal(balance.available, total)
+  }
   const visitor = await browser(mf)
   assert.deepEqual((await visitor.send("songs")).map((s) => s.id), [first.id])
   await visitor.send("songs/" + unapproved.id, undefined, 404)
-  const balance = await a.send("account/balance")
-  assert.equal(balance.reserved, 0)
-  assert.equal(balance.available, 90)
+  await joiner.send("songs/" + unapproved.id + "/retry", { acquire: true })
+  for (const [client] of requesters)
+    assert.equal((await client.send("account/balance")).reserved, client === joiner ? 10 : 0)
   assert.ok(!calls.includes("audio"))
 })

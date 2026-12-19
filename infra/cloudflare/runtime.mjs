@@ -1,6 +1,34 @@
+import assert from "node:assert/strict"
+import { setTimeout as delay } from "node:timers/promises"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 
 export const origin = "https://app.example.org"
+
+export const processorKey = "a".repeat(64)
+export const worker = { Authorization: "Bearer mac." + processorKey }
+export const processorEnv = { PROCESSORS: JSON.stringify({ mac: processorKey }) }
+
+export async function json(response, status = 200) {
+  const res = await response,
+    raw = await res.text()
+  assert.equal(res.status, status, raw.slice(0, 250))
+  return JSON.parse(raw)
+}
+export function processor(mf, path, body = {}, headers = worker) {
+  return mf.dispatchFetch(origin + "/processor/v2/" + path, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  })
+}
+export async function claim(mf, capabilities = {}, intervalMs = 50) {
+  for (let n = 0; n < 80; n++) {
+    const job = await json(processor(mf, "claim", capabilities))
+    if (!job.idle) return job
+    await delay(intervalMs)
+  }
+  assert.fail("No job became available")
+}
 
 export async function preview(t, provider, reviewer, service = {}, outboundService, serviceBindings) {
   const options = async () =>

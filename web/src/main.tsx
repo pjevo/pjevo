@@ -11,7 +11,7 @@ import {
   useLanguageSettings,
   type MessageKey,
 } from './i18n.ts'
-import { account, bootstrap, metered, price } from './account'
+import { account, bootstrap, metered, price, refreshBalance } from './account'
 import { AccountButton } from './AccountButton'
 import { readyToPlay } from './creditPlay'
 import { createRoot } from 'react-dom/client'
@@ -431,6 +431,12 @@ function App({layout}: {layout?: LibraryLayout}) {
   useEffect(() => {
     const finished = ready.find((s) => previousPreparations.current.has(s.id))
     if (finished) notify(() => t('{title} is ready to sing', { title: finished.title }))
+    // Show refunds as soon as the failure appears, once per batch of failed songs.
+    if (
+      metered() &&
+      requests.some((s) => s.status === 'failed' && previousPreparations.current.has(s.id))
+    )
+      void refreshBalance()
     previousPreparations.current = preparing
   }, [songs])
   function queueRequest(s: Song) {

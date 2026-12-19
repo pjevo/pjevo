@@ -362,10 +362,20 @@ async fn request_settles_once_survives_delay_and_refunds_on_failure() {
     assert_eq!(balance(&c, &user)["reserved"], 10);
     assert_eq!(balance(&c, &other)["reserved"], 10);
     d.song.status = "failed".into();
-    save(&c, &mut d).unwrap();
-    assert_eq!(balance(&c, &user)["available"], 100);
-    assert_eq!(balance(&c, &other)["available"], 100);
-    assert_eq!(balance(&c, &other)["reserved"], 0);
+    for _ in 0..2 {
+        save(&c, &mut d).unwrap();
+    }
+    for who in [&user, &other] {
+        let wallet = balance(&c, who);
+        assert_eq!(wallet["available"], 100);
+        assert_eq!(wallet["reserved"], 0);
+        let refunds: i64 = c.query_row(
+            "SELECT count(*) FROM credit_ledger WHERE owner=? AND song=? AND reason='request released'",
+            params![who.id, song],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(refunds, 1);
+    }
     d.queue();
     save(&c, &mut d).unwrap();
     charge(user.clone()).unwrap();
