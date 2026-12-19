@@ -18,8 +18,10 @@ startup effects. The library information dialog links to the guide in a new tab.
 ## Artwork
 
 `web/public/mark.svg` is the original waveform. The sidebar, guide and kit
-share `web/public/brand-assets/pjevo-logo-on-dark.svg`. The 128 × 40 viewBox
-keeps the original mark at 40 × 40. The custom P and j have rounded ends.
+share `web/public/brand-assets/pjevo-logo-on-dark.svg`. The 134.4 × 42 viewBox
+leaves 12.3 units between the waveform and the P. The P runs from the cap
+line at y=7.65 to the baseline at y=32.35, centered on the waveform at y=20.
+The custom P and j have rounded ends.
 The j stem and dot match the 5.1-unit bars. The e tilts up by 10 degrees.
 Use the full SVG at 112 × 35 px in the sidebar. Preserve the paths when
 exporting the monochrome version in `#101112`.
