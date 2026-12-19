@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { api, send } from './api'
+import { t } from './i18n.ts'
 
 export type Playlist = { id: string; name: string; songIds: string[]; revision: number }
 type Changes = Partial<Pick<Playlist, 'name' | 'songIds'>>
@@ -7,7 +8,7 @@ const path = (p: Playlist) => 'playlists/' + encodeURIComponent(p.id)
 
 export function usePlaylistStore(enabled: boolean) {
   const [lists, setLists] = useState<Playlist[]>()
-  const [error, setError] = useState('')
+  const [failed, setFailed] = useState(false)
   const generation = useRef(0)
   const refresh = useCallback(async () => {
     if (!enabled) return
@@ -16,9 +17,9 @@ export function usePlaylistStore(enabled: boolean) {
       const result = await api<Playlist[]>('playlists', { cache: 'no-store' })
       if (id !== generation.current) return
       setLists(result)
-      setError('')
+      setFailed(false)
     } catch {
-      if (id === generation.current) setError('Could not load playlists. Try again.')
+      if (id === generation.current) setFailed(true)
     }
   }, [enabled])
 
@@ -45,7 +46,7 @@ export function usePlaylistStore(enabled: boolean) {
       // Ignore a GET started before the mutation was acknowledged.
       generation.current++
       setLists((rows) => apply(rows ?? [], result))
-      setError('')
+      setFailed(false)
       return result
     } catch (e) {
       if ((e as { status?: number }).status === 409) {
@@ -59,8 +60,8 @@ export function usePlaylistStore(enabled: boolean) {
     enabled,
     savedIds: useMemo(() => new Set(lists?.flatMap((p) => p.songIds)), [lists]),
     playlists: enabled ? (lists ?? []) : [],
-    loading: enabled && !lists && !error,
-    error: enabled ? error : '',
+    loading: enabled && !lists && !failed,
+    error: enabled && failed ? t('Could not load playlists. Try again.') : '',
     refresh,
     create: (name: string, songIds: string[]) =>
       commit(send<Playlist>('playlists', { name: name.trim(), songIds }), (rows, p) => [

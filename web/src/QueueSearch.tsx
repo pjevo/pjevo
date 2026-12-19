@@ -1,3 +1,4 @@
+import { t } from './i18n.ts'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Search, LoaderCircle, X } from 'lucide-react'
 import { match, matchesVideo } from './api'
@@ -93,8 +94,8 @@ export default function QueueSearch({
           <Search size={16} />
           <input
             ref={box}
-            aria-label="Search songs for queue"
-            placeholder={local ? 'Search your library' : links ? 'Song, artist or link' : 'Song or artist'}
+            aria-label={t('Search songs for queue')}
+            placeholder={t(local ? 'Search your library' : links ? 'Song, artist or link' : 'Song or artist')}
             maxLength={1024}
             value={text}
             onChange={(e) => query(e.target.value)}
@@ -102,7 +103,7 @@ export default function QueueSearch({
           {!!text && (
             <button
               type="button"
-              aria-label="Clear queue search"
+              aria-label={t('Clear queue search')}
               onClick={() => {
                 query('')
                 box.current?.focus()
@@ -117,13 +118,13 @@ export default function QueueSearch({
             type="button"
             className="sq-library-filter"
             aria-pressed={offline}
-            aria-label="Search library only"
+            aria-label={t('Search library only')}
             onClick={() => {
               setInitial(new Set(library.map((s) => s.id)))
               changeView({ ...view, local: !offline })
             }}
           >
-            Library only
+            {t('Library only')}
           </button>
         )}
         {term && !link && (
@@ -140,7 +141,7 @@ export default function QueueSearch({
       </div>
       {!!hits.length && (
         <>
-          <div className="sq-caption">In your library</div>
+          <div className="sq-caption">{t('In your library')}</div>
           {hits.map((s) =>
             renderItem({
               source: 'library',
@@ -156,22 +157,22 @@ export default function QueueSearch({
         </>
       )}
       {(local || !links) && link ? (
-        <p className="sq-hint">Search by title or artist.</p>
+        <p className="sq-hint">{t('Search by title or artist.')}</p>
       ) : !valid ? (
-        <p className="sq-hint">Paste an HTTPS link from a connected catalog.</p>
+        <p className="sq-hint">{t('Paste an HTTPS link from a connected catalog.')}</p>
       ) : remote && status === 'loading' ? (
         <p className="sq-hint" role="status">
           <LoaderCircle size={15} className="spin" />
-          {link ? 'Looking up this recording…' : 'Searching the catalog…'}
+          {link ? t('Looking up this recording…') : t('Searching the catalog…')}
         </p>
       ) : remote && status === 'error' ? (
         <p className="sq-hint" role="alert">
-          {link ? 'Couldn’t load that recording.' : 'Catalog search failed.'}{' '}
-          <button onClick={() => setAttempt((a) => a + 1)}>Try again</button>
+          {link ? t('Couldn’t load that recording.') : t('Catalog search failed.')}{' '}
+          <button onClick={() => setAttempt((a) => a + 1)}>{t('Try again')}</button>
         </p>
       ) : remote && online.length ? (
         <>
-          <div className="sq-caption">{video ? 'Videos' : 'Music catalog'}</div>
+          <div className="sq-caption">{t(video ? 'Videos' : 'Music catalog')}</div>
           {searchOrder(online, view.order, library).map((s) =>
             renderItem({ ...s, source: 'catalog' }),
           )}
@@ -180,12 +181,12 @@ export default function QueueSearch({
         !hits.length && (
           <p className="sq-hint">
             {!term
-              ? 'Search for a song to add to your queue.'
+              ? t('Search for a song to add to your queue.')
               : link && remote
-                ? 'Couldn’t find that recording.'
+                ? t('Couldn’t find that recording.')
                 : !local && term.length < 2
-                  ? 'Type at least two characters to search the music catalog.'
-                  : 'No matching songs.'}
+                  ? t('Type at least two characters to search the music catalog.')
+                  : t('No matching songs.')}
           </p>
         )
       )}

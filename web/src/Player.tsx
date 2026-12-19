@@ -1,3 +1,4 @@
+import { t, plural, tIfKnown, useLanguage, type MessageKey } from './i18n.ts'
 import { AccountButton, AccountDock } from './AccountButton'
 import { account, accountHeaders, librarian } from './account'
 import {
@@ -154,7 +155,7 @@ const channels = [
   { index: 1, name: 'Backing vocals', Icon: UsersRound, color: '#c3aeff' },
   { index: 3, name: 'Doubled vocals', Icon: Layers2, color: '#79dce5' },
   { index: 2, name: 'Instruments', Icon: Music2, color: '#ffb580' },
-]
+] as const
 function StemFader({
   channel: { index, name },
   level,
@@ -164,9 +165,10 @@ function StemFader({
   level: number
   onChange: (i: number, level: number) => void
 }) {
+  const label = t(name)
   const caption = (
     <>
-      <span>{name}</span>
+      <span>{label}</span>
       <b>{level}%</b>
     </>
   )
@@ -184,7 +186,7 @@ function StemFader({
         type="range"
         min="0"
         max="100"
-        aria-label={name}
+        aria-label={label}
         aria-valuetext={level + '%'}
         value={level}
         onChange={(e) => onChange(index, +e.target.value)}
@@ -193,12 +195,12 @@ function StemFader({
   )
 }
 
-const presets: Record<string, { Icon: typeof Music2; levels: Mix }> = {
+const presets = {
   Original: { Icon: Disc3, levels: [100, 100, 100, 100] },
   Guide: { Icon: Speech, levels: [25, 100, 100, 100] },
   Karaoke: { Icon: Mic2, levels: [0, 100, 100, 100] },
   Instrumental: { Icon: Guitar, levels: [0, 0, 100, 0] },
-}
+} satisfies Record<string, { Icon: typeof Music2; levels: Mix }>
 function savedMix(): Mix {
   const level = (i: number, fallback = presets.Karaoke.levels[i]) =>
     clamp(read('level.' + i, fallback), 0, 100)
@@ -439,10 +441,10 @@ function Editor({
     }
   }
   return (
-    <aside className="cp-mix cp-dock-top cp-editor" aria-label="Timed lyrics">
+    <aside className="cp-mix cp-dock-top cp-editor" aria-label={t('Timed lyrics')}>
       <div className="cp-between">
         <h3>
-          <FilePenLine size={17} /> Timed lyrics
+          <FilePenLine size={17} /> {t('Timed lyrics')}
         </h3>
         <button
           className="cp-icon"
@@ -451,17 +453,18 @@ function Editor({
             onClose()
           }}
           disabled={busy}
-          aria-label="Close lyrics editor"
+          aria-label={t('Close lyrics editor')}
         >
           <X />
         </button>
       </div>
       <p>
-        Paste LRC text or choose a .lrc file. Start each line with a timestamp like [00:12.50].
-        Edited lines use line-level timing.
+        {t(
+          'Paste LRC text or choose a .lrc file. Start each line with a timestamp like [00:12.50]. Edited lines use line-level timing.',
+        )}
       </p>
       <textarea
-        aria-label="LRC text"
+        aria-label={t('LRC text')}
         autoFocus={matchMedia('(pointer: fine)').matches}
         value={src}
         maxLength={250000}
@@ -470,11 +473,11 @@ function Editor({
           setSrc(e.target.value)
           setError('')
         }}
-        placeholder={'[00:04.25] First line\n[00:08.90] Second line'}
+        placeholder={t('[00:04.25] First line\n[00:08.90] Second line')}
       />
       <div className="cp-between">
         <label className="cp-file">
-          Choose file
+          {t('Choose file')}
           <input
             type="file"
             accept=".lrc,.txt"
@@ -492,11 +495,11 @@ function Editor({
             }}
           />
         </label>
-        <small>{parsed.length} timed lines</small>
+        <small>{plural(parsed.length, '{count} timed line', '{count} timed lines')}</small>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{tIfKnown(error)}</p>}
       <button className="cp-save" disabled={busy || !parsed.length} onClick={save}>
-        {busy ? 'Saving…' : 'Save lyrics'}
+        {t(busy ? 'Saving…' : 'Save lyrics')}
       </button>
     </aside>
   )
@@ -510,8 +513,8 @@ function SwapParts({ onSwap }: { onSwap: () => void }) {
     <button
       type="button"
       className="cp-swap-parts"
-      aria-label="Swap parts"
-      title="Swap parts for this song"
+      aria-label={t('Swap parts')}
+      title={t('Swap parts for this song')}
       onClick={() => {
         onSwap()
         setSwapped(true)
@@ -524,7 +527,7 @@ function SwapParts({ onSwap }: { onSwap: () => void }) {
       ) : (
         <ArrowLeftRight size={15} aria-hidden="true" />
       )}
-      <span role="status">{swapped ? 'Swapped' : 'Swap parts'}</span>
+      <span role="status">{t(swapped ? 'Swapped' : 'Swap parts')}</span>
     </button>
   )
 }
@@ -555,8 +558,8 @@ function TurnCue({
       {singer && (
         <span className="cp-turn-label">
           {singing === singer && <Mic2 size={14} aria-hidden="true" />}
-          <span>{players?.[singer - 1] ?? 'Part ' + singer}</span>
-          {!waiting && singing === singer && elapsed < line.end ? ' · Your turn' : ''}
+          <span>{players?.[singer - 1] ?? t('Part {number}', { number: singer })}</span>
+          {!waiting && singing === singer && elapsed < line.end ? ' · ' + t('Your turn') : ''}
         </span>
       )}
       {soon && (
@@ -564,7 +567,7 @@ function TurnCue({
           nextSinger={next.singer}
           title={
             players?.[next.singer - 1] ??
-            (next.singer === singing ? 'Your turn' : 'Part ' + next.singer)
+            (next.singer === singing ? t('Your turn') : t('Part {number}', { number: next.singer }))
           }
           duration={TURN_PREVIEW_SECONDS}
           remaining={next.start - elapsed}
@@ -586,7 +589,7 @@ function Countdown({
   nextSinger?: number
 }) {
   const seconds = Math.ceil(remaining)
-  const label = title + ' in ' + seconds + 's'
+  const label = t('{title} in {seconds}s', { title, seconds })
   // Use the audio clock so seeking, pausing and lyric delay also move the pulse.
   // Each tick rises and settles in the first half of the displayed second.
   const pulse =
@@ -643,9 +646,10 @@ const LyricRow = memo(function LyricRow({
   players?: string[]
   countIn: number
 }) {
+  useLanguage()
   cue = cueAt(cue, elapsed)
   const singer = cue?.singer
-  const label = singer && (players?.[singer - 1] ?? 'Part ' + singer)
+  const label = singer && (players?.[singer - 1] ?? t('Part {number}', { number: singer }))
   return (
     <button
       type="button"
@@ -661,7 +665,7 @@ const LyricRow = memo(function LyricRow({
       {active &&
         (countIn >= MIN_COUNT_IN && line.start > elapsed ? (
           <Countdown
-            title={label ? label + ' · Vocals' : 'Vocals'}
+            title={(label ? label + ' · ' : '') + t('Vocals')}
             duration={countIn}
             remaining={line.start - elapsed}
           />
@@ -815,7 +819,7 @@ export default function Player(props: PlayerProps) {
   const [playing, setPlaying] = useState(false)
   const [loading, setLoading] = useState(false)
   const [failure, setFailure] = useState('')
-  const [warning, setWarning] = useState('')
+  const [warning, setWarning] = useState<MessageKey | ''>('')
   const [retry, setRetry] = useState(0)
   const [catalogPreview, setCatalogPreview] = useState(false)
   const [time, setTime] = useState(0)
@@ -826,7 +830,7 @@ export default function Player(props: PlayerProps) {
   const lastVolume = useRef(volume || 80)
   const [delay, setDelay] = useState(0)
   const { dock, onDockChange } = props
-  const [feedbackReceipt, setFeedbackReceipt] = useState('')
+  const [feedbackReceipt, setFeedbackReceipt] = useState<MessageKey | ''>('')
   const [ratingSong, setRatingSong] = useState('')
   useEffect(() => {
     if (!feedbackReceipt) return
@@ -1511,9 +1515,19 @@ export default function Player(props: PlayerProps) {
     if (id) savePlayers(id, value)
   }
   const owners = setup?.enabled ? setup.owners : undefined
+  const language = useLanguage()
   const players = useMemo(
     () => (setup?.enabled ? playerLabels(setup.names) : undefined),
-    [setup],
+    [setup, language],
+  )
+  const delayText = useMemo(
+    () =>
+      delay.toLocaleString(language, {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+        signDisplay: 'exceptZero',
+      }),
+    [delay, language],
   )
   const palette = useMemo(
     () =>
@@ -1541,13 +1555,15 @@ export default function Player(props: PlayerProps) {
   const lyrics = lines ?? []
   const index = lyricIndex(lyrics, time - delay, cues)
   const duration = engine.duration || song.duration || 0
-  const retryMessage = failure ? 'Retry' : playing ? 'Pause' : 'Play'
+  const retryMessage = t(failure ? 'Retry' : playing ? 'Pause' : 'Play')
+  const failureMessage = failure && tIfKnown(failure)
+  const receipt = feedbackReceipt && t(feedbackReceipt)
   const controls = (
     <div className="cp-controls">
       <button
         className="cp-icon cp-prev"
-        title="Previous or restart"
-        aria-label="Previous or restart"
+        title={t('Previous or restart')}
+        aria-label={t('Previous or restart')}
         onClick={previous}
       >
         <SkipBack fill="currentColor" />
@@ -1556,7 +1572,7 @@ export default function Player(props: PlayerProps) {
         type="button"
         className="cp-play"
         title={retryMessage}
-        aria-label={loading ? 'Loading audio' : retryMessage}
+        aria-label={loading ? t('Loading audio') : retryMessage}
         onClick={toggle}
         disabled={loading}
       >
@@ -1572,8 +1588,8 @@ export default function Player(props: PlayerProps) {
       </button>
       <button
         className="cp-icon"
-        title="Next song"
-        aria-label="Next song"
+        title={t('Next song')}
+        aria-label={t('Next song')}
         onClick={onNext}
         disabled={!hasNext}
       >
@@ -1589,8 +1605,8 @@ export default function Player(props: PlayerProps) {
       step={0.01}
       max={duration || 1}
       value={time}
-      aria-label="Seek"
-      aria-valuetext={clock(time) + ' of ' + clock(duration)}
+      aria-label={t('Seek')}
+      aria-valuetext={t('{time} of {duration}', { time: clock(time), duration: clock(duration) })}
       disabled={!engine.duration}
       onChange={(e) => seek(+e.target.value)}
       style={progress((time / (duration || 1)) * 100)}
@@ -1601,15 +1617,15 @@ export default function Player(props: PlayerProps) {
       <button
         className="cp-icon"
         onClick={() => adjustVolume(volume ? 0 : lastVolume.current)}
-        title={volume ? 'Mute' : 'Unmute'}
-        aria-label={volume ? 'Mute' : 'Unmute'}
+        title={t(volume ? 'Mute' : 'Unmute')}
+        aria-label={t(volume ? 'Mute' : 'Unmute')}
       >
         {volume === 0 ? <VolumeX /> : volume < 50 ? <Volume1 /> : <Volume2 />}
       </button>
       <input
         className="cp-range"
         type="range"
-        aria-label="Volume"
+        aria-label={t('Volume')}
         value={volume}
         min={0}
         max={100}
@@ -1646,15 +1662,17 @@ export default function Player(props: PlayerProps) {
           {expanded && <PartLabel part={labelPart} players={players} />}
           {expanded && (
             <span role="status" className="cp-feedback-receipt">
-              {feedbackReceipt}
+              {receipt}
             </span>
           )}
           {!feedbackReceipt &&
             (failure
-              ? failure + ' · Retry'
+              ? failureMessage + ' · ' + t('Retry')
               : loading
-                ? 'Loading audio…'
-                : warning || song.artist)}
+                ? t('Loading audio…')
+                : warning
+                  ? t(warning)
+                  : song.artist)}
         </span>
       </span>
     </>
@@ -1662,8 +1680,8 @@ export default function Player(props: PlayerProps) {
   const like = (
     <button
       className="cp-icon cp-like"
-      aria-label={song.liked ? 'Unlike song' : 'Like song'}
-      title={song.liked ? 'Unlike' : 'Like'}
+      aria-label={t(song.liked ? 'Unlike song' : 'Like song')}
+      title={t(song.liked ? 'Unlike' : 'Like')}
       aria-pressed={song.liked}
       onClick={() => onLike(song)}
     >
@@ -1677,11 +1695,11 @@ export default function Player(props: PlayerProps) {
       onClick={queueOpen ? props.onCloseQueue : onQueue}
       aria-expanded={props.queueVisible ?? queueOpen}
       aria-controls={queueOpen ? 'cp-queue-tray' : undefined}
-      aria-label="Play queue"
-      title="Play queue"
+      aria-label={t('Play queue')}
+      title={t('Play queue')}
     >
       <ListMusic />
-      {expanded && <span>Queue</span>}
+      {expanded && <span>{t('Queue')}</span>}
       {!!props.queueCount && (
         <b aria-hidden="true" className="cp-queue-count">
           {props.queueCount}
@@ -1696,13 +1714,13 @@ export default function Player(props: PlayerProps) {
   )
   if (!expanded && !props.layout)
     return (
-      <div className="cp-root cp-mini" role="region" aria-label="Now playing">
+      <div className="cp-root cp-mini" role="region" aria-label={t('Now playing')}>
         {seekBar}
         <div className="cp-track">
           <button
             className="cp-info"
             onClick={() => onExpand(true)}
-            title="Open karaoke player"
+            title={t('Open karaoke player')}
           >
             {identity}
           </button>
@@ -1723,11 +1741,11 @@ export default function Player(props: PlayerProps) {
           {queue}
           <button
             className="cp-pop"
-            aria-label="Open karaoke player"
+            aria-label={t('Open karaoke player')}
             onClick={() => onExpand(true)}
           >
             <Mic2 />
-            <span>Sing</span>
+            <span>{t('Sing')}</span>
             <ChevronUp />
           </button>
         </div>
@@ -1737,7 +1755,7 @@ export default function Player(props: PlayerProps) {
   const editLyrics = librarian() && details?.id === song.id && (
     <button type="button" className="cp-edit" onClick={() => openDock('editor')}>
       <FilePenLine size={16} aria-hidden="true" />
-      {lyrics.length ? 'Edit lyrics' : 'Add timed lyrics'}
+      {t(lyrics.length ? 'Edit lyrics' : 'Add timed lyrics')}
     </button>
   )
   const visibleChannels = channels.filter(({ index }) => index < engine.buffers.length)
@@ -1749,32 +1767,38 @@ export default function Player(props: PlayerProps) {
   }
   const levelsPanel = canMix ? (
     <>
-      <div className="cp-presets" role="group" aria-label="Mix presets">
-        {Object.entries(presets).map(([name, { Icon, levels }]) => (
-          <button
-            key={name}
-            type="button"
-            aria-label={name}
-            title={name}
-            onClick={() => adjustLevels(levels)}
-            aria-pressed={
-              !part &&
-              solo < 0 &&
-              visibleChannels.every(({ index }) => levels[index] === mix[index])
-            }
-          >
-            <Icon size={19} aria-hidden="true" />
-          </button>
-        ))}
+      <div className="cp-presets" role="group" aria-label={t('Mix presets')}>
+        {(Object.keys(presets) as (keyof typeof presets)[]).map((name) => {
+          const { Icon, levels } = presets[name]
+          return (
+            <button
+              key={name}
+              type="button"
+              aria-label={t(name)}
+              title={t(name)}
+              onClick={() => adjustLevels(levels)}
+              aria-pressed={
+                !part &&
+                solo < 0 &&
+                visibleChannels.every(({ index }) => levels[index] === mix[index])
+              }
+            >
+              <Icon size={19} aria-hidden="true" />
+            </button>
+          )
+        })}
       </div>
       {part && (
         <button className="cp-part-exit" onClick={() => setPart(null)}>
-          {part.mode === 'sing' ? 'Singing' : 'Solo'} part {part.singer} · Reset{' '}
+          {t(part.mode === 'sing' ? 'Singing part {number} · Reset' : 'Solo part {number} · Reset', {
+            number: part.singer,
+          })}{' '}
           <X size={13} />
         </button>
       )}
       {visibleChannels.map((channel) => {
         const { index: i, name, color, Icon } = channel
+        const soloLabel = t('Solo {channel}', { channel: t(name).toLowerCase() })
         return (
           <div
             className={'cp-stem' + (solo >= 0 && solo !== i ? ' cp-dim' : '')}
@@ -1784,9 +1808,9 @@ export default function Player(props: PlayerProps) {
             <button
               type="button"
               className="cp-isolate"
-              title={solo === i ? 'Exit solo' : 'Solo ' + name.toLowerCase()}
+              title={solo === i ? t('Exit solo') : soloLabel}
               aria-pressed={solo === i}
-              aria-label={'Solo ' + name.toLowerCase()}
+              aria-label={soloLabel}
               onClick={() => {
                 setPart(null)
                 setSolo(solo === i ? -1 : i)
@@ -1802,8 +1826,8 @@ export default function Player(props: PlayerProps) {
   ) : (
     <p className="cp-message">
       {loading
-        ? 'Preparing audio…'
-        : failure || 'This song has one audio track. Vocal controls need separated audio.'}
+        ? t('Preparing audio…')
+        : failureMessage || t('This song has one audio track. Vocal controls need separated audio.')}
     </p>
   )
   const leadParts = parts && (
@@ -1831,46 +1855,45 @@ export default function Player(props: PlayerProps) {
         <div className="cp-between cp-timing">
           <span className="cp-tool-label">
             <Captions size={16} aria-hidden="true" />
-            Lyric timing
+            {t('Lyric timing')}
           </span>
-          <div className="cp-compare" role="group" aria-label="Compare lyric timing">
+          <div className="cp-compare" role="group" aria-label={t('Compare lyric timing')}>
             <button aria-pressed={!catalogPreview} onClick={() => setCatalogPreview(false)}>
               <AudioLines size={15} aria-hidden="true" />
-              Aligned
+              {t('Aligned')}
             </button>
             <button aria-pressed={catalogPreview} onClick={() => setCatalogPreview(true)}>
               <Library size={15} aria-hidden="true" />
-              Catalog
+              {t('Catalog')}
             </button>
           </div>
         </div>
       )}
       {details?.lyricsDraft && (
         <span style={{ color: 'var(--active)' }}>
-          Draft lyrics · Check timing and words
+          {t('Draft lyrics · Check timing and words')}
         </span>
       )}
       {!!lyrics.length && (
         <div className="cp-between">
           <span className="cp-tool-label">
             <Clock3 size={16} aria-hidden="true" />
-            Lyric delay
+            {t('Lyric delay')}
           </span>
           <div className="cp-stepper">
             <button
-              title="Earlier by 0.1s"
-              aria-label="Show lyrics earlier"
+              title={t('Earlier by 0.1s')}
+              aria-label={t('Show lyrics earlier')}
               onClick={() => adjustDelay(delay - 0.1)}
             >
               <Minus size={14} />
             </button>
-            <button title="Reset delay" onClick={() => adjustDelay(0)}>
-              {delay > 0 ? '+' : ''}
-              {delay.toFixed(1)}s
+            <button title={t('Reset delay')} onClick={() => adjustDelay(0)}>
+              {t('{value}s', { value: delayText })}
             </button>
             <button
-              title="Later by 0.1s"
-              aria-label="Show lyrics later"
+              title={t('Later by 0.1s')}
+              aria-label={t('Show lyrics later')}
               onClick={() => adjustDelay(delay + 0.1)}
             >
               <Plus size={14} />
@@ -1881,12 +1904,12 @@ export default function Player(props: PlayerProps) {
     </div>
   )
   const mixerPanel = (
-    <aside className="cp-mix" aria-label="Vocal mix">
+    <aside className="cp-mix" aria-label={t('Vocal mix')}>
       <div className="cp-between">
         <h3>
-          <SlidersHorizontal size={17} /> Vocal mix
+          <SlidersHorizontal size={17} /> {t('Vocal mix')}
         </h3>
-        <button className="cp-icon" aria-label="Close mixer" onClick={() => openDock(null)}>
+        <button className="cp-icon" aria-label={t('Close mixer')} onClick={() => openDock(null)}>
           <X />
         </button>
       </div>
@@ -1898,10 +1921,10 @@ export default function Player(props: PlayerProps) {
   const lyricView = failure ? (
     <div className="cp-empty">
       <AlertCircle size={34} />
-      <h3>{failure}</h3>
+      <h3>{failureMessage}</h3>
       <button className="cp-edit" onClick={toggle}>
         <RotateCcw size={16} />
-        Retry
+        {t('Retry')}
       </button>
     </div>
   ) : details?.id !== song.id ? (
@@ -1947,15 +1970,15 @@ export default function Player(props: PlayerProps) {
         <aside
           id="cp-playlist-dock"
           className="cp-mix cp-dock-top cp-playlist-dock"
-          aria-label="Save to playlist"
+          aria-label={t('Save to playlist')}
         >
           <div className="cp-between">
             <h3>
-              <BookmarkPlus size={17} /> Save to playlist
+              <BookmarkPlus size={17} /> {t('Save to playlist')}
             </h3>
             <button
               className="cp-icon"
-              aria-label="Close playlist picker"
+              aria-label={t('Close playlist picker')}
               onClick={() => openDock(null)}
             >
               <X />
@@ -1968,7 +1991,7 @@ export default function Player(props: PlayerProps) {
         <aside
           className="cp-mix cp-dock-top cp-device-dock"
           ref={setDeviceOutlet}
-          aria-label="Audio devices"
+          aria-label={t('Audio devices')}
         />
       )}
       {active === 'queue' && (
@@ -1977,22 +2000,22 @@ export default function Player(props: PlayerProps) {
           tabIndex={-1}
           className="cp-queue-tray"
           id="cp-queue-tray"
-          aria-label="Play queue"
+          aria-label={t('Play queue')}
         >
           {props.queuePanel}
         </aside>
       )}
       {active === 'feedback' && (
-        <aside className="cp-mix cp-dock-top cp-feedback-dock" aria-label="Song feedback">
+        <aside className="cp-mix cp-dock-top cp-feedback-dock" aria-label={t('Song feedback')}>
           <div className="cp-between">
             <h3>
               <ThumbsDown size={17} />
-              Feedback
+              {t('Feedback')}
             </h3>
             {editLyrics}
             <button
               className="cp-icon"
-              aria-label="Close feedback"
+              aria-label={t('Close feedback')}
               onClick={() => openDock(null)}
             >
               <X />
@@ -2075,7 +2098,7 @@ export default function Player(props: PlayerProps) {
           seek: seekBar,
           clock: songInfo,
           identity,
-          receipt: feedbackReceipt,
+          receipt,
         })}
       </div>
     )
@@ -2086,7 +2109,7 @@ export default function Player(props: PlayerProps) {
       role="dialog"
       aria-modal="true"
       tabIndex={-1}
-      aria-label="Karaoke player"
+      aria-label={t('Karaoke player')}
       ref={area}
     >
       <AmbientCover src={props.theme.background} />
@@ -2094,8 +2117,8 @@ export default function Player(props: PlayerProps) {
         <div className="cp-track">
           <button
             className="cp-icon cp-close"
-            aria-label="Minimize player"
-            title="Minimize player"
+            aria-label={t('Minimize player')}
+            title={t('Minimize player')}
             onClick={shrink}
           >
             <ChevronDown />
@@ -2105,22 +2128,22 @@ export default function Player(props: PlayerProps) {
           {canSave && (
             <button
               className="cp-icon cp-playlist"
-              title="Save to playlist"
-              aria-label="Save to playlist"
+              title={t('Save to playlist')}
+              aria-label={t('Save to playlist')}
               aria-expanded={active === 'playlists'}
               aria-controls={active === 'playlists' ? 'cp-playlist-dock' : undefined}
               onClick={() => openDock('playlists')}
             >
               {inPlaylist ? <BookmarkCheck /> : <BookmarkPlus />}
-              <span>{inPlaylist ? 'Saved' : 'Save'}</span>
+              <span>{t(inPlaylist ? 'Saved' : 'Save')}</span>
             </button>
           )}
         </div>
         <div className="cp-actions">
           <button
             className="cp-icon cp-good"
-            title={feedbackReceipt === 'Rating saved' ? feedbackReceipt : 'Good'}
-            aria-label="Good"
+            title={feedbackReceipt === 'Rating saved' ? receipt : t('Good')}
+            aria-label={t('Good')}
             aria-busy={ratingSong === id}
             disabled={ratingSong === id || feedbackReceipt === 'Rating saved'}
             onClick={goodFeedback}
@@ -2135,8 +2158,8 @@ export default function Player(props: PlayerProps) {
           </button>
           <button
             className="cp-icon cp-feedback"
-            title="Report a problem"
-            aria-label="Report a problem"
+            title={t('Report a problem')}
+            aria-label={t('Report a problem')}
             aria-expanded={active === 'feedback'}
             onClick={() => openDock('feedback')}
           >
@@ -2146,8 +2169,8 @@ export default function Player(props: PlayerProps) {
           {document.fullscreenEnabled && (
             <button
               className="cp-icon cp-fs"
-              aria-label="Fullscreen"
-              title="Fullscreen"
+              aria-label={t('Fullscreen')}
+              title={t('Fullscreen')}
               onClick={() =>
                 void (
                   fullscreen
@@ -2197,13 +2220,13 @@ export default function Player(props: PlayerProps) {
             {queue}
             <button
               className="cp-icon cp-toggle"
-              title="Vocal mixer"
-              aria-label="Vocal mixer"
+              title={t('Vocal mixer')}
+              aria-label={t('Vocal mixer')}
               aria-pressed={active === 'mixer'}
               onClick={() => openDock('mixer')}
             >
               <SlidersHorizontal />
-              <span>Mix</span>
+              <span>{t('Mix')}</span>
             </button>
           </div>
         </div>

@@ -20,6 +20,8 @@ On a fresh Mac, follow [Install from source](#install-from-source) first. After 
 6. Use **Audio devices** to select and test the microphone and speakers. The microphone stays off until you test or enable it. A test shows input level silently. For monitoring, wear headphones and switch on **Use mic while singing**. Leaving the player or switching tabs stops the mic. Speaker selection depends on [browser support](https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/setSinkId). Use the system output settings if the browser lacks a picker.
 7. Click **Recording credits** at the bottom right of the stage to see the song, artist, source links, lyric providers, local models and available license details. On small screens, tap the row of icons. Icons are bundled with Pjevo so viewing credits works offline.
 
+Under **App language** (**Jezik aplikacije**) in the sidebar, choose **English**, **Hrvatski**, or **Automatic** (**Automatski**). On a phone, open the menu first. Automatic uses the first supported language in your browser’s preference list and falls back to English. A manual choice is saved in this browser and applies across its open Pjevo tabs. You can switch while music plays. Song titles, lyrics, and playlist names stay as written.
+
 Pjevo gives each page, search, artist selection, song, queue tab and player panel its own local URL. Use Back and Forward to navigate. For example, [Explore Queen](http://127.0.0.1:4787/explore?artist=Queen) keeps the selection and [Requests](http://127.0.0.1:4787/requests) goes directly to job progress. Song links use the recording ID in this library. A new tab opens without automatically starting music.
 
 Refresh the same tab to return to the saved playback position. A paused track stays paused. If the browser allows audio, a playing track continues after its audio loads. Otherwise, press **Play** to continue. Only the current tab stores the playback position. Refreshing never enables a microphone.
@@ -261,6 +263,7 @@ cd web
 npm run build
 npm install --no-save --package-lock=false playwright@1.62.1
 npx playwright install chromium webkit
+node e2e/language.mjs
 node e2e/nav-resume.mjs
 node e2e/mix-sliders.mjs
 node e2e/search-popularity.mjs

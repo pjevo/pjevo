@@ -1,3 +1,4 @@
+import { t } from './i18n.ts'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeftRight, Check } from 'lucide-react'
 import { api } from './api'
@@ -35,7 +36,7 @@ function Labels({ setup }: { setup: PlayerSetup }) {
   const summary = groups
     .map(
       ({ name, parts }) =>
-        name + ' · ' + (parts.length > 1 ? 'Parts ' : 'Part ') + parts.join(', '),
+        name + ' · ' + t(parts.length > 1 ? 'Parts' : 'Part') + ' ' + parts.join(', '),
     )
     .join(' / ')
   return (
@@ -117,20 +118,20 @@ export function UpcomingPlayers({ song }: { song: Song }) {
   }
   return (
     <div className="sq-assignment" ref={anchor}>
-      {matching && <small>Matching parts…</small>}
+      {matching && <small>{t('Matching parts…')}</small>}
       {setup && (
         <>
           <Labels setup={setup} />
           <button
             type="button"
             className="sq-swap"
-            title="Swap parts for this song"
-            aria-label={'Swap parts for ' + song.title}
+            title={t('Swap parts for this song')}
+            aria-label={t('Swap parts for {title}', { title: song.title })}
             onClick={swap}
           >
             {swapped ? <Check size={16} /> : <ArrowLeftRight size={16} />}
             <span className="sq-announcement" role="status">
-              {swapped ? 'Parts swapped for ' + song.title : ''}
+              {swapped ? t('Parts swapped for {title}', { title: song.title }) : ''}
             </span>
           </button>
         </>

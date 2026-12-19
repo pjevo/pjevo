@@ -1,3 +1,4 @@
+import { t, tIfKnown } from './i18n.ts'
 import { useEffect, useRef, useState } from 'react'
 import { Check, Crosshair, Pause, Play, X } from 'lucide-react'
 import { accountHeaders } from './account'
@@ -227,37 +228,37 @@ function ReviewPlayer({ player }: { player: Audition }) {
     setTime(at)
     setSeek((n) => n + 1)
   }
-  if (!data) return <small role="status">{error || 'Loading report…'}</small>
+  if (!data) return <small role="status">{tIfKnown(error) || t('Loading report…')}</small>
   const line = version?.lyrics.findLast((l) => l.start <= time)
   const singer = version?.singers?.segments.find(
     (s) => s.start <= time && time < s.end,
   )?.singer
   return (
-    <section className="ac-audition" aria-label="Report preview">
-      <div className="ac-versions" role="group" aria-label="Compare versions">
+    <section className="ac-audition" aria-label={t('Report preview')}>
+      <div className="ac-versions" role="group" aria-label={t('Compare versions')}>
         <button aria-pressed={!fixed} onClick={() => setFixed(false)}>
-          Original
+          {t('Original')}
         </button>
         <button aria-pressed={fixed} disabled={!data.fixed} onClick={() => setFixed(true)}>
-          Fixed
+          {t('Fixed')}
         </button>
       </div>
       <div className="ac-row">
-        <small role="status">{repairTitles[data.status] ?? 'No fix available'}</small>
+        <small role="status">{t(repairTitles[data.status] ?? 'No fix available')}</small>
         {Object.keys(mixes).length > 1 && (
           <select
-            aria-label="Preview mix"
+            aria-label={t('Preview mix')}
             value={mix}
             onChange={(e) => setMode(e.target.value)}
           >
             {Object.keys(mixes).map((m) => (
-              <option key={m}>{m}</option>
+              <option key={m} value={m}>{tIfKnown(m)}</option>
             ))}
           </select>
         )}
       </div>
       <div className="ac-line">
-        {singer && <b style={{ color: partColor(singer) }}>Part {singer} · </b>}
+        {singer && <b style={{ color: partColor(singer) }}>{t('Part {number}', { number: singer })} · </b>}
         {line && time <= line.end ? (
           line.words?.length ? (
             line.words.map((w, index) => (
@@ -269,7 +270,7 @@ function ReviewPlayer({ player }: { player: Audition }) {
             line.text
           )
         ) : (
-          <small>{version?.lyrics.length ? 'Instrumental' : 'No timed lyrics'}</small>
+          <small>{version?.lyrics.length ? t('Instrumental') : t('No timed lyrics')}</small>
         )}
       </div>
       <input
@@ -278,14 +279,14 @@ function ReviewPlayer({ player }: { player: Audition }) {
         max={duration}
         step="0.01"
         value={time}
-        aria-label="Preview position"
+        aria-label={t('Preview position')}
         aria-valuetext={timeLabel(time)}
         onChange={(e) => jump(+e.target.value)}
       />
       <div className="ac-row">
         <button
           className="ac-main"
-          aria-label={playing ? 'Pause preview' : 'Play preview'}
+          aria-label={playing ? t('Pause preview') : t('Play preview')}
           onClick={() => (playing ? setPlaying(false) : resume())}
         >
           {playing ? (
@@ -295,11 +296,11 @@ function ReviewPlayer({ player }: { player: Audition }) {
           )}
         </button>
         <small>
-          {playing && loading ? 'Loading…' : timeLabel(time) + ' / ' + timeLabel(duration)}
+          {playing && loading ? t('Loading…') : timeLabel(time) + ' / ' + timeLabel(duration)}
         </small>
         <button
-          title="Replay from report"
-          aria-label="Replay from report"
+          title={t('Replay from report')}
+          aria-label={t('Replay from report')}
           onClick={() => {
             jump(marker)
             resume()
@@ -309,7 +310,7 @@ function ReviewPlayer({ player }: { player: Audition }) {
           {timeLabel(marker)}
         </button>
       </div>
-      {error && <small role="alert">{error}</small>}
+      {error && <small role="alert">{tIfKnown(error)}</small>}
     </section>
   )
 }
@@ -322,14 +323,14 @@ export function ReviewReports({
   review: (id: string, approve: boolean) => void
 }) {
   const [player, setPlayer] = useState<Audition>()
-  if (!issues?.length) return <small>No reports yet</small>
+  if (!issues?.length) return <small>{t('No reports yet')}</small>
   return (
     <>
       {issues.map((i) => (
         <article className="ac-issue" key={i.id}>
-          <strong>{i.title || 'Song unavailable'}</strong>
+          <strong>{i.title || t('Song unavailable')}</strong>
           <small>
-            {reasonLabels[i.reason] ?? i.reason} · {timeLabel(i.position ?? 0)}
+            {reasonLabels[i.reason] ? t(reasonLabels[i.reason]) : i.reason} · {timeLabel(i.position ?? 0)}
           </small>
           {i.note && <p>{i.note}</p>}
           {player?.issue.id === i.id ? (
@@ -340,18 +341,19 @@ export function ReviewReports({
               disabled={!i.title || !i.repair}
               onClick={() => setPlayer(new Audition(i))}
             >
-              <Play size={14} fill="currentColor" /> Play at {timeLabel(i.position ?? 0)}
-              <small>{i.repair ? repairTitles[i.repair] : 'Unavailable'}</small>
+              <Play size={14} fill="currentColor" />{' '}
+              {t('Play at {time}', { time: timeLabel(i.position ?? 0) })}
+              <small>{i.repair ? t(repairTitles[i.repair]) : t('Unavailable')}</small>
             </button>
           )}
           <div className="ac-row ac-decide">
             <button onClick={() => review(i.id, true)}>
               <Check size={15} />
-              Approve
+              {t('Approve')}
             </button>
             <button onClick={() => review(i.id, false)}>
               <X size={15} />
-              Reject
+              {t('Reject')}
             </button>
           </div>
         </article>

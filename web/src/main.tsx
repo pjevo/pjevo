@@ -1,5 +1,16 @@
 // Migrate before importing any module that reads preferences at startup.
 import './migrateStorage'
+import {
+  initLanguage,
+  languages,
+  plural,
+  setLanguagePreference,
+  t,
+  tIfKnown,
+  useLanguage,
+  useLanguageSettings,
+  type MessageKey,
+} from './i18n.ts'
 import { bootstrap, price } from './account'
 import { AccountButton } from './AccountButton'
 import { readyToPlay } from './creditPlay'
@@ -40,6 +51,7 @@ import {
   LoaderCircle,
   SquarePlay,
   Menu,
+  Languages,
 } from 'lucide-react'
 import Player, { type PlayerLayout } from './Player'
 import Requests from './Requests'
@@ -51,7 +63,7 @@ import { readPlayback } from './playbackResume'
 import { useNavigation } from './useNavigation'
 import type { PlayerSetup } from './players'
 import { useCoverTheme } from './CoverTheme'
-import { Preparation, estimate, queueStatus } from './Preparation'
+import { Preparation, estimate, queueStatus, stageLabel } from './Preparation'
 import {
   api,
   send,
@@ -93,6 +105,31 @@ const tabs = [
   ['Recently played', History],
   ['Crno-bijeli svijet', ListMusic],
 ] as const
+function pageTitle(page: Page) {
+  return page === 'Crno-bijeli svijet' ? page : t(page)
+}
+
+function LanguagePicker() {
+  const { language, preference } = useLanguageSettings()
+  return (
+    <label className="navBtn languagePicker">
+      <Languages aria-hidden="true" />
+      <span>
+        {t('App language')}
+        {preference === 'auto' && <span aria-hidden="true"> · {language.toUpperCase()}</span>}
+      </span>
+      <select value={preference} onChange={(e) => setLanguagePreference(e.target.value)}>
+        <option value="auto" title={t('Use browser language')}>
+          {t('Automatic')}
+        </option>
+        {Object.entries(languages).map(([code, name]) => (
+          <option key={code} value={code} lang={code}>{name}</option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
 export function Cover({ item }: { item: { title: string; cover: string | null } }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => setFailed(false), [item.cover])
@@ -145,14 +182,14 @@ function Shelf({
         </button>
         <div className="flex">
           <button
-            aria-label={'Scroll ' + title + ' left'}
+            aria-label={t('Scroll {title} left', { title })}
             className="circle"
             onClick={() => move(-1)}
           >
             <ChevronLeft />
           </button>
           <button
-            aria-label={'Scroll ' + title + ' right'}
+            aria-label={t('Scroll {title} right', { title })}
             className="circle"
             onClick={() => move(1)}
           >
@@ -202,6 +239,7 @@ export type LibraryLayout = (parts: {
 }) => ReactNode
 
 function App({layout}: {layout?: LibraryLayout}) {
+  const language = useLanguage()
   const [catalog, setCatalog] = useState<Provider>({ mode: 'disabled' })
   const [hosted, setHosted] = useState(false)
   const localOnly = catalog.mode === 'disabled'
@@ -233,8 +271,9 @@ function App({layout}: {layout?: LibraryLayout}) {
   if (started.current === undefined)
     started.current = resume?.played ? resume.id : getStore('started', null)
   const [astra, setAstra] = useState(false)
-  const [toast, setToast] = useState(''),
-    [hero, setHero] = useState(0)
+  const [notification, setNotification] = useState<MessageKey | (() => string)>()
+  const toast = typeof notification === 'function' ? notification() : notification ? t(notification) : ''
+  const [hero, setHero] = useState(0)
   const [repairs, setRepairs] = useState<Repair[]>([])
   const [repairPlay, setRepairPlay] = useState(0)
   const [elapsed, setElapsed] = useState(0)
@@ -261,10 +300,12 @@ function App({layout}: {layout?: LibraryLayout}) {
   const input = useRef<HTMLInputElement>(null),
     notice = useRef<number>(0),
     fetchNo = useRef(0)
-  const notify = (message: string) => {
+  // Keep the source message until the toast expires so a live language change
+  // can also update a pending notification.
+  const notify = (message: MessageKey | (() => string)) => {
     clearTimeout(notice.current)
-    setToast(message)
-    notice.current = window.setTimeout(() => setToast(''), 3600)
+    setNotification(() => message)
+    notice.current = window.setTimeout(() => setNotification(undefined), 3600)
   }
   async function refresh() {
     const i = ++fetchNo.current
@@ -339,9 +380,11 @@ function App({layout}: {layout?: LibraryLayout}) {
   const playlistName = library.playlists.find((p) => p.id === route.playlist)?.name
   useEffect(() => {
     setDrawer(false)
-    const title = linked?.title || (q ? 'Search' : (playlistName ?? page))
-    document.title = (route.queue ? 'Queue · ' : '') + title + ' · Pjevo'
-  }, [route, linked?.title, playlistName])
+  }, [route])
+  useEffect(() => {
+    const title = linked?.title || (q ? t('Search') : (playlistName ?? pageTitle(page)))
+    document.title = (route.queue ? t('Queue') + ' · ' : '') + title + ' · Pjevo'
+  }, [route, linked?.title, playlistName, language])
   const byId = (id: string) => ready.find((s) => s.id === id)
   const queuedSongs = queue
     .map((id) => songs.find((s) => s.id === id))
@@ -368,7 +411,7 @@ function App({layout}: {layout?: LibraryLayout}) {
   const previousPreparations = useRef(new Set<string>())
   useEffect(() => {
     const finished = ready.find((s) => previousPreparations.current.has(s.id))
-    if (finished) notify(finished.title + ' is ready to sing')
+    if (finished) notify(() => t('{title} is ready to sing', { title: finished.title }))
     previousPreparations.current = preparing
   }, [songs])
   function queueRequest(s: Song) {
@@ -610,7 +653,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     setCurrent(s.id)
     setToken((v) => v + 1)
     showSong(s.id, show)
-    setToast('')
+    setNotification(undefined)
   }
   function play(s: Song, show = true, replay = false, order = snapshot()) {
     if (!readyToPlay()) return
@@ -664,7 +707,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       return
     }
     updateQueue([...ids, s.id], 'add', s.id)
-    notify(s.title + ' added to queue')
+    notify(() => t('{title} added to queue', { title: s.title }))
   }
   function appendPlaylist(ids: string[]) {
     const current = snapshot()
@@ -673,14 +716,14 @@ function App({layout}: {layout?: LibraryLayout}) {
     if (current.length + extra.length > 1000)
       return notify('Make room in Up next before adding this playlist.')
     updateQueue([...current, ...extra], 'add', extra.at(-1))
-    notify(`Added ${extra.length} ${extra.length === 1 ? 'song' : 'songs'} to the queue`)
+    notify(() => plural(extra.length, 'Added {count} song to the queue', 'Added {count} songs to the queue'))
   }
   async function like(s: Song) {
     try {
       await send('songs/' + s.id, { liked: !s.liked }, 'PATCH')
       await refresh()
     } catch (e) {
-      notify((e as Error).message)
+      notify(() => tIfKnown((e as Error).message))
     }
   }
   function played(id: string) {
@@ -755,10 +798,12 @@ function App({layout}: {layout?: LibraryLayout}) {
       if (saved.status === 'ready') enqueue(saved)
       else if (saved.status === 'processing') {
         queueRequest(saved)
-        notify(saved.title + ' added to the play queue')
+        notify(() => t('{title} added to the play queue', { title: saved.title }))
       } else
         notify(
-          saved.status === 'requested' ? 'Saved for later' : 'Could not prepare ' + saved.title,
+          saved.status === 'requested'
+            ? 'Saved for later'
+            : () => t('Could not prepare {title}', { title: saved.title }),
         )
       void refresh()
     })
@@ -767,7 +812,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       await commit
     } catch (e) {
       const problem = e instanceof Error ? e.message : 'Could not request this song.'
-      notify(problem)
+      notify(() => tIfKnown(problem))
       if (fromQueue) return problem
     } finally {
       pending.current.delete(id)
@@ -792,7 +837,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         className="record"
         key={s.id}
         onClick={() => play(s)}
-        aria-label={'Sing ' + s.title}
+        aria-label={t('Sing {title}', { title: s.title })}
         aria-current={on || undefined}
       >
         <div className="tileArt">
@@ -836,41 +881,41 @@ function App({layout}: {layout?: LibraryLayout}) {
           <div className="repairInfo">
             <b className={'repairState ' + job.status}>
               <Wrench size={14} />
-              {job.status === 'processing' ? 'Repair in progress' : repairTitles[job.status]}
+              {job.status === 'processing' ? t('Repair in progress') : t(repairTitles[job.status])}
             </b>
-            <small>{job.reasons.map((key) => reasonLabels[key] ?? key).join(' · ')}</small>
+            <small>{job.reasons.map((key) => reasonLabels[key] ? t(reasonLabels[key]) : key).join(' · ')}</small>
           </div>
         ) : canPlay && (!s.hasLyrics || s.lyricsDraft) ? (
-          <span className="songMeta quiet">{s.hasLyrics ? 'Draft lyrics' : 'No lyrics'}</span>
+          <span className="songMeta quiet">{s.hasLyrics ? t('Draft lyrics') : t('No lyrics')}</span>
         ) : null}
         {job?.status === 'applied' ? (
           <button
             className="btn compact primary repairAction"
-            aria-label={'Try fixed song ' + s.title}
+            aria-label={t('Try fixed song {title}', { title: s.title })}
             onClick={() => tryFix(s)}
           >
             <Play fill="currentColor" />
-            Try fix
+            {t('Try fix')}
           </button>
         ) : (
           job && (
             <button className="btn compact repairAction" onClick={details}>
-              View
+              {t('View')}
             </button>
           )
         )}
         {playlistSupport && canSave && !job && (
           <button
             className="icon"
-            title="Save to playlist"
-            aria-label={'Save to playlist · ' + s.title}
+            title={t('Save to playlist')}
+            aria-label={t('Save to playlist · {title}', { title: s.title })}
             onClick={() => open({ type: 'playlists', song: s })}
           >
             {library.savedIds.has(s.id) ? <BookmarkCheck /> : <BookmarkPlus />}
           </button>
         )}
         <button
-          aria-label={s.liked ? 'Unlike ' + s.title : 'Like ' + s.title}
+          aria-label={s.liked ? t('Unlike {title}', { title: s.title }) : t('Like {title}', { title: s.title })}
           className={'icon heart ' + (s.liked ? 'lime' : '')}
           onClick={() => like(s)}
         >
@@ -878,8 +923,8 @@ function App({layout}: {layout?: LibraryLayout}) {
         </button>
         <button
           className="icon"
-          title="Add to queue"
-          aria-label={'Queue ' + s.title}
+          title={t('Add to queue')}
+          aria-label={t('Queue {title}', { title: s.title })}
           disabled={!canSave}
           onClick={() => enqueue(s)}
         >
@@ -887,7 +932,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         </button>
         <span className="time">{runtime(s.duration)}</span>
         {(!job || job.status === 'applied') && (
-          <button aria-label={'More for ' + s.title} className="icon" onClick={details}>
+          <button aria-label={t('More for {title}', { title: s.title })} className="icon" onClick={details}>
             <Ellipsis />
           </button>
         )}
@@ -933,13 +978,13 @@ function App({layout}: {layout?: LibraryLayout}) {
         <button
           className={'btn compact' + (isLink && !found ? ' primary' : '')}
           title={
-            attach ? 'Choose audio you own or can process' : found
+            attach ? t('Choose audio you own or can process') : found
               ? found.retry
                 ? estimate(found)
                 : undefined
               : r.catalogSource === 'video'
-                ? 'Download audio only and prepare this recording locally'
-                : 'Download and prepare this recording locally'
+                ? t('Download audio only and prepare this recording locally')
+                : t('Download and prepare this recording locally')
           }
           disabled={submitting || !loaded || (!canJoin && found?.status === 'processing')}
           aria-busy={submitting}
@@ -960,22 +1005,22 @@ function App({layout}: {layout?: LibraryLayout}) {
           )}
           <span aria-live="polite">
             {submitting
-              ? attach ? 'Uploading…' : 'Requesting…'
+              ? attach ? t('Uploading…') : t('Requesting…')
               : found?.status === 'ready'
-                ? 'Sing'
+                ? t('Sing')
                 : canJoin
-                  ? 'Add to queue'
+                  ? t('Add to queue')
                   : found?.status === 'processing'
                     ? found.retry
-                      ? 'Waiting'
-                      : 'Processing'
+                      ? t('Waiting')
+                      : t('Processing')
                     : attach
-                      ? 'Attach audio'
+                      ? t('Attach audio')
                       : found?.status === 'failed'
-                        ? 'Retry'
+                        ? t('Retry')
                         : found
-                          ? 'Retrieve'
-                          : 'Request'}
+                          ? t('Retrieve')
+                          : t('Request')}
             {!submitting &&
               !canJoin &&
               found?.status !== 'processing' &&
@@ -991,7 +1036,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       return (
         <div className="empty">
           <LoaderCircle className="spin" />
-          Loading the global chart…
+          {t('Loading the global chart…')}
         </div>
       )
     return list.length ? (
@@ -999,10 +1044,10 @@ function App({layout}: {layout?: LibraryLayout}) {
     ) : (
       <div className="empty">
         {searchState === 'Searching…' ? <LoaderCircle className="spin" /> : <SquarePlay />}
-        <p>{searchState || 'No suggestions available. Search by song or artist.'}</p>
+        <p>{searchState ? tIfKnown(searchState) : t('No suggestions available. Search by song or artist.')}</p>
         {searchState !== 'Searching…' && (
           <button className="btn" onClick={() => setReload((i) => i + 1)}>
-            Try again
+            {t('Try again')}
           </button>
         )}
       </div>
@@ -1015,19 +1060,19 @@ function App({layout}: {layout?: LibraryLayout}) {
         ? recent
         : [...ready]
   if (sort === 'Title' && page !== 'Recently played')
-    local.sort((a, b) => a.title.localeCompare(b.title))
+    local.sort((a, b) => a.title.localeCompare(b.title, language))
   if (sort === 'Artist' && page !== 'Recently played')
-    local.sort((a, b) => a.artist.localeCompare(b.artist))
+    local.sort((a, b) => a.artist.localeCompare(b.artist, language))
   async function processNext(s: Song) {
     if (s.retry || !s.canPrioritize || prioritizing) return
     setPrioritizing(s.id)
     try {
       await send('songs/' + encodeURIComponent(s.id) + '/prioritize')
-      notify(s.title + ' is next for processing')
+      notify(() => t('{title} is next for processing', { title: s.title }))
     } catch (error) {
       notify(
         error instanceof Error && 'status' in error
-          ? error.message
+          ? () => tIfKnown(error.message)
           : 'Could not change processing order. Please try again.',
       )
     } finally {
@@ -1047,13 +1092,13 @@ function App({layout}: {layout?: LibraryLayout}) {
             <div className="info">
               <strong>{s.title}</strong>
               <Byline track={s} catalog={catalogName(s.externalId, s.catalogSource)} />
-              {s.requestedExternalId && <small>Alternate recording</small>}
+              {s.requestedExternalId && <small>{t('Alternate recording')}</small>}
             </div>
           </button>
           <button
             className="icon"
             onClick={() => open({ type: 'details', song: s })}
-            aria-label="Request details"
+            aria-label={t('Request details')}
           >
             <Ellipsis />
           </button>
@@ -1072,24 +1117,24 @@ function App({layout}: {layout?: LibraryLayout}) {
           <div className="between reqActions">
             <span className={'flex state ' + s.status}>
               <Clock3 />
-              {s.status === 'failed' ? 'Processing failed' : s.stage}
+              {s.status === 'failed' ? t('Processing failed') : stageLabel(s.stage)}
             </span>
             <div className="flex">
               <button className="btn compact" onClick={() => open({ type: 'import', song: s })}>
-                Attach audio
+                {t('Attach audio')}
               </button>
               {(canAcquire(s.externalId, s.catalogSource) || canRetrySource(s)) && (
                 <button
                   className="btn compact light"
                   onClick={() => open({ type: 'acquire', song: s })}
                 >
-                  {s.status === 'failed' ? 'Retry' : 'Retrieve'}
+                  {s.status === 'failed' ? t('Retry') : t('Retrieve')}
                 </button>
               )}
             </div>
           </div>
         )}
-        {s.error && <p className="err">{s.error}</p>}
+        {s.error && <p className="err">{tIfKnown(s.error)}</p>}
       </div>
     )
   }
@@ -1101,7 +1146,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             <div className="spotContent">
               <div className="eyebrow">
                 <MicVocal size={17} />
-                Song spotlight
+                {t('Song spotlight')}
               </div>
               <h1>{feature.title}</h1>
               <div className="artist">
@@ -1111,15 +1156,15 @@ function App({layout}: {layout?: LibraryLayout}) {
               <div className="flex actions">
                 <button className="btn primary" onClick={() => play(feature)}>
                   <Play size={19} fill="currentColor" />
-                  Sing now
+                  {t('Sing now')}
                 </button>
                 <button
                   className="btn glass"
-                  aria-label="Add to queue"
+                  aria-label={t('Add to queue')}
                   onClick={() => enqueue(feature)}
                 >
                   <ListPlus />
-                  Add to queue
+                  {t('Add to queue')}
                 </button>
               </div>
             </div>
@@ -1128,22 +1173,22 @@ function App({layout}: {layout?: LibraryLayout}) {
                 <button
                   key={s.id}
                   onClick={() => setHero(i)}
-                  aria-label={'Spotlight ' + s.title}
+                  aria-label={t('Spotlight {title}', { title: s.title })}
                   className={s.id === feature.id ? 'shown' : ''}
                 />
               ))}
             </div>
           </section>
         ) : (
-          <Empty icon={MicVocal} title="Bring your first song">
-            <p>Import an audio file to create a karaoke mix on this device.</p>
+          <Empty icon={MicVocal} title={t('Bring your first song')}>
+            <p>{t('Import an audio file to create a karaoke mix on this device.')}</p>
             <button className="btn primary" onClick={() => open({ type: 'import' })}>
-              Import music
+              {t('Import music')}
             </button>
           </Empty>
         )}
         {!!ready.length && (
-          <Shelf title="Ready to sing" action={() => go('Songs')}>
+          <Shelf title={t('Ready to sing')} action={() => go('Songs')}>
             {ready.map(art)}
           </Shelf>
         )}
@@ -1155,7 +1200,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       if (knownLink)
         return (
           <>
-            <h1>{knownLink.status === 'ready' ? 'In your library' : 'Your request'}</h1>
+            <h1>{knownLink.status === 'ready' ? t('In your library') : t('Your request')}</h1>
             {knownLink.status === 'ready' ? (
               <div className="linkResult">
                 {online({
@@ -1174,21 +1219,21 @@ function App({layout}: {layout?: LibraryLayout}) {
         )
       if (!links)
         return (
-          <Empty title="Search the library or import audio" icon={HardDrive}>
+          <Empty title={t('Search the library or import audio')} icon={HardDrive}>
             <button className="btn" onClick={() => open({ type: 'import' })}>
-              <FolderUp /> Import audio
+              <FolderUp /> {t('Import audio')}
             </button>
           </Empty>
         )
       if (!validLink)
         return (
-          <Empty title="Paste a song or video link" icon={SquarePlay}>
-            <p>Use an HTTPS link from a connected catalog.</p>
+          <Empty title={t('Paste a song or video link')} icon={SquarePlay}>
+            <p>{t('Use an HTTPS link from a connected catalog.')}</p>
           </Empty>
         )
       return (
         <>
-          <h1>{resolved?.catalogSource === 'video' ? 'Video audio' : 'Song from the catalog'}</h1>
+          <h1>{resolved?.catalogSource === 'video' ? t('Video audio') : t('Song from the catalog')}</h1>
           {resolved ? (
             <>
               <div className="linkResult">{online(resolved)}</div>
@@ -1197,7 +1242,7 @@ function App({layout}: {layout?: LibraryLayout}) {
                 disabled={busy.has(resolved.externalId)}
                 onClick={() => request(resolved, false)}
               >
-                Save request only
+                {t('Save request only')}
               </button>}
             </>
           ) : (
@@ -1209,7 +1254,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     if (searching)
       return (
         <>
-          <h1>Search results</h1>
+          <h1>{t('Search results')}</h1>
           <div className="pills searchFilters">
             {(music || videos) &&
               (['All', 'Library', 'Music catalog', 'Videos'] as const).filter((a) =>
@@ -1221,7 +1266,7 @@ function App({layout}: {layout?: LibraryLayout}) {
                   className={a === scope ? 'chosen' : ''}
                   onClick={() => navigate({ ...route, scope: a })}
                 >
-                  {a}
+                  {t(a)}
                 </button>
               ))}
             <SearchSort
@@ -1231,18 +1276,18 @@ function App({layout}: {layout?: LibraryLayout}) {
           </div>
           {(searchLibrary || scope === 'All') && (
             <>
-              <h2>In your library</h2>
+              <h2>{t('In your library')}</h2>
               {filtered.length ? (
                 filtered.map((song) => row(song))
               ) : (
-                <p className="quiet">No local matches.</p>
+                <p className="quiet">{t('No local matches.')}</p>
               )}
             </>
           )}
           {!searchLibrary && (
             <>
               <h2 className="sectionTitle">
-                {videoSearch ? 'Video audio' : 'Music catalog'}
+                {videoSearch ? t('Video audio') : t('Music catalog')}
               </h2>
               {resultsList(searchOrder(results, route.order, ready))}
             </>
@@ -1285,7 +1330,7 @@ function App({layout}: {layout?: LibraryLayout}) {
           {!!recent.length && (
             <section>
               <button className="titleLink" onClick={() => go('Recently played')}>
-                Recently played
+                {t('Recently played')}
                 <ChevronRight />
               </button>
               {recent.slice(0, 3).map((song) => row(song))}
@@ -1294,13 +1339,13 @@ function App({layout}: {layout?: LibraryLayout}) {
           {explore && (
             <section>
               <button className="titleLink" onClick={() => go('Explore')}>
-                Discover music
+                {t('Discover music')}
                 <ChevronRight />
               </button>
               <div className="discover">{suggested.slice(0, 6).map(online)}</div>
               {!suggested.length && (
                 <button className="btn" onClick={() => go('Explore')}>
-                  Explore the catalog
+                  {t('Explore the catalog')}
                   <ArrowRight />
                 </button>
               )}
@@ -1310,16 +1355,16 @@ function App({layout}: {layout?: LibraryLayout}) {
       )
     if (!explore && page === 'Explore')
       return (
-        <Empty icon={HardDrive} title={hosted ? "Catalog unavailable" : "Offline mode"}>
+        <Empty icon={HardDrive} title={hosted ? t('Catalog unavailable') : t('Offline mode')}>
           <button className="btn" onClick={() => go('Songs')}>
-            View songs
+            {t('View songs')}
           </button>
         </Empty>
       )
     if (page === 'Explore')
       return (
         <>
-          <h1>Explore</h1>
+          <h1>{t('Explore')}</h1>
           <div className="pills">
             {['Suggestions', ...(music || videos ? artists : [])].map((p, i) => (
               <button
@@ -1327,14 +1372,14 @@ function App({layout}: {layout?: LibraryLayout}) {
                 key={p}
                 onClick={() => navigate({ ...route, genre: i ? p : '' })}
               >
-                {p}
+                {i ? p : t('Suggestions')}
               </button>
             ))}
           </div>
-          <h2>{genre || (charts ? 'Global chart' : 'Search by artist')}</h2>
+          <h2>{genre || (charts ? t('Global chart') : t('Search by artist'))}</h2>
           {genre || charts
             ? resultsList(genre ? results : suggested)
-            : <p className="quiet">Choose an artist above or search for a song.</p>}
+            : <p className="quiet">{t('Choose an artist above or search for a song.')}</p>}
         </>
       )
     if (page === 'Requests')
@@ -1348,9 +1393,9 @@ function App({layout}: {layout?: LibraryLayout}) {
           requestRow={requestRow}
           songRow={row}
           empty={
-            <Empty title="No open requests" icon={Inbox}>
+            <Empty title={t('No open requests')} icon={Inbox}>
               <button className="btn" onClick={() => input.current?.focus()}>
-                <Search /> Find a song
+                <Search /> {t('Find a song')}
               </button>
             </Empty>
           }
@@ -1358,17 +1403,17 @@ function App({layout}: {layout?: LibraryLayout}) {
       )
     return (
       <>
-        <h1>{page}</h1>
+        <h1>{pageTitle(page)}</h1>
         <div className="between listActions">
           <span className="quiet">
-            {local.length} {local.length === 1 ? 'song' : 'songs'}
+            {plural(local.length, '{count} song', '{count} songs')}
           </span>
           <div className="flex">
             {page !== 'Recently played' && (
               <label className="sort">
                 <ArrowUpDown size={15} />
                 <select
-                  aria-label="Sort songs"
+                  aria-label={t('Sort songs')}
                   value={sort}
                   onChange={(e) =>
                     navigate({
@@ -1382,8 +1427,8 @@ function App({layout}: {layout?: LibraryLayout}) {
                     })
                   }
                 >
-                  {['Newest', 'Title', 'Artist'].map((o) => (
-                    <option key={o}>{o}</option>
+                  {(['Newest', 'Title', 'Artist'] as const).map((o) => (
+                    <option key={o} value={o}>{t(o)}</option>
                   ))}
                 </select>
               </label>
@@ -1406,7 +1451,7 @@ function App({layout}: {layout?: LibraryLayout}) {
                 }}
               >
                 <Shuffle />
-                Shuffle
+                {t('Shuffle')}
               </button>
             )}
           </div>
@@ -1417,14 +1462,14 @@ function App({layout}: {layout?: LibraryLayout}) {
           <Empty
             title={
               page === 'Liked songs'
-                ? 'Like a song to save it here'
+                ? t('Like a song to save it here')
                 : page === 'Recently played'
-                  ? 'Your listening history will appear here'
-                  : 'Your library is empty'
+                  ? t('Your listening history will appear here')
+                  : t('Your library is empty')
             }
           >
             <button className="btn" onClick={() => go('Home')}>
-              Go home
+              {t('Go home')}
             </button>
           </Empty>
         )}
@@ -1502,18 +1547,18 @@ function App({layout}: {layout?: LibraryLayout}) {
       <Search />
       <input
         placeholder={
-          !links ? 'Search songs and artists' : narrow
-            ? 'Search or paste a song link'
-            : 'Search songs, artists or paste a song link'
+          !links ? t('Search songs and artists') : narrow
+            ? t('Search or paste a song link')
+            : t('Search songs, artists or paste a song link')
         }
         ref={input}
         value={q}
-        aria-label={links ? 'Search songs, artists or paste a song link' : 'Search songs and artists'}
+        aria-label={links ? t('Search songs, artists or paste a song link') : t('Search songs and artists')}
         maxLength={1024}
         onChange={(e) => search(e.target.value)}
       />
       {q ? (
-        <button aria-label="Clear search" onClick={() => search('')}>
+        <button aria-label={t('Clear search')} onClick={() => search('')}>
           <X />
         </button>
       ) : (
@@ -1578,7 +1623,7 @@ function App({layout}: {layout?: LibraryLayout}) {
   const app = (
     <div className={'app ' + (active ? 'hasPlayer' : '')} style={theme.style}>
       {drawer && (
-        <button className="shade" aria-label="Close menu" onClick={() => setDrawer(false)} />
+        <button className="shade" aria-label={t('Close menu')} onClick={() => setDrawer(false)} />
       )}
       <aside className={drawer ? 'sidebar drawer' : 'sidebar'}>
         <button className="brand" onClick={() => go('Home')}>
@@ -1588,15 +1633,15 @@ function App({layout}: {layout?: LibraryLayout}) {
           {tabs.map(([dest, Icon], i) =>
             !explore && dest === 'Explore' ? null : (
               <div key={dest}>
-                {i === 3 && <div className="navLabel">Your library</div>}
+                {i === 3 && <div className="navLabel">{t('Your library')}</div>}
                 {dest === 'Crno-bijeli svijet' && (
                   <div className="navLabel between">
-                    Playlists
+                    {t('Playlists')}
                     {playlistSupport && (
                       <button
                         className="icon pl-create"
-                        aria-label="Create playlist"
-                        title="Create playlist"
+                        aria-label={t('Create playlist')}
+                        title={t('Create playlist')}
                         onClick={() => open({ type: 'new-playlist' })}
                       >
                         <Plus />
@@ -1621,7 +1666,7 @@ function App({layout}: {layout?: LibraryLayout}) {
                   aria-current={page === dest && !term ? 'page' : undefined}
                 >
                   <Icon />
-                  {dest}
+                  {pageTitle(dest)}
                   {dest === 'Requests' && !!pendingCount && <span>{pendingCount}</span>}
                 </a>
               </div>
@@ -1635,31 +1680,32 @@ function App({layout}: {layout?: LibraryLayout}) {
         <div className="sideEnd">
           <button className="navBtn" onClick={() => open({ type: 'import' })}>
             <FolderUp />
-            Import music
+            {t('Import music')}
           </button>
+          <LanguagePicker />
           <button className="local" onClick={() => open({ type: 'about' })}>
             <HardDrive size={19} />
-            <span>{hosted ? 'Hosted library' : localOnly && loaded ? 'Offline mode' : 'Local library'}</span>
+            <span>{hosted ? t('Hosted library') : localOnly && loaded ? t('Offline mode') : t('Local library')}</span>
             <i className={offline ? 'red' : ''} />
           </button>
         </div>
       </aside>
       <div className="page">
         <div className="top">
-          <button className="icon burger" aria-label="Open menu" onClick={() => setDrawer(true)}>
+          <button className="icon burger" aria-label={t('Open menu')} onClick={() => setDrawer(true)}>
             <Menu />
           </button>
           {searchField}
           {!expanded && <AccountButton />}
         </div>
         <main>
-          {offline && <div className="err">Local server disconnected. Reconnecting…</div>}
+          {offline && <div className="err">{t('Local server disconnected. Reconnecting…')}</div>}
           {loaded ? (
             content()
           ) : (
             <div className="empty">
               <LoaderCircle className="spin" />
-              Opening local library…
+              {t('Opening local library…')}
             </div>
           )}
         </main>
@@ -1667,7 +1713,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       {!active && loaded && (
         <button
           className="icon queueBtn"
-          aria-label="Play queue"
+          aria-label={t('Play queue')}
           aria-expanded={modal?.type === 'queue'}
           onClick={toggleQueue}
         >
@@ -1686,18 +1732,23 @@ function App({layout}: {layout?: LibraryLayout}) {
   )
   return <PlaylistContext value={library}>{app}</PlaylistContext>
 }
+function StartupError({ error }: { error: unknown }) {
+  useLanguage()
+  return (
+    <main className="empty">
+      <p role="alert">{error instanceof Error ? tIfKnown(error.message) : t('Could not open Pjevo')}</p>
+      <button className="btn" onClick={() => location.reload()}>
+        {t('Retry')}
+      </button>
+      <LanguagePicker />
+    </main>
+  )
+}
+
 export function mount(layout?: LibraryLayout) {
+  if (!layout) initLanguage()
   const root = createRoot(document.getElementById('root')!)
   bootstrap()
     .then(() => root.render(<App layout={layout} />))
-    .catch((error) =>
-      root.render(
-        <main className="empty">
-          <p role="alert">{error instanceof Error ? error.message : 'Could not open Pjevo'}</p>
-          <button className="btn" onClick={() => location.reload()}>
-            Retry
-          </button>
-        </main>,
-      ),
-    )
+    .catch((error) => root.render(<StartupError error={error} />))
 }

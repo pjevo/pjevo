@@ -41,7 +41,7 @@
   width: 76%;
   height: 76%;
 }
-.cp-credit-mark[title='Music catalog'] {
+.cp-credit-mark[data-music] {
   color: #cef99e;
   background: #283838;
 }

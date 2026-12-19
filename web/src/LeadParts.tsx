@@ -1,3 +1,4 @@
+import { t, plural } from './i18n.ts'
 import { ChevronDown, Minus, Plus, UsersRound } from 'lucide-react'
 import { partColor, partColors, type Parts } from './lyricParts'
 import VoiceCheck from './VoiceCheck'
@@ -25,14 +26,14 @@ export function PartLabel({ part, players }: { part?: number; players?: string[]
   if (!part) return null
   return (
     <b className="cp-part-label" style={{ color: partColor(part) }}>
-      {players?.[part - 1] ?? 'Part ' + part}
+      {players?.[part - 1] ?? t('Part {number}', { number: part })}
     </b>
   )
 }
 
 type Assignments = { setup: PlayerSetup; updatePlayers: (value: PlayerSetup) => void }
 
-function PlayerNames({ setup, updatePlayers, players }: Assignments & { players: string[] }) {
+function PlayerNames({ setup, updatePlayers }: Assignments) {
   const { names, owners } = setup
   const count = names.length
   const split = alternating(owners.length, count)
@@ -42,12 +43,12 @@ function PlayerNames({ setup, updatePlayers, players }: Assignments & { players:
   return (
     <div className="cp-players">
       <div className="cp-player-count">
-        <strong>{count} players</strong>
+        <strong>{plural(count, '{count} player', '{count} players')}</strong>
         {owners.length > 2 && (
           <span className="cp-stepper">
             <button
               type="button"
-              aria-label="Remove last player"
+              aria-label={t('Remove last player')}
               disabled={count <= 2}
               onClick={() => updatePlayers(resizePlayers(setup, count - 1))}
             >
@@ -55,7 +56,7 @@ function PlayerNames({ setup, updatePlayers, players }: Assignments & { players:
             </button>
             <button
               type="button"
-              aria-label="Add player"
+              aria-label={t('Add player')}
               disabled={count >= owners.length}
               onClick={() => updatePlayers(resizePlayers(setup, count + 1))}
             >
@@ -69,7 +70,7 @@ function PlayerNames({ setup, updatePlayers, players }: Assignments & { players:
             className="cp-auto-split"
             onClick={() => updatePlayers({ ...setup, manual: false, owners: split })}
           >
-            Auto-split
+            {t('Auto-split')}
           </button>
         )}
       </div>
@@ -79,8 +80,8 @@ function PlayerNames({ setup, updatePlayers, players }: Assignments & { players:
             <div className="cp-profile-name">
               <span className="cp-color-swatch" style={{ color: partColor(i + 1) }}>
                 <select
-                  aria-label={'Player ' + (i + 1) + ' color'}
-                  title="Player color"
+                  aria-label={t('Player {number} color', { number: i + 1 })}
+                  title={t('Player color')}
                   className="cp-player-color"
                   value={setup.colors[i]}
                   onChange={(e) =>
@@ -92,7 +93,7 @@ function PlayerNames({ setup, updatePlayers, players }: Assignments & { players:
                 >
                   {colorNames.map((label, c) => (
                     <option key={c} value={c} style={{ color: partColors[c] }}>
-                      {label}
+                      {t(label)}
                     </option>
                   ))}
                 </select>
@@ -100,8 +101,8 @@ function PlayerNames({ setup, updatePlayers, players }: Assignments & { players:
               <input
                 type="text"
                 autoComplete="off"
-                aria-label={'Player ' + (i + 1) + ' name'}
-                placeholder={'Player ' + (i + 1)}
+                aria-label={t('Player {number} name', { number: i + 1 })}
+                placeholder={t('Player {number}', { number: i + 1 })}
                 maxLength={NAME_LIMIT}
                 value={name}
                 onChange={(e) =>
@@ -111,7 +112,7 @@ function PlayerNames({ setup, updatePlayers, players }: Assignments & { players:
             </div>
             <div className="cp-voice-pref">
               <select
-                aria-label={'Player ' + (i + 1) + ' voice'}
+                aria-label={t('Player {number} voice', { number: i + 1 })}
                 value={setup.voices[i]}
                 onChange={(e) => {
                   const value = e.target.value
@@ -119,9 +120,9 @@ function PlayerNames({ setup, updatePlayers, players }: Assignments & { players:
                     preference(i, value)
                 }}
               >
-                <option value="any">Any voice</option>
-                <option value="low">Lower voice</option>
-                <option value="high">Higher voice</option>
+                <option value="any">{t('Any voice')}</option>
+                <option value="low">{t('Lower voice')}</option>
+                <option value="high">{t('Higher voice')}</option>
                 {typeof setup.voices[i] === 'number' && (
                   <option value={setup.voices[i]}>{setup.voices[i]} Hz</option>
                 )}
@@ -131,7 +132,7 @@ function PlayerNames({ setup, updatePlayers, players }: Assignments & { players:
           </div>
         ))}
       </div>
-      <VoiceCheck names={players} onPitch={(player, hz) => preference(player - 1, hz)} />
+      <VoiceCheck names={names} onPitch={(player, hz) => preference(player - 1, hz)} />
     </div>
   )
 }
@@ -176,10 +177,14 @@ export default function LeadParts({
       <summary>
         <UsersRound size={15} />
         <span>
-          Lead parts <small>{parts.count} estimated</small>
+          {t('Lead parts')} <small>{t('{count} estimated', { count: parts.count })}</small>
         </span>
         {players && (
-          <span className="cp-player-dots" role="img" aria-label={players.length + ' players'}>
+          <span
+            className="cp-player-dots"
+            role="img"
+            aria-label={plural(players.length, '{count} player', '{count} players')}
+          >
             {players.map((name, i) => (
               <i key={i} title={name} style={{ background: partColor(i + 1) }} />
             ))}
@@ -188,33 +193,34 @@ export default function LeadParts({
         <ChevronDown size={16} />
       </summary>
       {setup && (
-        <div className="cp-part-mode" role="group" aria-label="Lyric colors and turns">
+        <div className="cp-part-mode" role="group" aria-label={t('Lyric colors and turns')}>
           <button
             type="button"
             aria-pressed={!setup.enabled}
             onClick={() => updatePlayers({ ...setup, enabled: false })}
           >
-            By part
+            {t('By part')}
           </button>
           <button
             type="button"
             aria-pressed={setup.enabled}
             onClick={() => updatePlayers({ ...setup, enabled: true })}
           >
-            By player
+            {t('By player')}
           </button>
         </div>
       )}
       <div className="cp-part-strip">
         {parts.segments.map((seg) => {
           const owner = owners?.[seg.singer - 1]
-          const label = 'Part ' + seg.singer + (owner ? ' · ' + players?.[owner - 1] : '')
+          const label =
+            t('Part {number}', { number: seg.singer }) + (owner ? ' · ' + players?.[owner - 1] : '')
           return (
             <button
               type="button"
               key={seg.start}
               onClick={() => jump(seg.start)}
-              aria-label={label + ' at ' + clock(seg.start)}
+              aria-label={t('{label} at {time}', { label, time: clock(seg.start) })}
               title={label + ' · ' + clock(seg.start)}
               style={{
                 background: partColor(owner ?? seg.singer),
@@ -226,10 +232,10 @@ export default function LeadParts({
         })}
         <i style={{ left: (100 * time) / duration + '%' }} />
       </div>
-      {setup && players && (
-        <PlayerNames setup={setup} updatePlayers={updatePlayers} players={players} />
+      {setup && players && <PlayerNames setup={setup} updatePlayers={updatePlayers} />}
+      {!!missing?.length && (
+        <p role="status">{t('No part assigned to {names}.', { names: missing.join(', ') })}</p>
       )}
-      {!!missing?.length && <p role="status">No part assigned to {missing.join(', ')}.</p>}
       {Array.from({ length: parts.count }, (_, i) => i + 1).map((singer) => {
         const first = parts.segments.find((s) => s.singer === singer)
         if (!first) return null
@@ -241,23 +247,22 @@ export default function LeadParts({
             <button
               type="button"
               className="cp-part-jump"
-              aria-label={'Jump to part ' + singer}
+              aria-label={t('Jump to part {number}', { number: singer })}
               title={
-                'Jump to ' +
-                clock(first.start) +
-                (hz ? ' · Estimated pitch ' + Math.round(hz) + ' Hz' : '')
+                t('Jump to {time}', { time: clock(first.start) }) +
+                (hz ? ' · ' + t('Estimated pitch {hz} Hz', { hz: Math.round(hz) }) : '')
               }
               onClick={() => jump(first.start)}
             >
               <b className="cp-part-label" style={{ color: players ? undefined : color }}>
-                Part {singer}
+                {t('Part {number}', { number: singer })}
               </b>
               <small>{players && hz ? Math.round(hz) + ' Hz' : clock(first.start)}</small>
             </button>
             {setup && players && (
               <div className="cp-assign" style={{ color }}>
                 <select
-                  aria-label={'Assign part ' + singer}
+                  aria-label={t('Assign part {number}', { number: singer })}
                   value={owner}
                   onChange={(e) =>
                     updatePlayers({
@@ -279,17 +284,19 @@ export default function LeadParts({
             {canMix &&
               (['sing', 'solo'] as const).map((mode) => {
                 const selected = choice?.singer === singer && choice.mode === mode
-                const text = mode === 'sing' ? 'Sing' : 'Solo'
+                const sing = mode === 'sing'
                 return (
                   <button
                     type="button"
                     key={mode}
-                    aria-label={text + ' part ' + singer}
+                    aria-label={t(sing ? 'Sing part {number}' : 'Solo part {number}', {
+                      number: singer,
+                    })}
                     aria-pressed={selected}
                     style={selected ? { background: color } : undefined}
                     onClick={() => choose(selected ? null : { singer, mode })}
                   >
-                    {text}
+                    {t(sing ? 'Sing' : 'Solo')}
                   </button>
                 )
               })}

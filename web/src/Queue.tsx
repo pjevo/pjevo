@@ -1,3 +1,4 @@
+import { t, tIfKnown, type MessageKey } from './i18n.ts'
 import { metered, price } from './account'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CurrentPlayers, UpcomingPlayers } from './QueuePlayers'
@@ -31,7 +32,7 @@ import { canRetrySource, matchesVideo, runtime } from './api'
 import { canAcquire, catalogImageCors, catalogName } from './provider'
 import type { Action } from './useUpNext'
 import { useSuggestions, type Suggestion as QueueSuggestion } from './useSuggestions'
-import { queueStatus } from './Preparation'
+import { queueStatus, stageLabel } from './Preparation'
 import type { Song, SearchResult } from './types'
 import './queue.css'
 type Suggestion = QueueSuggestion & Pick<SearchResult, 'catalogSource'>
@@ -39,6 +40,9 @@ const captions = {
   local: 'Often queued next',
   catalog: 'From the music catalog',
   library: 'Suggested next',
+} as const
+function queued(action: string, title: string, position: number) {
+  return t('{action} {title}, queue position {position}', { action, title, position })
 }
 type Props = {
   view: QueueView
@@ -295,12 +299,10 @@ export default function Queue({
     const processing = local?.status === 'processing'
     const failed = local?.status === 'failed'
     const requestError = externalId && failures[externalId]
-    const issue =
-      !pending &&
-      !processing &&
-      local?.status !== 'ready' &&
-      (requestError || (failed && (local.error || 'Preparation failed')))
-    function buttonState() {
+    const issue = !pending && !processing && local?.status !== 'ready'
+      ? tIfKnown(requestError || (failed ? local.error || 'Preparation failed' : ''))
+      : ''
+    function buttonState(): { label: MessageKey; Icon: typeof Plus; locked: boolean } {
       const target = local ?? s
       const attach = !canAcquire(target.externalId, target.catalogSource) && !canRetrySource(local)
       if (pending) return { label: attach ? 'Uploading…' : 'Requesting…', Icon: LoaderCircle, locked: true }
@@ -318,15 +320,15 @@ export default function Queue({
         locked: false,
       }
     }
-    const { label, Icon, locked } = buttonState()
+    const { label: key, Icon, locked } = buttonState()
+    const label = t(key)
     const hint =
       issue ||
       (local?.status === 'processing'
         ? queueStatus(local)
-        : s.artist + (s.source === 'local' && s.count ? ' · ' + s.count + '× queued next' : ''))
-    const action = label === 'Add' ? 'Add to queue' : label
-    const announcement =
-      action + ' ' + s.title + (position ? ', queue position ' + position : '')
+        : s.artist + (s.source === 'local' && s.count ? ' · ' + t('{count}× queued next', { count: s.count }) : ''))
+    const action = key === 'Add' ? t('Add to queue') : label
+    const announcement = position ? queued(action, s.title, position) : action + ' ' + s.title
     const playable = local?.status === 'ready'
     const Title = playable ? 'button' : 'div'
     return (
@@ -338,8 +340,8 @@ export default function Queue({
         <Title
           className="sq-song"
           onClick={playable ? () => onPlay(local) : undefined}
-          aria-label={playable ? 'Play now ' + s.title : undefined}
-          title={playable ? 'Play now' : undefined}
+          aria-label={playable ? t('Play now {title}', { title: s.title }) : undefined}
+          title={playable ? t('Play now') : undefined}
         >
           <Artwork cover={s.cover} />
           <span>
@@ -381,7 +383,7 @@ export default function Queue({
         >
           <Icon className={pending ? 'spin' : undefined} size={15} />
           <span aria-live="polite">
-            {label === 'Request' || label === 'Retry' || label === 'Attach audio'
+            {key === 'Request' || key === 'Retry' || key === 'Attach audio'
               ? price(label)
               : label}
           </span>
@@ -399,13 +401,13 @@ export default function Queue({
         <small>{active.artist}</small>
       </span>
       <CurrentPlayers setup={assignments} />
-      <em>{playing ? 'Playing' : 'Selected'}</em>
+      <em>{t(playing ? 'Playing' : 'Selected')}</em>
     </div>
   )
   return (
     <section
       className={'songQueue ' + (embedded ? 'sq-stage' : 'sq-bottom')}
-      aria-label="Play queue"
+      aria-label={t('Play queue')}
     >
       <span className="sq-announcement" role="status">
         {drag.announcement}
@@ -414,8 +416,8 @@ export default function Queue({
         <div className="sq-tabs">
           <button aria-pressed={tab === 'up'} onClick={() => switchTab('up')}>
             <ListMusic size={19} />
-            Up next{' '}
-            <span title={metered() ? 'One credit per song played' : undefined}>
+            {t('Up next')}{' '}
+            <span title={metered() ? t('One credit per song played') : undefined}>
               {metered() ? '◈ ' : ''}
               {queue.length}
             </span>
@@ -426,11 +428,11 @@ export default function Queue({
             onClick={() => switchTab('suggestions')}
           >
             <Sparkles size={16} />
-            Suggestions
+            {t('Suggestions')}
           </button>
           <button aria-pressed={tab === 'search'} onClick={() => switchTab('search')}>
             <Search size={16} />
-            Search
+            {t('Search')}
           </button>
         </div>
         {notice && (
@@ -441,14 +443,14 @@ export default function Queue({
         {queue.length > 0 && (
           <button
             className="sq-clear"
-            aria-label="Clear queue"
+            aria-label={t('Clear queue')}
             onClick={() => onQueue([], 'clear')}
           >
             <ListX size={17} />
-            <span>Clear queue</span>
+            <span>{t('Clear queue')}</span>
           </button>
         )}
-        <button className="sq-collapse" aria-label="Close queue" onClick={close}>
+        <button className="sq-collapse" aria-label={t('Close queue')} onClick={close}>
           <ChevronDown size={22} />
         </button>
       </header>
@@ -464,12 +466,12 @@ export default function Queue({
             <div
               className="sq-history"
               role="group"
-              aria-label="Played"
+              aria-label={t('Played')}
               data-players={byPlayer || undefined}
             >
               <div className="sq-caption">
                 <span>
-                  <History size={15} /> Played · {playedCount}
+                  <History size={15} /> {t('Played')} · {playedCount}
                 </span>
                 {firstTurn > 0 && (
                   <button
@@ -480,7 +482,7 @@ export default function Queue({
                       setPastLimit(past.length - firstTurn + 50)
                     }}
                   >
-                    Show earlier songs
+                    {t('Show earlier songs')}
                   </button>
                 )}
               </div>
@@ -493,15 +495,15 @@ export default function Queue({
                     <button
                       className="sq-song"
                       onClick={() => onReplay(s, turn)}
-                      aria-label={'Sing again ' + s.title}
-                      title={'Sing again ' + s.title}
+                      aria-label={t('Sing again {title}', { title: s.title })}
+                      title={t('Sing again {title}', { title: s.title })}
                     >
                       <RotateCcw size={15} />
                       <Artwork cover={s.cover} />
                       <span>
                         <b>{s.title}</b>
                         <small>
-                          {i === shown.length - 1 && 'Played · '}
+                          {i === shown.length - 1 && t('Played') + ' · '}
                           {s.artist}
                         </small>
                       </span>
@@ -510,19 +512,19 @@ export default function Queue({
                       className={'sq-add' + (position ? ' sq-state' : '')}
                       aria-label={
                         position
-                          ? 'Up next ' + s.title + ', queue position ' + position
-                          : 'Repeat ' + s.title + ' at end of queue'
+                          ? queued(t('Up next'), s.title, position)
+                          : t('Repeat {title} at end of queue', { title: s.title })
                       }
                       onClick={() => onAdd(s)}
                       disabled={!!position}
                     >
                       {position ? (
                         <>
-                          <Check size={15} /> Up next #{position}
+                          <Check size={15} /> {t('Up next')} #{position}
                         </>
                       ) : (
                         <>
-                          <Repeat size={15} /> Repeat
+                          <Repeat size={15} /> {t('Repeat')}
                         </>
                       )}
                     </button>
@@ -539,11 +541,11 @@ export default function Queue({
                   <button
                     className="sq-grip"
                     type="button"
-                    aria-label={
-                      'Reorder ' + s.title + ', position ' + (i + 1) + ' of ' + queue.length
-                    }
+                    aria-label={t('Reorder {title}, position {position} of {total}', {
+                      title: s.title, position: i + 1, total: queue.length,
+                    })}
                     aria-keyshortcuts="ArrowUp ArrowDown"
-                    title="Drag to reorder or use the up and down arrow keys"
+                    title={t('Drag to reorder or use the up and down arrow keys')}
                     {...drag.handle(i, queue.length)}
                   >
                     <GripVertical size={18} />
@@ -553,7 +555,7 @@ export default function Queue({
                     onClick={() => onPlay(s)}
                     disabled={s.status !== 'ready'}
                     title={
-                      s.status === 'ready' ? 'Play now' : s.retry ? queueStatus(s) : s.stage
+                      s.status === 'ready' ? t('Play now') : s.retry ? queueStatus(s) : stageLabel(s.stage)
                     }
                   >
                     <Artwork cover={s.cover} />
@@ -569,7 +571,7 @@ export default function Queue({
                   )}
                   {s.status === 'processing' && (
                     <progress
-                      aria-label={'Processing ' + s.title}
+                      aria-label={t('Processing {title}', { title: s.title })}
                       value={s.progress ?? 0}
                       max={100}
                     />
@@ -585,7 +587,7 @@ export default function Queue({
                   </span>
                   <button
                     className="sq-control"
-                    aria-label={'Remove ' + s.title + ' from queue'}
+                    aria-label={t('Remove {title} from queue', { title: s.title })}
                     onClick={() =>
                       onQueue(
                         ids.filter((id) => id !== s.id),
@@ -601,7 +603,7 @@ export default function Queue({
               {!queue.length && !active && (
                 <div className="sq-hint">
                   <Play size={16} />
-                  Choose a song from your library or try Search.
+                  {t('Choose a song from your library or try Search.')}
                 </div>
               )}
             </div>
@@ -609,9 +611,9 @@ export default function Queue({
           <div className="sq-recs" ref={recommendations} aria-busy={refreshing || loadingMore}>
             <div className="sq-caption">
               <div>
-                {captions[results?.items[0]?.source ?? 'library']}
+                {t(captions[results?.items[0]?.source ?? 'library'])}
                 {(results?.batch.title ?? title) && (
-                  <small>After {results?.batch.title ?? title}</small>
+                  <small>{t('After {title}', { title: results?.batch.title ?? title ?? '' })}</small>
                 )}
               </div>
               {seed && (
@@ -622,61 +624,61 @@ export default function Queue({
                   }
                   type="button"
                   disabled={refreshing}
-                  title={'Refresh suggestions after ' + seed.title}
-                  aria-label="Refresh suggestions"
+                  title={t('Refresh suggestions after {title}', { title: seed.title })}
+                  aria-label={t('Refresh suggestions')}
                   onClick={refresh}
                 >
                   <RefreshCw className={refreshing ? 'spin' : undefined} size={14} />
-                  {loadError ? 'Retry' : 'Refresh'}
+                  {t(loadError ? 'Retry' : 'Refresh')}
                 </button>
               )}
             </div>
-            {loadError && <p role="alert">Couldn’t load new suggestions. Try again.</p>}
+            {loadError && <p role="alert">{t('Couldn’t load new suggestions. Try again.')}</p>}
             {results
               ? results.items.length
                 ? results.items.map((item, index, items) => (
                     <Fragment key={item.id || item.externalId}>
                       {index > 0 && item.source !== items[index - 1].source && (
-                        <div className="sq-caption sq-source">{captions[item.source]}</div>
+                        <div className="sq-caption sq-source">{t(captions[item.source])}</div>
                       )}
                       {recommendation(item)}
                     </Fragment>
                   ))
                 : results.nextCursor === null && (
-                    <div className="sq-hint">No more suggestions for this queue.</div>
+                    <div className="sq-hint">{t('No more suggestions for this queue.')}</div>
                   )
               : !loadError &&
                 (seed ? (
                   <div className="sq-hint">
                     <LoaderCircle className="spin" size={16} />
-                    Finding songs…
+                    {t('Finding songs…')}
                   </div>
                 ) : (
-                  <div className="sq-hint">Select a song for suggestions.</div>
+                  <div className="sq-hint">{t('Select a song for suggestions.')}</div>
                 ))}
             {results && results.nextCursor !== null && !loadError && (
               <div ref={end} className="sq-more">
                 {loadingMore ? (
                   <span role="status">
-                    <LoaderCircle className="spin" size={15} /> Finding more songs…
+                    <LoaderCircle className="spin" size={15} /> {t('Finding more songs…')}
                   </span>
                 ) : error === 'expired' ? (
                   <>
-                    <span role="status">These suggestions expired.</span>
+                    <span role="status">{t('These suggestions expired.')}</span>
                     <button className="sq-refresh" type="button" onClick={refresh}>
-                      Refresh list
+                      {t('Refresh list')}
                     </button>
                   </>
                 ) : (
                   <>
-                    {error === 'more' && <span role="alert">Couldn’t load more songs.</span>}
+                    {error === 'more' && <span role="alert">{t('Couldn’t load more songs.')}</span>}
                     <button
                       className="sq-refresh"
                       type="button"
                       onClick={more}
                       disabled={refreshing}
                     >
-                      {error === 'more' ? 'Retry suggestions' : 'Load more suggestions'}
+                      {t(error === 'more' ? 'Retry suggestions' : 'Load more suggestions')}
                     </button>
                   </>
                 )}

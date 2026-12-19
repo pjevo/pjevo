@@ -1,3 +1,4 @@
+import { t } from './i18n.ts'
 import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { CircleCheck, FolderUp, Inbox } from 'lucide-react'
 import { urlFor, type Route } from './navigation'
@@ -139,14 +140,14 @@ export default function Requests({
   return (
     <>
       <div className="between">
-        <h1>Requests</h1>
+        <h1>{t('Requests')}</h1>
         <button className="btn compact" onClick={importSong}>
-          <FolderUp /> Import
+          <FolderUp /> {t('Import')}
         </button>
       </div>
-      <div className="requestTabs" role="navigation" aria-label="Requests">
-        {tab('Active', active.length, false)}
-        {tab('Completed', completed.length, true)}
+      <div className="requestTabs" role="navigation" aria-label={t('Requests')}>
+        {tab(t('Active'), active.length, false)}
+        {tab(t('Completed'), completed.length, true)}
       </div>
       {history ? (
         completed.length ? (
@@ -154,7 +155,7 @@ export default function Requests({
         ) : (
           <div className="empty">
             <CircleCheck size={34} />
-            <h3>No completed requests yet</h3>
+            <h3>{t('No completed requests yet')}</h3>
           </div>
         )
       ) : visible.length ? (

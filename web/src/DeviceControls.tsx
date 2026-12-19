@@ -1,3 +1,4 @@
+import { t, useLanguage, type MessageKey } from './i18n.ts'
 import { createPortal } from 'react-dom'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -22,10 +23,10 @@ type Props = {
   onToggle?: () => void
 }
 type MicMode = 'off' | 'waiting' | 'test' | 'live'
-const micStatus = { off: 'Mic off', waiting: 'Waiting…', test: 'Testing', live: 'Live' }
+const micStatus = { off: 'Mic off', waiting: 'Waiting…', test: 'Testing', live: 'Live' } as const
 type Devices = MediaDevices & { selectAudioOutput?: () => Promise<MediaDeviceInfo> }
 
-function micError(error: unknown) {
+function micError(error: unknown): MessageKey {
   switch ((error as Error).name) {
     case 'NotAllowedError':
     case 'SecurityError':
@@ -41,6 +42,7 @@ function micError(error: unknown) {
 }
 
 function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
+  useLanguage()
   const router = engine.devices
   const media: Devices | undefined = navigator.mediaDevices
   const dialog = useRef<HTMLDialogElement>(null)
@@ -53,8 +55,8 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
   const [input, setInput] = useState(() => rememberDevice('input'))
   const [list, setList] = useState<MediaDeviceInfo[]>([])
   const [gain, setGain] = useState(20)
-  const [error, setError] = useState('')
-  const [info, setInfo] = useState('')
+  const [error, setError] = useState<MessageKey | ''>('')
+  const [info, setInfo] = useState<MessageKey | ''>('')
   const [tone, setTone] = useState(false)
   const [, render] = useState(0)
   const mic = useRef<{
@@ -314,9 +316,9 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
     <div className="dv-content">
       <div className="dv-row dv-title">
         <h2 id="dv-title">
-          {stage && <Headphones size={17} />} Audio devices
+          {stage && <Headphones size={17} />} {t('Audio devices')}
         </h2>
-        <button className="cp-icon" onClick={toggle} aria-label="Close audio devices">
+        <button className="cp-icon" onClick={toggle} aria-label={t('Close audio devices')}>
           <X />
         </button>
       </div>
@@ -324,11 +326,11 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
         <div className="dv-row">
           <label htmlFor="dv-out">
             <Volume2 size={18} />
-            Speakers
+            {t('Speakers')}
           </label>
           <button className="dv-action" disabled={tone || router.switching} onClick={playTone}>
             <AudioLines size={16} />
-            {tone ? 'Playing…' : 'Test speakers'}
+            {t(tone ? 'Playing…' : 'Test speakers')}
           </button>
         </div>
         <div className="dv-select">
@@ -338,28 +340,28 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
             disabled={!router.canRoute || router.switching}
             onChange={(e) => void chooseOutput(e.target.value)}
           >
-            <option value="">System default</option>
+            <option value="">{t('System default')}</option>
             {router.output && !outputs.some((d) => d.deviceId === router.output) && (
-              <option value={router.output}>Selected speaker</option>
+              <option value={router.output}>{t('Selected speaker')}</option>
             )}
             {outputs.map((d, i) => (
               <option key={d.deviceId} value={d.deviceId}>
-                {d.label || 'Speaker ' + (i + 1)}
+                {d.label || t('Speaker {number}', { number: i + 1 })}
               </option>
             ))}
             {typeof media?.selectAudioOutput === 'function' && (
-              <option value=":choose">Choose another speaker…</option>
+              <option value=":choose">{t('Choose another speaker…')}</option>
             )}
           </select>
           <ChevronDown size={17} />
         </div>
-        {router.problem && <p role="alert">{router.problem}</p>}
+        {router.problem && <p role="alert">{t(router.problem)}</p>}
       </section>
       <section>
         <div className="dv-row">
           <label htmlFor="dv-mic">
             <Mic size={18} />
-            Microphone
+            {t('Microphone')}
           </label>
           <button
             className="dv-action"
@@ -367,7 +369,7 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
             onClick={() => (mode === 'off' ? void capture('test') : stopMic())}
           >
             {mode !== 'off' && <Square size={11} fill="currentColor" />}
-            {live ? 'Stop mic' : testing ? 'Stop test' : pending ? 'Cancel' : 'Test microphone'}
+            {t(live ? 'Stop mic' : testing ? 'Stop test' : pending ? 'Cancel' : 'Test microphone')}
           </button>
         </div>
         <div className="dv-select">
@@ -383,36 +385,36 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
               setInfo('')
             }}
           >
-            <option value="">System default</option>
+            <option value="">{t('System default')}</option>
             {input && !inputs.some((d) => d.deviceId === input) && (
-              <option value={input}>Saved microphone</option>
+              <option value={input}>{t('Saved microphone')}</option>
             )}
             {inputs.map((d, i) => (
               <option key={d.deviceId} value={d.deviceId}>
-                {d.label || 'Microphone ' + (i + 1)}
+                {d.label || t('Microphone {number}', { number: i + 1 })}
               </option>
             ))}
           </select>
           <ChevronDown size={17} />
         </div>
         <div className="dv-row dv-meter">
-          <meter min="0" max="100" ref={meter} aria-label="Microphone input level" />
+          <meter min="0" max="100" ref={meter} aria-label={t('Microphone input level')} />
           <span aria-live="polite">
-            {typeof media?.getUserMedia === 'function' ? micStatus[mode] : 'Unavailable'}
+            {t(typeof media?.getUserMedia === 'function' ? micStatus[mode] : 'Unavailable')}
           </span>
         </div>
-        {error && <p role="alert">{error}</p>}
-        {info && <p role="status">{info}</p>}
+        {error && <p role="alert">{t(error)}</p>}
+        {info && <p role="status">{t(info)}</p>}
       </section>
       {stage && typeof media?.getUserMedia === 'function' && (
         <section>
           <div className="dv-row">
-            <label htmlFor="dv-live">Use mic while singing</label>
+            <label htmlFor="dv-live">{t('Use mic while singing')}</label>
             <button
               className="dv-toggle"
               role="switch"
               id="dv-live"
-              aria-label="Use mic while singing"
+              aria-label={t('Use mic while singing')}
               aria-checked={live}
               disabled={pending || router.switching}
               onClick={() => (live ? stopMic() : void capture('live'))}
@@ -422,7 +424,7 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
           </div>
           {live && (
             <div className="dv-row dv-gain">
-              <label htmlFor="dv-gain">Mic level</label>
+              <label htmlFor="dv-gain">{t('Mic level')}</label>
               <input
                 id="dv-gain"
                 type="range"
@@ -447,10 +449,10 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
       <div className="dv-row dv-foot">
         <button className="dv-refresh" onClick={() => void refresh()}>
           <RefreshCw size={15} />
-          Refresh devices
+          {t('Refresh devices')}
         </button>
         <button className="dv-done" onClick={toggle}>
-          Done
+          {t('Done')}
         </button>
       </div>
     </div>
@@ -460,17 +462,17 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
       {live && (
         <button
           className="cp-live"
-          aria-label="Stop live microphone"
-          title="Stop live microphone"
+          aria-label={t('Stop live microphone')}
+          title={t('Stop live microphone')}
           onClick={stopMic}
         >
-          <MicOff size={16} /> <span>Mic on</span>
+          <MicOff size={16} /> <span>{t('Mic on')}</span>
         </button>
       )}
       <button
         className="cp-icon cp-devices"
-        title="Audio devices"
-        aria-label="Audio devices"
+        title={t('Audio devices')}
+        aria-label={t('Audio devices')}
         aria-haspopup={stage ? undefined : 'dialog'}
         aria-expanded={stage ? undefined : visible}
         aria-pressed={stage ? !!outlet : undefined}

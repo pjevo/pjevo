@@ -1,3 +1,4 @@
+import { plural, t, tIfKnown, type MessageKey } from './i18n.ts'
 import { librarian, price } from './account'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
@@ -40,7 +41,7 @@ type Props = {
   close: () => void
   go: (page: Page) => void
   refresh: () => Promise<void>
-  notify: (msg: string) => void
+  notify: (msg: MessageKey) => void
   queueRequest: (song: Song) => void
   play: (s: Song) => void
   remove: (s: Song) => void
@@ -115,14 +116,14 @@ export default function Dialogs({
           : modal.type === 'acquire'
             ? 'Process recording'
             : hosted ? 'Hosted library' : 'Local library'
-  const save = async (msg: string) => {
+  const save = async (msg: MessageKey) => {
     await refresh()
     close()
     notify(msg)
   }
   const cloud = canAcquire(song?.externalId, song?.catalogSource) && !canRetrySource(song)
   const source = catalogName(song?.externalId, song?.catalogSource) ??
-    (song?.catalogSource === 'video' ? 'the video catalog' : 'the music catalog')
+    (song?.catalogSource === 'video' ? t('the video catalog') : t('the music catalog'))
   const recording = song?.externalId && recordingLink(song.externalId, song.catalogSource)
   const supplier = audioPlugin(song?.externalId, song?.catalogSource)?.name ?? source
   const resolve = catalog.mode === 'service' && supportsCatalog('resolve')
@@ -130,21 +131,21 @@ export default function Dialogs({
   const fields = (
     <>
       <label>
-        Title
+        {t('Title')}
         <input
           maxLength={250}
           name="title"
           defaultValue={song?.title ?? preset?.title}
-          placeholder="Use the file title"
+          placeholder={t('Use the file title')}
         />
       </label>
       <label>
-        Artist
+        {t('Artist')}
         <input
           maxLength={250}
           name="artist"
           defaultValue={song?.artist === 'Unknown artist' ? '' : song?.artist ?? preset?.artist}
-          placeholder="Artist name"
+          placeholder={t('Artist name')}
         />
       </label>
     </>
@@ -153,8 +154,7 @@ export default function Dialogs({
     <label className="check">
       <input type="checkbox" checked={check} onChange={(e) => setCheck(e.target.checked)} />
       <span>
-        I have permission from the provider and rights holders to retrieve and process this
-        recording.
+        {t('I have permission from the provider and rights holders to retrieve and process this recording.')}
       </span>
     </label>
   )
@@ -204,7 +204,11 @@ export default function Dialogs({
       queueRequest(item)
       if (modal.type === 'import') go('Requests')
       else close()
-      notify(item.status === 'requested' ? 'Song requested' : hosted ? 'Queued for processing' : 'Processing on this device')
+      notify(
+        item.status === 'requested'
+          ? 'Song requested'
+          : hosted ? 'Queued for processing' : 'Processing on this device',
+      )
     })
   }
   function submitBtn(text: string, disabled = false) {
@@ -265,47 +269,47 @@ export default function Dialogs({
   const content = (
     <div className="inside">
       <div className="between">
-        <h2 id="modalHeading">{label}</h2>
-        <button className="icon" aria-label="Close dialog" onClick={close}>
+        <h2 id="modalHeading">{t(label)}</h2>
+        <button className="icon" aria-label={t('Close dialog')} onClick={close}>
           <X />
         </button>
       </div>
       {modal.type === 'request' && !resolve && (
         <button className="btn primary" onClick={() => open({ type: 'import' })}>
-          <FolderUp /> Import audio
+          <FolderUp /> {t('Import audio')}
         </button>
       )}
       {modal.type === 'request' && resolve && (
         <>
           <form onSubmit={submit}>
             <label>
-              Song or video link
+              {t('Song or video link')}
               <input
                 autoFocus
                 type="url"
                 required
                 name="url"
-                placeholder="Paste a link from your catalog"
+                placeholder={t('Paste a link from your catalog')}
                 defaultValue={modal.url}
               />
             </label>
             <p>
-              Save the request now and attach your own recording later.
-              {download && ' To start retrieval immediately, confirm permission below.'}
+              {t('Save the request now and attach your own recording later.')}
+              {download && ' ' + t('To start retrieval immediately, confirm permission below.')}
             </p>
             {download && rights}
-            {submitBtn(check ? price('Request and retrieve') : 'Request song')}
+            {submitBtn(check ? price(t('Request and retrieve')) : t('Request song'))}
           </form>
           <div className="two">
             {(supportsCatalog('search') || supportsCatalog('charts')) && (
               <button className="btn" onClick={() => go('Explore')}>
                 <Search />
-                Explore
+                {t('Explore')}
               </button>
             )}
             <button className="btn" onClick={() => open({ type: 'import' })}>
               <FolderUp />
-              Import audio
+              {t('Import audio')}
             </button>
           </div>
         </>
@@ -314,12 +318,12 @@ export default function Dialogs({
         <form onSubmit={submit}>
           <label className="file">
             <FileMusic size={30} />
-            <span>{name || 'Choose an audio file'}</span>
-            <small>MP3, WAV, FLAC, M4A, Ogg or WebM · 150 MB · 20 min</small>
+            <span>{name || t('Choose an audio file')}</span>
+            <small>{t('MP3, WAV, FLAC, M4A, Ogg or WebM · 150 MB · 20 min')}</small>
             <input
               type="file"
               name="file"
-              aria-label="Audio file"
+              aria-label={t('Audio file')}
               required
               accept="audio/*,.webm,.m4a,.mp4"
               onChange={(e) => setName(e.target.files?.[0]?.name || '')}
@@ -328,28 +332,27 @@ export default function Dialogs({
           <div className="two">{fields}</div>
           {!song && resolve && (
             <label>
-              Catalog link <small>Optional</small>
-              <input type="url" name="catalogLink" maxLength={1024} placeholder="Paste a song or video link" />
+              {t('Catalog link')} <small>{t('Optional')}</small>
+              <input type="url" name="catalogLink" maxLength={1024} placeholder={t('Paste a song or video link')} />
             </label>
           )}
           <label>
-            Timed lyrics <small>Optional .lrc</small>
+            {t('Timed lyrics')} <small>{t('Optional .lrc')}</small>
             <input type="file" name="lrc" accept=".lrc,.txt" />
           </label>
           <label>
-            Cover art <small>Optional</small>
+            {t('Cover art')} <small>{t('Optional')}</small>
             <input type="file" name="cover" accept="image/jpeg,image/png,image/webp" />
           </label>
           <p>
-            Use audio you own or can process. Pjevo separates the vocals and can draft missing
-            lyrics.
+            {t('Use audio you own or can process. Pjevo separates the vocals and can draft missing lyrics.')}
           </p>
-          {submitBtn(price('Create karaoke mix'))}
+          {submitBtn(price(t('Create karaoke mix')))}
         </form>
       )}
       {modal.type === 'acquire' && song && !cloud && !canRetrySource(song) && (
         <button className="btn primary" onClick={() => open({ type: 'import', song })}>
-          <FolderUp /> Attach audio
+          <FolderUp /> {t('Attach audio')}
         </button>
       )}
       {modal.type === 'acquire' && song && (cloud || canRetrySource(song)) && (
@@ -358,16 +361,18 @@ export default function Dialogs({
           {cloud ? (
             <>
               <p>
-                Pjevo will try to retrieve the track from {supplier} and save the audio in your library.
-                If the source is unavailable, you can still attach a local audio file.
+                {t(
+                  'Pjevo will try to retrieve the track from {supplier} and save the audio in your library. If the source is unavailable, you can still attach a local audio file.',
+                  { supplier },
+                )}
               </p>
               {rights}
             </>
           ) : (
-            <p>Retry processing with the existing audio file.</p>
+            <p>{t('Retry processing with the existing audio file.')}</p>
           )}
           {submitBtn(
-            cloud ? price('Retrieve and process') : price('Retry processing'),
+            cloud ? price(t('Retrieve and process')) : price(t('Retry processing')),
             cloud && !check,
           )}
         </form>
@@ -378,7 +383,7 @@ export default function Dialogs({
             <div className="detailsTrack">
               {row(
                 song,
-                <button className="circle" aria-label="Play song" onClick={() => play(song)}>
+                <button className="circle" aria-label={t('Play song')} onClick={() => play(song)}>
                   <Play size={16} />
                 </button>,
               )}
@@ -406,7 +411,7 @@ export default function Dialogs({
               rel="noreferrer"
               href={recording}
             >
-              {song.requestedExternalId ? 'Open alternate recording in' : 'Open in'} {source}{' '}
+              {t(song.requestedExternalId ? 'Open alternate recording in {source}' : 'Open in {source}', { source })}{' '}
               <ExternalLink size={14} />
             </a>
           )}
@@ -414,37 +419,35 @@ export default function Dialogs({
             <form onSubmit={submit} onChange={() => setEditingDetails(true)}>
               <div className="two">{fields}</div>
               <button className="btn compact" disabled={!!busy}>
-                Save details
+                {t('Save details')}
               </button>
             </form>
           )}
           {librarian() && astra && details?.lyrics.length ? (
             <div className="review">
               <h3>
-                <Sparkles size={17} /> Review lyrics
+                <Sparkles size={17} /> {t('Review lyrics')}
               </h3>
               {details.lyricsDraft && (
-                <p>Local transcription draft. Check the words and timing in the player.</p>
+                <p>{t('Local transcription draft. Check the words and timing in the player.')}</p>
               )}
               <p>
-                Send the lyric text to GPT-6.3 Astra using the Codex CLI signed in on this Mac.
-                Uses your Codex allowance. You can preview punctuation and capitalization edits
-                before saving.
+                {t('Send the lyric text to GPT-6.3 Astra using the Codex CLI signed in on this Mac. Uses your Codex allowance. You can preview punctuation and capitalization edits before saving.')}
               </p>
               {!review ? (
                 <button className="btn compact" disabled={!!busy} onClick={tryReview}>
                   {busy === 'Reviewing' ? (
                     <>
                       <LoaderCircle className="spin" />
-                      Reviewing…
+                      {t('Reviewing…')}
                     </>
                   ) : (
-                    'Review with Codex'
+                    t('Review with Codex')
                   )}
                 </button>
               ) : preview?.length ? (
                 <>
-                  <p>{preview.length} proposed changes</p>
+                  <p>{plural(preview.length, '{count} proposed change', '{count} proposed changes')}</p>
                   <div className="changes">
                     {preview.map((p, i) => (
                       <div key={i}>
@@ -456,26 +459,26 @@ export default function Dialogs({
                   <div className="flex">
                     <button disabled={!!busy} className="btn primary compact" onClick={apply}>
                       <Check />
-                      Apply edits
+                      {t('Apply edits')}
                     </button>
                     <button className="btn compact" onClick={() => setReview(undefined)}>
-                      Discard
+                      {t('Discard')}
                     </button>
                   </div>
                 </>
               ) : (
-                <p>No changes suggested.</p>
+                <p>{t('No changes suggested.')}</p>
               )}
             </div>
           ) : null}
           {(details?.credit || details?.transcriptionModel || details?.repairCredit) && (
             <details>
-              <summary>Recording credits</summary>
+              <summary>{t('Recording credits')}</summary>
               {!syncedReplacement && details.credit && <p>{details.credit}</p>}
               {!syncedReplacement &&
                 details.transcriptionModel &&
                 !details.credit?.includes(details.transcriptionModel) && (
-                  <p>Local transcription · {details.transcriptionModel}</p>
+                  <p>{t('Local transcription · {model}', { model: details.transcriptionModel })}</p>
                 )}
               {details.repairCredit && <p>{details.repairCredit}</p>}
             </details>
@@ -484,7 +487,7 @@ export default function Dialogs({
             <div className="danger">
               {confirm && (
                 <p>
-                  Delete this entry and all its local audio and lyrics? This cannot be undone.
+                  {t('Delete this entry and all its local audio and lyrics? This cannot be undone.')}
                 </p>
               )}
               <button
@@ -503,7 +506,7 @@ export default function Dialogs({
                 }}
               >
                 <Trash2 />
-                {confirm ? 'Confirm removal' : 'Remove from library'}
+                {confirm ? t('Confirm removal') : t('Remove from library')}
               </button>
             </div>
           )}
@@ -513,37 +516,31 @@ export default function Dialogs({
         <>
           {hosted || catalog.mode === 'remote' ? (
             <p>
-              {hosted && 'Your library and recordings are stored on the Pjevo server. '}
-              {catalog.mode === 'remote' && 'Your browser sends searches to the configured catalog. '}
-              {catalog.mode === 'service' && 'Pjevo sends searches to the connected catalogs. '}
-              Import audio to prepare a karaoke mix.
+              {hosted && t('Your library and recordings are stored on the Pjevo server.') + ' '}
+              {catalog.mode === 'remote' && t('Your browser sends searches to the configured catalog.') + ' '}
+              {catalog.mode === 'service' && t('Pjevo sends searches to the connected catalogs.') + ' '}
+              {t('Import audio to prepare a karaoke mix.')}
             </p>
           ) : (
             <>
           <p>
-            Pjevo runs on this computer. Your songs, separated vocals, lyric timings and
-            request history stay in the local library. Queue choices help suggest what to sing
-            next for everyone using this library. This browser remembers your queue and mixer
-            preferences.
+            {t('Pjevo runs on this computer. Your songs, separated vocals, lyric timings and request history stay in the local library. Queue choices help suggest what to sing next for everyone using this library. This browser remembers your queue and mixer preferences.')}
           </p>
-          <h3>Local processing</h3>
+          <h3>{t('Local processing')}</h3>
           <p>
-            Two MDX-Net models separate lead vocals, backing vocals and instruments. Whisper
-            large-v3 turbo can draft missing lyrics. Both run on this Mac.
+            {t('Two MDX-Net models separate lead vocals, backing vocals and instruments. Whisper large-v3 turbo can draft missing lyrics. Both run on this Mac.')}
           </p>
           {localOnly ? (
             <p>
-              Offline mode is on. The catalog, remote artwork, downloads and Codex reviews are
-              disabled.
+              {t('Offline mode is on. The catalog, remote artwork, downloads and Codex reviews are disabled.')}
             </p>
           ) : (
             <>
-              <h3>Connected features</h3>
+              <h3>{t('Connected features')}</h3>
               <p>
-                Connected providers can supply recordings, artwork, charts, recommendations
-                or lyrics. Available features depend on the provider.
+                {t('Connected providers can supply recordings, artwork, charts, recommendations or lyrics. Available features depend on the provider.')}
                 {astra &&
-                  ' For wrong or missing lyrics, GPT-6.3 Astra can review text online. Audio and feedback notes stay local.'}
+                  ' ' + t('For wrong or missing lyrics, GPT-6.3 Astra can review text online. Audio and feedback notes stay local.')}
               </p>
             </>
           )}
@@ -551,19 +548,19 @@ export default function Dialogs({
           )}
           {!!catalog.plugins?.length && (
             <>
-              <h3>Connected providers</h3>
+              <h3>{t('Connected providers')}</h3>
               {catalog.plugins.map((p) => (
-                <p key={p.id}><strong>{p.name}</strong> · {p.capabilities.join(', ')}</p>
+                <p key={p.id}><strong>{p.name}</strong> · {p.capabilities.map(tIfKnown).join(', ')}</p>
               ))}
             </>
           )}
           <a className="out" target="_blank" rel="noreferrer" href="/brand">
-            Brand guide and assets <ExternalLink size={14} />
+            {t('Brand guide and assets')} <ExternalLink size={14} />
           </a>
           <div className="between">
             <button className="btn primary" onClick={() => open({ type: 'import' })}>
               <Plus />
-              Import music
+              {t('Import music')}
             </button>
             <a className="out" target="_blank" rel="noreferrer" href="https://pjevo.com/">
               pjevo.com <ExternalLink size={14} />
@@ -573,7 +570,7 @@ export default function Dialogs({
       )}
       {error && (
         <div role="alert" className="err">
-          {error}
+          {tIfKnown(error)}
         </div>
       )}
     </div>

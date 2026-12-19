@@ -25,6 +25,8 @@ import {
   type Account,
 } from './account'
 import { ReviewReports, type Issue, timeLabel } from './ReviewReports'
+import { reasonLabels } from './Feedback'
+import { getLanguage, t, tIfKnown } from './i18n.ts'
 import './account.css'
 
 type Details = Account & {
@@ -49,7 +51,7 @@ function subscribe(fn: () => void) {
   return () => window.removeEventListener('pjevo:balance', fn)
 }
 const date = (n: number) =>
-  new Date(n).toLocaleDateString(undefined, {
+  new Date(n).toLocaleDateString(getLanguage(), {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -58,7 +60,7 @@ export function AccountDock({ close }: { close: () => void }) {
   const me = useSyncExternalStore(subscribe, account)
   if (!me) return null
   return (
-    <aside aria-label="Pjevo account" className="cp-mix ac-panel ac-singing">
+    <aside aria-label={t('Pjevo account')} className="cp-mix ac-panel ac-singing">
       <Settings me={me} close={close} />
     </aside>
   )
@@ -95,7 +97,9 @@ export function AccountButton(props: Props) {
   }, [me?.id])
   if (!me) return null
   const unlimited = me.balance.unlimited
-  const balanceLabel = unlimited ? 'Unlimited credits' : me.balance.available + ' available'
+  const balanceLabel = unlimited
+    ? t('Unlimited credits')
+    : t('{count} available', { count: me.balance.available })
   return (
     <>
       <button
@@ -108,10 +112,10 @@ export function AccountButton(props: Props) {
           me.name +
           ' · ' +
           (unlimited
-            ? 'Unlimited reviewer credits'
-            : me.balance.available + ' credits available')
+            ? t('Unlimited reviewer credits')
+            : t('{count} credits available', { count: me.balance.available }))
         }
-        aria-label={'Account and credits, ' + balanceLabel}
+        aria-label={t('Account and credits, {balance}', { balance: balanceLabel })}
         aria-expanded={props.stage ? props.expanded : open}
         onClick={props.stage ? props.onToggle : undefined}
         popoverTarget={stage ? undefined : 'account-menu'}
@@ -128,7 +132,7 @@ export function AccountButton(props: Props) {
       </button>
       {!!earned && (
         <div className="ac-toast" role="status">
-          +{earned} credits earned · Report approved
+          {t('+{count} credits earned · Report approved', { count: earned })}
         </div>
       )}
       {!stage && (
@@ -137,7 +141,7 @@ export function AccountButton(props: Props) {
           ref={panel}
           popover="auto"
           role="dialog"
-          aria-label="Pjevo account"
+          aria-label={t('Pjevo account')}
           className="ac-panel"
           onToggle={(e) => setOpen(e.currentTarget.matches(':popover-open'))}
           onKeyDown={(e) => e.stopPropagation()}
@@ -232,7 +236,7 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
       <div className="ac-row ac-head">
         {tab && !codes.length && (
           <button
-            aria-label="Back to account"
+            aria-label={t('Back to account')}
             onClick={() => {
               setTab(undefined)
               setMessage('')
@@ -243,9 +247,13 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
           </button>
         )}
         <strong>
-          {codes.length ? 'Save your recovery codes' : (tab ?? me.avatar + '  ' + me.name)}
+          {codes.length
+            ? t('Save your recovery codes')
+            : tab
+              ? t(tab)
+              : me.avatar + '  ' + me.name}
         </strong>
-        <button aria-label="Close account" onClick={close}>
+        <button aria-label={t('Close account')} onClick={close}>
           <X size={18} />
         </button>
       </div>
@@ -253,7 +261,9 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
         {codes.length > 0 ? (
           <>
             <p>
-              Each code signs you in once. Store them somewhere safe. They are only shown here.
+              {t(
+                'Each code signs you in once. Store them somewhere safe. They are only shown here.',
+              )}
             </p>
             <div className="ac-codes">
               {codes.map((c) => (
@@ -269,7 +279,7 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
                 })
               }
             >
-              Copy codes
+              {t('Copy codes')}
             </button>
             <button
               onClick={() => {
@@ -277,7 +287,7 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
                 setMessage('')
               }}
             >
-              I’ve saved my codes
+              {t('I’ve saved my codes')}
             </button>
           </>
         ) : !tab ? (
@@ -285,23 +295,23 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
             <div className="ac-wallet">
               {b.unlimited ? (
                 <div className="ac-row ac-infinity">
-                  <Unlimited size={32} strokeWidth={2.5} /> Unlimited credits
+                  <Unlimited size={32} strokeWidth={2.5} /> {t('Unlimited credits')}
                 </div>
               ) : (
                 <>
                   <div className="ac-row">
-                    <strong>{b.available}</strong> available <Coins size={18} />
+                    <strong>{b.available}</strong> {t('available')} <Coins size={18} />
                   </div>
                   <div className="ac-row">
-                    Monthly credits{' '}
+                    {t('Monthly credits')}{' '}
                     <b>
                       {b.monthly} / {b.allowance}
                     </b>
                   </div>
                   <progress value={b.monthly} max={b.allowance} />
                   <small>
-                    Resets {date(b.reset)} ·{' '}
-                    {new Date(b.reset).toLocaleTimeString([], {
+                    {t('Resets {date}', { date: date(b.reset) })} ·{' '}
+                    {new Date(b.reset).toLocaleTimeString(getLanguage(), {
                       hour: '2-digit',
                       minute: '2-digit',
                     })}
@@ -309,49 +319,51 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
                 </>
               )}
               <div className="ac-row">
-                Earned · Never expire <b>{b.earned}</b>
+                {t('Earned · Never expire')} <b>{b.earned}</b>
               </div>
               {!!b.purchased && (
                 <div className="ac-row">
-                  Purchased <b>{b.purchased}</b>
+                  {t('Purchased')} <b>{b.purchased}</b>
                 </div>
               )}
               {!!b.reserved && (
                 <div className="ac-row">
-                  Reserved <b>{b.reserved}</b>
+                  {t('Reserved')} <b>{b.reserved}</b>
                 </div>
               )}
               <small>
                 {b.unlimited
-                  ? 'Reviewer · Unlimited plays and requests'
-                  : '1 per play · 10 per new song · +2 per approved issue'}
+                  ? t('Reviewer · Unlimited plays and requests')
+                  : t('1 per play · 10 per new song · +2 per approved issue')}
               </small>
             </div>
             {!b.unlimited && b.available <= 5 && (
               <strong className="ac-warning">
-                {b.available ? b.available + ' credits left' : 'No credits available'}
-                {guest ? ' · Get 100 free each month' : ''}
+                {b.available
+                  ? t('{count} credits left', { count: b.available })
+                  : t('No credits available')}
+                {guest ? ' · ' + t('Get 100 free each month') : ''}
               </strong>
             )}
             {guest && (
               <>
                 {numeric ? (
                   <a href={location.href.replace('127.0.0.1', 'localhost')}>
-                    Open localhost to use passkeys
+                    {t('Open localhost to use passkeys')}
                   </a>
                 ) : (
                   <>
                     <button className="ac-main" onClick={() => void run(() => auth(true))}>
                       <KeyRound size={17} />
-                      Create account with passkey
+                      {t('Create account with passkey')}
                     </button>
                     <button onClick={() => void run(() => auth(false))}>
-                      Sign in with a passkey
+                      {t('Sign in with a passkey')}
                     </button>
                   </>
                 )}
                 {!recover ? (
-                  <button onClick={() => setRecover(true)}>Use recovery code</button>
+                  <button onClick={() => setRecover(true)}>{t('Use recovery code')}</button>
                 ) : (
                   <form
                     onSubmit={(e) => {
@@ -366,34 +378,34 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
                     <input
                       required
                       autoComplete="off"
-                      placeholder="Recovery code"
-                      aria-label="Recovery code"
+                      placeholder={t('Recovery code')}
+                      aria-label={t('Recovery code')}
                       value={code}
                       onChange={(e) => setCode(e.target.value)}
                     />
-                    <button type="submit">Recover account</button>
+                    <button type="submit">{t('Recover account')}</button>
                   </form>
                 )}
               </>
             )}
-            {(Object.keys(tabs) as Tab[]).map((t) => {
+            {(Object.keys(tabs) as Tab[]).map((item) => {
               if (
-                (guest && ['Passkeys', 'Devices'].includes(t)) ||
-                (t === 'Review reports' && !me.reviewer)
+                (guest && ['Passkeys', 'Devices'].includes(item)) ||
+                (item === 'Review reports' && !me.reviewer)
               )
                 return null
-              const Icon = tabs[t]
+              const Icon = tabs[item]
               return (
                 <button
-                  key={t}
+                  key={item}
                   className="ac-nav"
                   onClick={() => {
-                    setTab(t)
+                    setTab(item)
                     setMessage('')
                   }}
                 >
                   <Icon size={16} />
-                  {t}
+                  {t(item)}
                   <ChevronRight size={14} />
                 </button>
               )
@@ -401,7 +413,7 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
             {!guest && (
               <button onClick={() => security('logout')}>
                 <LogOut size={15} />
-                Sign out
+                {t('Sign out')}
               </button>
             )}
           </>
@@ -416,7 +428,7 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
             }}
           >
             <label>
-              Display name
+              {t('Display name')}
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -436,15 +448,17 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
                 </button>
               ))}
             </div>
-            <button className="ac-main">Save profile</button>
-            <small>Account ID · {me.id}</small>
+            <button className="ac-main">{t('Save profile')}</button>
+            <small>
+              {t('Account ID')} · {me.id}
+            </small>
           </form>
         ) : tab === 'Credit history' ? (
           <>
             {data?.ledger.map((item) => (
               <div className="ac-row" key={item.id}>
                 <div>
-                  {item.reason}
+                  {tIfKnown(item.reason)}
                   <small>{[item.title, date(item.at)].filter(Boolean).join(' · ')}</small>
                 </div>
                 <b>
@@ -459,28 +473,30 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
             {data?.keys.map((k, i) => (
               <div className="ac-row" key={k.id}>
                 <div>
-                  Passkey {i + 1}
+                  {t('Passkey {number}', { number: i + 1 })}
                   <small>{date(k.created)}</small>
                 </div>
                 {data.keys.length > 1 && (
-                  <button onClick={() => security('remove', k.id)}>Remove</button>
+                  <button onClick={() => security('remove', k.id)}>{t('Remove')}</button>
                 )}
               </div>
             ))}
             <button className="ac-main" onClick={() => void run(() => auth(true))}>
-              Add passkey
+              {t('Add passkey')}
             </button>
-            <button onClick={() => security('codes')}>Replace recovery codes</button>
+            <button onClick={() => security('codes')}>{t('Replace recovery codes')}</button>
           </>
         ) : tab === 'Devices' ? (
           <>
             {data?.sessions.map((s) => (
               <div key={s.id}>
-                <strong>{s.id === me.session ? 'This device' : 'Signed in'}</strong>
+                <strong>{s.id === me.session ? t('This device') : t('Signed in')}</strong>
                 <small>{s.device}</small>
-                <small>Expires {date(s.expires)}</small>
+                <small>{t('Expires {date}', { date: date(s.expires) })}</small>
                 {s.id !== me.session && (
-                  <button onClick={() => security('revoke', s.id)}>Sign out device</button>
+                  <button onClick={() => security('revoke', s.id)}>
+                    {t('Sign out device')}
+                  </button>
                 )}
               </div>
             ))}
@@ -489,34 +505,37 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
           <>
             <button onClick={() => void run(download)}>
               <ArrowDownToLine size={16} />
-              Export my data
+              {t('Export my data')}
             </button>
             {remove && (
               <p>
-                This permanently deletes your account, credits, history and playlists. Shared
-                recordings stay in the library.
+                {t(
+                  'This permanently deletes your account, credits, history and playlists. Shared recordings stay in the library.',
+                )}
               </p>
             )}
             <button
               className="ac-danger"
               onClick={() => (remove ? security('delete') : setRemove(true))}
             >
-              {remove ? 'Confirm deletion' : 'Delete account'}
+              {remove ? t('Confirm deletion') : t('Delete account')}
             </button>
           </>
         ) : tab === 'Review reports' ? (
           <ReviewReports issues={data?.inbox} review={review} />
         ) : (
           <>
-            <p>Earn 2 permanent credits for the first approved report of each issue.</p>
-            {data && !data.reports.length && <small>No reports yet</small>}
+            <p>{t('Earn 2 permanent credits for the first approved report of each issue.')}</p>
+            {data && !data.reports.length && <small>{t('No reports yet')}</small>}
             {data?.reports.map((i) => (
               <div key={i.id}>
                 <strong>{i.title}</strong>
                 <small>
-                  {i.reason.replaceAll('_', ' ')}{' '}
+                  {reasonLabels[i.reason]
+                    ? t(reasonLabels[i.reason])
+                    : i.reason.replaceAll('_', ' ')}{' '}
                   {i.position != null ? ' · ' + timeLabel(i.position) : ''} ·{' '}
-                  {i.status === 'approved' ? '+2 earned' : i.status}
+                  {i.status === 'approved' ? t('+2 earned') : tIfKnown(i.status)}
                 </small>
                 {i.note && <p>{i.note}</p>}
               </div>
@@ -524,7 +543,7 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
           </>
         )}
       </fieldset>
-      {message && <p role="status">{message}</p>}
+      {message && <p role="status">{tIfKnown(message)}</p>}
     </>
   )
 }

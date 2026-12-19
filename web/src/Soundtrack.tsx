@@ -1,3 +1,4 @@
+import { plural, t, tIfKnown } from './i18n.ts'
 import { FolderUp, ListPlus, Music2, Play, Search } from 'lucide-react'
 import { Fragment, useState, type ReactNode } from 'react'
 import type { SearchResult, Song } from './types'
@@ -21,7 +22,7 @@ type Props = {
 // Keep the curated order independent of local song IDs and processing order.
 const all = soundtrack.flatMap((group) => group.tracks)
 const seasons = [1, 2, 3, 4].map((n) => ({
-  name: 'Season ' + n,
+  name: n,
   tracks: all
     .filter((track) => track.episode?.startsWith('S0' + n + 'E'))
     .sort((a, b) => a.episode!.localeCompare(b.episode!)),
@@ -66,11 +67,11 @@ export default function Soundtrack({
         <span className="time">{runtime(duration)}</span>
         {search ? (
           <button className="btn compact" onClick={() => search(title + ' ' + artist)}>
-            <Search /> Search
+            <Search /> {t('Search')}
           </button>
         ) : (
           <button className="btn compact" onClick={() => importAudio({ title, artist })}>
-            <FolderUp /> Import audio
+            <FolderUp /> {t('Import audio')}
           </button>
         )}
       </div>
@@ -81,7 +82,9 @@ export default function Soundtrack({
       <h1>{title}</h1>
       <div className="between listActions playlistActions">
         <span className="quiet">
-          {tracks.length} songs · {Math.floor(minutes / 60)}h {minutes % 60}m · {ids.length} ready
+          {plural(tracks.length, '{count} song', '{count} songs')} ·{' '}
+          {t('{hours}h {minutes}m', { hours: Math.floor(minutes / 60), minutes: minutes % 60 })} ·{' '}
+          {t('{count} ready', { count: ids.length })}
         </span>
         <div className="flex">
           <button
@@ -90,7 +93,7 @@ export default function Soundtrack({
             onClick={() => play(available[0], [...new Set([...ids, ...upcoming])])}
           >
             <Play fill="currentColor" />
-            Play ready
+            {t('Play ready')}
           </button>
           <button
             className="btn compact"
@@ -98,11 +101,11 @@ export default function Soundtrack({
             onClick={() => append(additions)}
           >
             <ListPlus />
-            Queue ready
+            {t('Queue ready')}
           </button>
         </div>
       </div>
-      <div className="pills" role="group" aria-label="Playlist filters">
+      <div className="pills" role="group" aria-label={t('Playlist filters')}>
         {filters.map((name) => (
           <button
             key={name}
@@ -110,16 +113,20 @@ export default function Soundtrack({
             aria-pressed={filter === name}
             onClick={() => setFilter(name)}
           >
-            {name}
+            {t(name)}
           </button>
         ))}
       </div>
       {filter === 'Ready' && !available.length && (
-        <p className="quiet">Songs will appear here as they finish processing.</p>
+        <p className="quiet">{t('Songs will appear here as they finish processing.')}</p>
       )}
       {filter === 'Ready' ? available.map((song) => row(song)) : groups.map((group) => (
         <section key={group.name}>
-          <h2 className="sectionTitle">{group.name}</h2>
+          <h2 className="sectionTitle">
+            {typeof group.name === 'number'
+              ? t('Season {number}', { number: group.name })
+              : tIfKnown(group.name)}
+          </h2>
           {group.tracks.map((entry) => (
             <Fragment key={entry.track.ref}>{render(entry)}</Fragment>
           ))}

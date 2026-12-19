@@ -50,6 +50,7 @@
 }
 .pl-confirm {
   justify-content: flex-end;
+  flex-wrap: wrap;
 }
 .pl-confirm .pl-danger {
   color: #ffb4aa;
@@ -93,7 +94,7 @@
   cursor: grabbing;
 }
 .pl-track .pl-remove:hover,
-.pl-actions button[title='Delete playlist']:hover {
+.pl-actions .pl-delete:hover {
   color: #ffb4aa;
 }
 .pl-track.sq-lifted {
@@ -144,6 +145,15 @@
 }
 @media (max-width: 460px) {
   .pl-track .heart {
+    display: none;
+  }
+}
+@media (max-width: 430px) {
+  .pl-actions .btn.primary {
+    width: 36px;
+    padding: 0;
+  }
+  .pl-actions .primary span {
     display: none;
   }
 }

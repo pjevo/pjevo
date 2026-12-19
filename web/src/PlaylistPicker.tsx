@@ -1,3 +1,4 @@
+import { plural, t, tIfKnown } from './i18n.ts'
 import { useState } from 'react'
 import { Check, ListMusic, LoaderCircle, Music2, Plus, RefreshCw, X } from 'lucide-react'
 import { usePlaylists, type Playlist } from './usePlaylists'
@@ -15,7 +16,10 @@ function Picker({ song }: { song: Song }) {
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [pending, setPending] = useState('')
-  const [receipt, setReceipt] = useState('')
+  const [receipt, setReceipt] = useState<{
+    message: 'Created and saved to {name}' | 'Saved to {name}' | 'Removed from {name}'
+    name: string
+  }>()
   const [problem, setProblem] = useState('')
   const editing = creating || (!loading && !playlists.length)
   const valid = song.status === 'ready' || song.status === 'processing'
@@ -24,11 +28,11 @@ function Picker({ song }: { song: Song }) {
     if (!valid || pending || (!list && !name.trim())) return
     setPending(list?.id ?? 'new')
     setProblem('')
-    setReceipt('')
+    setReceipt(undefined)
     try {
       if (!list) {
         const added = await create(name.trim(), [song.id])
-        setReceipt('Created and saved to ' + added.name)
+        setReceipt({ message: 'Created and saved to {name}', name: added.name })
         setCreating(false)
         setName('')
         return
@@ -38,7 +42,7 @@ function Picker({ song }: { song: Song }) {
         ? list.songIds.filter((id) => id !== song.id)
         : [...list.songIds, song.id]
       const saved = await update(list, { songIds })
-      setReceipt((remove ? 'Removed from ' : 'Saved to ') + saved.name)
+      setReceipt({ message: remove ? 'Removed from {name}' : 'Saved to {name}', name: saved.name })
     } catch (e) {
       setProblem(e instanceof Error ? e.message : 'Could not save your playlist. Try again.')
     } finally {
@@ -56,21 +60,21 @@ function Picker({ song }: { song: Song }) {
         </span>
       </div>
       {!valid ? (
-        <p role="alert">Start preparing the song before adding it to a playlist.</p>
+        <p role="alert">{t('Start preparing the song before adding it to a playlist.')}</p>
       ) : !enabled && !loading && !error ? (
-        <p role="status">Playlists are unavailable on this server.</p>
+        <p role="status">{t('Playlists are unavailable on this server.')}</p>
       ) : (
         <>
           {error && (
             <div className="pp-error">
               <p role="alert">{error}</p>
               <button type="button" disabled={loading} onClick={() => void refresh()}>
-                <RefreshCw size={15} /> Retry
+                <RefreshCw size={15} /> {t('Retry')}
               </button>
             </div>
           )}
           {loading && !playlists.length ? (
-            <p role="status">Loading playlists…</p>
+            <p role="status">{t('Loading playlists…')}</p>
           ) : !enabled || (error && !playlists.length) ? null : editing ? (
             <form
               className="pp-create"
@@ -81,8 +85,8 @@ function Picker({ song }: { song: Song }) {
             >
               <input
                 type="text"
-                placeholder="Playlist name"
-                aria-label="Playlist name"
+                placeholder={t('Playlist name')}
+                aria-label={t('Playlist name')}
                 maxLength={80}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -100,7 +104,7 @@ function Picker({ song }: { song: Song }) {
                     }}
                     disabled={!!pending}
                   >
-                    <X size={15} /> Cancel
+                    <X size={15} /> {t('Cancel')}
                   </button>
                 )}
                 <button
@@ -113,7 +117,7 @@ function Picker({ song }: { song: Song }) {
                   ) : (
                     <Plus size={16} />
                   )}
-                  Create
+                  {t('Create')}
                 </button>
               </div>
             </form>
@@ -123,17 +127,21 @@ function Picker({ song }: { song: Song }) {
               className="pp-new"
               disabled={!!pending}
               onClick={() => {
-                setReceipt('')
+                setReceipt(undefined)
                 setProblem('')
                 setCreating(true)
               }}
             >
-              <Plus size={17} /> New playlist
+              <Plus size={17} /> {t('New playlist')}
             </button>
           )}
-          {problem ? <p role="alert">{problem}</p> : receipt && <p role="status">{receipt}</p>}
+          {problem ? (
+            <p role="alert">{tIfKnown(problem)}</p>
+          ) : receipt && (
+            <p role="status">{t(receipt.message, { name: receipt.name })}</p>
+          )}
           {playlists.length > 0 && (
-            <div className="pp-lists" role="group" aria-label="Your playlists">
+            <div className="pp-lists" role="group" aria-label={t('Your playlists')}>
               {playlists.map((list) => {
                 const count = list.songIds.length
                 const checked = list.songIds.includes(song.id)
@@ -145,7 +153,7 @@ function Picker({ song }: { song: Song }) {
                     type="button"
                     aria-pressed={checked}
                     aria-label={list.name}
-                    title={full ? 'Playlist full' : list.name}
+                    title={full ? t('Playlist full') : list.name}
                     disabled={!!pending || full || !enabled}
                     onClick={() => void save(list)}
                   >
@@ -153,7 +161,7 @@ function Picker({ song }: { song: Song }) {
                     <span>
                       <b>{list.name}</b>
                       <small>
-                        {full ? 'Playlist full' : count + (count === 1 ? ' song' : ' songs')}
+                        {full ? t('Playlist full') : plural(count, '{count} song', '{count} songs')}
                       </small>
                     </span>
                     {pending === list.id ? (

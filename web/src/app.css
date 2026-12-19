@@ -338,7 +338,57 @@ nav a span {
 }
 .sideEnd {
   margin-top: auto;
-  padding-top: 30px;
+  padding-top: 12px;
+}
+/* Keep import and language controls in reach even with many playlists. */
+@media (min-height: 600px) {
+  .sidebar nav {
+    overflow: auto;
+    scrollbar-width: thin;
+    margin-inline: -5px;
+    padding: 5px;
+  }
+  .sideEnd {
+    flex-shrink: 0;
+  }
+}
+@media (max-height: 920px) {
+  .sidebar nav {
+    margin-top: 0;
+  }
+  .sidebar .navLabel {
+    margin-block: 12px 7px;
+    padding-top: 12px;
+  }
+}
+.languagePicker {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 0;
+  max-width: 220px;
+  padding-block: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.languagePicker svg {
+  grid-row: span 2;
+}
+.languagePicker span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.languagePicker select {
+  min-width: 0;
+  width: 100%;
+  font-size: 13px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.languagePicker option {
+  background: var(--panel);
+  color: var(--text);
 }
 .local {
   padding: 18px 5px 0;
@@ -796,6 +846,7 @@ nav a span {
 }
 .searchSort {
   position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -840,6 +891,19 @@ nav a span {
 @media (max-width: 535px) {
   .searchFilters .searchSort:not(:only-child) :is(span, svg:last-of-type) {
     display: none;
+  }
+}
+@media (max-width: 430px) {
+  .playlistActions > .flex {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .playlistActions .btn {
+    padding: 5px 9px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
   }
 }
 .empty {
@@ -1129,7 +1193,7 @@ nav a span {
   .navBtn,
   nav a {
     font-size: 13px;
-    gap: 10px;
+    column-gap: 10px;
   }
 }
 @media (max-width: 1040px) {

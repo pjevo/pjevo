@@ -7,6 +7,7 @@ import {
   type PointerEvent,
   type RefObject,
 } from 'react'
+import { t } from './i18n.ts'
 
 type Move = { from: number; to: number }
 type Drag = Move & {
@@ -32,7 +33,7 @@ export function useQueueDrag(
 ) {
   const current = useRef<Drag | null>(null)
   const [preview, setPreview] = useState<Move>()
-  const [announcement, setAnnouncement] = useState('')
+  const [position, setPosition] = useState<number>()
 
   function clear() {
     const d = current.current
@@ -97,7 +98,7 @@ export function useQueueDrag(
   function commit(from: number, to: number, grip: HTMLButtonElement, keyboard = false) {
     if (from === to) return
     move(from, to)
-    setAnnouncement('Moved to position ' + (to + 1) + '.')
+    setPosition(to + 1)
     requestAnimationFrame(() => {
       if (!grip.isConnected) return
       if (keyboard) grip.focus({ preventScroll: true })
@@ -175,5 +176,6 @@ export function useQueueDrag(
     if (i < from && i >= to) return ' sq-shift-down' + target
     return ''
   }
+  const announcement = position ? t('Moved to position {position}.', { position }) : ''
   return { handle, rowClass, announcement }
 }

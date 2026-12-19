@@ -1,3 +1,4 @@
+import { t, tIfKnown } from './i18n.ts'
 import { useEffect, useRef } from 'react'
 import { ArrowUpRight, AudioLines, Captions, Disc3, FileAudio, SquarePlay, X } from 'lucide-react'
 import type { Details } from './types'
@@ -19,6 +20,7 @@ type Credit = {
   name: string
   role: string
   icon?: string
+  symbol?: typeof FileAudio
   url?: string
 }
 
@@ -40,43 +42,48 @@ function providers(details: Details): Credit[] {
     : undefined
   const musicTrack = details.externalId && details.catalogSource !== 'video'
   if (details.externalId && !musicTrack)
-    rows.push({ name: name ?? 'Video catalog', role: 'Linked recording', url: recording })
-  if (musicTrack || musicLyrics) {
-    const lyrics = context ? 'Lyric reference' : 'Timed lyrics'
     rows.push({
-      name: (musicTrack && name) || 'Music catalog',
+      name: name ?? t('Video catalog'),
+      role: t('Linked recording'),
+      symbol: SquarePlay,
+      url: recording,
+    })
+  if (musicTrack || musicLyrics) {
+    rows.push({
+      name: (musicTrack && name) || t('Music catalog'),
+      symbol: Disc3,
       role: !musicLyrics
-        ? 'Linked recording'
+        ? t('Linked recording')
         : musicTrack
-          ? 'Song link and ' + lyrics.toLowerCase()
-          : lyrics,
+          ? t(context ? 'Song link and lyric reference' : 'Song link and timed lyrics')
+          : t(context ? 'Lyric reference' : 'Timed lyrics'),
       url: musicTrack ? recording : undefined,
     })
   }
-  if (track) rows.push({ name: 'Jamendo', role: 'Recording', icon: jamendo, url: track })
-  if (!rows.length) rows.push({ name: 'Local audio', role: 'Recording' })
+  if (track) rows.push({ name: 'Jamendo', role: t('Recording'), icon: jamendo, url: track })
+  if (!rows.length) rows.push({ name: t('Local audio'), role: t('Recording') })
 
   if (/Musixmatch/i.test(text))
     rows.push({
       name: 'Musixmatch',
-      role: 'Lyrics',
+      role: t('Lyrics'),
       icon: musixmatch,
       url: 'https://www.musixmatch.com/',
     })
   if (/LyricFind/i.test(text))
     rows.push({
       name: 'LyricFind',
-      role: 'Lyrics',
+      role: t('Lyrics'),
       icon: lyricfind,
       url: 'https://www.lyricfind.com/',
     })
   const lrc = text.match(/\bLRCLIB\b(?:\s*#(\d+))?/i)
   if (lrc) {
     const role = context
-      ? 'Lyric reference'
+      ? t('Lyric reference')
       : /Word timing/i.test(text)
-        ? 'Word timing'
-        : 'Line timing'
+        ? t('Word timing')
+        : t('Line timing')
     rows.push({
       name: 'LRCLIB',
       role: lrc[1] ? role + ' · #' + lrc[1] : role,
@@ -87,8 +94,9 @@ function providers(details: Details): Credit[] {
   if (/JamendoLyrics/i.test(text)) {
     rows.push({
       name: 'JamendoLyrics',
+      symbol: Captions,
       role:
-        'Word timing' +
+        t('Word timing') +
         (/Durand, Stoller & Ewert/i.test(text) ? ' · Durand, Stoller & Ewert' : ''),
       url: 'https://huggingface.co/datasets/jamendolyrics/jamendolyrics',
     })
@@ -101,9 +109,9 @@ function providers(details: Details): Credit[] {
   if (transcribed || byWhisper || repairedByWhisper) {
     const roles = []
     if (transcribed)
-      roles.push(model ? 'Local transcription · ' + model : 'Local lyric transcription')
-    if (repairedByWhisper) roles.push(repair)
-    if (byWhisper) roles.push('Local word alignment · ' + alignment)
+      roles.push(model ? t('Local transcription') + ' · ' + model : t('Local lyric transcription'))
+    if (repairedByWhisper) roles.push(repair.split(' · ').map(tIfKnown).join(' · '))
+    if (byWhisper) roles.push(t('Local word alignment') + ' · ' + alignment)
     rows.push({
       name: 'OpenAI Whisper',
       role: roles.join(' · '),
@@ -111,11 +119,11 @@ function providers(details: Details): Credit[] {
       url: 'https://github.com/openai/whisper',
     })
   }
-  if (alignment && !byWhisper) rows.push({ name: alignment, role: 'Local word alignment' })
+  if (alignment && !byWhisper) rows.push({ name: alignment, role: t('Local word alignment') })
   if (details.hasStems || /Ultimate Vocal Remover/i.test(text)) {
     rows.push({
       name: 'Ultimate Vocal Remover',
-      role: 'Vocal separation models',
+      role: t('Vocal separation models'),
       icon: uvr,
       url: 'https://ultimatevocalremover.com/',
     })
@@ -123,7 +131,8 @@ function providers(details: Details): Credit[] {
   if (details.singers?.count) {
     rows.push({
       name: 'WeSpeaker',
-      role: 'Local lead part analysis',
+      symbol: AudioLines,
+      role: t('Local lead part analysis'),
       url: 'https://github.com/wenet-e2e/wespeaker',
     })
   }
@@ -139,14 +148,14 @@ function providers(details: Details): Credit[] {
 }
 
 function Mark({ credit }: { credit: Credit }) {
-  const { name, icon } = credit
-  const Symbol = name === 'Video catalog' ? SquarePlay
-    : name === 'Music catalog' ? Disc3
-    : name === 'JamendoLyrics' ? Captions
-    : name === 'WeSpeaker' ? AudioLines
-    : FileAudio
+  const { name, icon, symbol: Symbol = FileAudio } = credit
   return (
-    <span className="cp-credit-mark" title={name} aria-hidden="true">
+    <span
+      className="cp-credit-mark"
+      data-music={Symbol === Disc3 || undefined}
+      title={name}
+      aria-hidden="true"
+    >
       {icon ? <img src={icon} alt="" draggable={false} /> : <Symbol />}
     </span>
   )
@@ -178,12 +187,12 @@ export default function RecordingCredits({
       ref={button}
       aria-controls={expanded ? 'cp-recording-sources' : undefined}
       className="cp-recording-credits"
-      aria-label={'Recording credits · ' + names}
+      aria-label={t('Recording credits') + ' · ' + names}
       aria-expanded={expanded}
-      title="Recording credits"
+      title={t('Recording credits')}
       onClick={onOpen}
     >
-      <span className="cp-credit-label">Recording credits</span>
+      <span className="cp-credit-label">{t('Recording credits')}</span>
       <span className="cp-credit-icons">
         {credits.map((credit) => (
           <Mark key={credit.name} credit={credit} />
@@ -200,13 +209,13 @@ export function CreditsDetails({ details, close }: { details: Details; close: ()
       id="cp-recording-sources"
       tabIndex={-1}
       className="cp-mix cp-credits-dock"
-      aria-label="Recording credits"
+      aria-label={t('Recording credits')}
     >
       <div className="cp-between">
         <h3>
-          <Disc3 size={17} /> Recording credits
+          <Disc3 size={17} /> {t('Recording credits')}
         </h3>
-        <button type="button" className="cp-icon" aria-label="Close credits" onClick={close}>
+        <button type="button" className="cp-icon" aria-label={t('Close credits')} onClick={close}>
           <X />
         </button>
       </div>
@@ -241,7 +250,7 @@ export function CreditsDetails({ details, close }: { details: Details; close: ()
       </ul>
       {details.credit && (
         <details className="cp-credit-source">
-          <summary>Original attribution</summary>
+          <summary>{t('Original attribution')}</summary>
           <p>{details.credit}</p>
         </details>
       )}

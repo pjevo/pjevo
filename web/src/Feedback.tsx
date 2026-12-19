@@ -1,3 +1,4 @@
+import { t, tIfKnown } from './i18n.ts'
 import { account, librarian } from './account'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -23,11 +24,12 @@ import { ProgressLine, RetryStatus } from './Preparation'
 import type { Retry, Song } from './types'
 import './Feedback.css'
 
+type Receipt = 'Rating saved' | 'Report sent'
 type Props = {
   song: Song
   getPosition?: () => number
   astra?: boolean
-  onSubmitted: (receipt: string) => void
+  onSubmitted: (receipt: Receipt) => void
   onUpdated?: () => void
   embedded?: boolean
   onTryFix: () => void
@@ -83,7 +85,7 @@ export type Repair = Omit<Job, 'summary' | 'position'> & {
   createdAt: number
   completedAt?: number
 }
-export const reasonLabels: Record<string, string> = Object.fromEntries(
+export const reasonLabels: Record<string, (typeof reasons)[number][1]> = Object.fromEntries(
   reasons.map(([key, text]) => [key, text]),
 )
 export const repairTitles = {
@@ -94,7 +96,7 @@ export const repairTitles = {
   reverted: 'Previous version restored',
   unchanged: 'Current version kept',
   failed: 'Repair failed',
-}
+} as const
 // A job ID alone stays the same through processing, application and undo.
 export function repairVersion(job?: Repair) {
   return job && (job.status === 'applied' || job.status === 'reverted')
@@ -103,15 +105,15 @@ export function repairVersion(job?: Repair) {
 }
 
 function statusMessage(job: Job) {
-  if (job.status === 'review') return 'The current recording and lyrics are unchanged.'
-  if (job.status === 'reverted') return job.stage
+  if (job.status === 'review') return t('The current recording and lyrics are unchanged.')
+  if (job.status === 'reverted') return tIfKnown(job.stage)
   // Retain the useful details from repairs saved before automatic application.
-  return (
-    job.summary
-      ?.replace(' Compare the original draft with the proposed wording and timing.', '')
-      .replace(' Listen to compare.', '')
-      .replace('Mix candidate', 'Updated mix') || job.stage
-  )
+  const summary = job.summary
+    ?.replace(' Compare the original draft with the proposed wording and timing.', '')
+    .replace(' Listen to compare.', '')
+    .replace('Mix candidate', 'Updated mix')
+  // Workers can combine several messages. Keep unrecognized diagnostics intact.
+  return summary ? summary.split(/(?<=\.) /).map(tIfKnown).join(' ') : tIfKnown(job.stage)
 }
 
 function enteredTime(input: string, duration: number) {
@@ -146,7 +148,7 @@ function Form({
   const time = wrongPart && !getPosition ? enteredTime(manualTime, song.duration) : mark
   const needsTime = wrongPart && time == null
   const [busy, setBusy] = useState(false),
-    [message, setMessage] = useState(''),
+    [message, setMessage] = useState<Receipt | ''>(''),
     [error, setError] = useState('')
   const job = state?.job
   const pending = job?.status === 'processing' || job?.status === 'queued'
@@ -241,18 +243,18 @@ function Form({
     )
   }
   return (
-    <section className={'fb' + (embedded ? ' embedded' : '')} aria-label="Rate this song">
-      {!embedded && <h3>Song feedback</h3>}
+    <section className={'fb' + (embedded ? ' embedded' : '')} aria-label={t('Rate this song')}>
+      {!embedded && <h3>{t('Song feedback')}</h3>}
       {!embedded && (
         <div className="fb-votes">
-          <button type="button" disabled={busy} onClick={() => vote('good')} aria-label="Good">
+          <button type="button" disabled={busy} onClick={() => vote('good')} aria-label={t('Good')}>
             <ThumbsUp size={16} />
-            Good {state?.good ? <small>{state.good}</small> : null}
+            {t('Good')} {state?.good ? <small>{state.good}</small> : null}
           </button>
           <button
             type="button"
             disabled={busy}
-            aria-label="Bad"
+            aria-label={t('Bad')}
             aria-pressed={bad}
             onClick={() => {
               setBad(!bad)
@@ -262,7 +264,7 @@ function Form({
             }}
           >
             <ThumbsDown size={16} />
-            Bad {state?.bad ? <small>{state.bad}</small> : null}
+            {t('Bad')} {state?.bad ? <small>{state.bad}</small> : null}
           </button>
         </div>
       )}
@@ -276,13 +278,16 @@ function Form({
             >
               <Clock3 size={14} />
               {time == null
-                ? 'Mark current time'
-                : 'Reported at ' +
-                  (time ? runtime(time) : '0:00') +
-                  (wrongPart ? ' · Use current time' : ' · Remove')}
+                ? t('Mark current time')
+                : t(
+                    wrongPart
+                      ? 'Reported at {time} · Use current time'
+                      : 'Reported at {time} · Remove',
+                    { time: time ? runtime(time) : '0:00' },
+                  )}
             </button>
           ) : (
-            <strong>What needs fixing?</strong>
+            <strong>{t('What needs fixing?')}</strong>
           )}
           <div className="fb-options">
             {reasons.map(([key, text, Icon]) => (
@@ -293,16 +298,16 @@ function Form({
                 onClick={() => toggle(key)}
               >
                 <Icon size={16} aria-hidden="true" />
-                {text}
+                {t(text)}
               </button>
             ))}
           </div>
           {!getPosition && wrongPart && (
             <label className="fb-time">
-              Time in song
+              {t('Time in song')}
               <input
                 type="text"
-                aria-label="Time of wrong vocal part"
+                aria-label={t('Time of wrong vocal part')}
                 placeholder="m:ss"
                 required
                 value={manualTime}
@@ -314,19 +319,19 @@ function Form({
           )}
           <textarea
             maxLength={1500}
-            aria-label="Feedback note"
-            placeholder="Add a note (optional)"
+            aria-label={t('Feedback note')}
+            placeholder={t('Add a note (optional)')}
             rows={2}
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
           <p>
             {astra && selected.some((r) => r === 'wrong_words' || r === 'missing_lyrics')
-              ? 'GPT-6.3 Astra can check lyric text online. Audio stays on this device. '
-              : 'Keep singing while we check the song. '}
+              ? t('GPT-6.3 Astra can check lyric text online. Audio stays on this device.')
+              : t('Keep singing while we check the song.')}{' '}
             {account()
-              ? 'Earn 2 permanent credits for the first approved report of each issue.'
-              : 'Fixes apply automatically. Try the song or undo the fix in Requests.'}
+              ? t('Earn 2 permanent credits for the first approved report of each issue.')
+              : t('Fixes apply automatically. Try the song or undo the fix in Requests.')}
           </p>
           <button
             type="button"
@@ -334,26 +339,26 @@ function Form({
             disabled={busy || !selected.length || needsTime}
             onClick={() => vote('bad')}
           >
-            <Send size={15} aria-hidden="true" /> Send report
+            <Send size={15} aria-hidden="true" /> {t('Send report')}
           </button>
         </div>
       )}
-      {message && <p role="status">{message}</p>}
-      {error && <p role="alert">{error}</p>}
+      {message && <p role="status">{t(message)}</p>}
+      {error && <p role="alert">{tIfKnown(error)}</p>}
       {job && (!bad || embedded || pending) && (
         <div className="fb-job">
           <strong>
             {job.status === 'applied' && <Check size={16} />}
-            {repairTitles[job.status]}
+            {t(repairTitles[job.status])}
           </strong>
           {pending ? (
             <>
               {job.retry ? (
                 <RetryStatus retry={job.retry} />
               ) : (
-                <p>{job.stage || 'Checking this song in the background'}</p>
+                <p>{job.stage ? tIfKnown(job.stage) : t('Checking this song in the background')}</p>
               )}
-              <ProgressLine label="Repair progress" progress={job.progress} />
+              <ProgressLine label={t('Repair progress')} progress={job.progress} />
             </>
           ) : (
             <p>{statusMessage(job)}</p>
@@ -362,12 +367,12 @@ function Form({
             <div className="fb-actions">
               <button type="button" className="fb-main" disabled={busy} onClick={onTryFix}>
                 <Play size={15} fill="currentColor" />
-                Try fixed song
+                {t('Try fixed song')}
               </button>
               {librarian() && (
                 <button type="button" className="fb-undo" disabled={busy} onClick={restore}>
                   <RotateCcw size={14} />
-                  Restore previous version
+                  {t('Restore previous version')}
                 </button>
               )}
             </div>

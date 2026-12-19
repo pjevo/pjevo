@@ -1,3 +1,4 @@
+import type { MessageKey } from './i18n.ts'
 // Route the entire Web Audio graph (music, microphone monitor and speaker test)
 // through one device. A sink change never restarts the transport.
 type SinkContext = AudioContext & { setSinkId?: (id: string) => Promise<void> }
@@ -18,7 +19,7 @@ export class DeviceAudio extends EventTarget {
   private bridge?: { player: SinkElement; stream: MediaStreamAudioDestinationNode }
   destination!: GainNode
   output = ''
-  problem = ''
+  problem: MessageKey | '' = ''
   switching = false
   get canRoute() {
     return (

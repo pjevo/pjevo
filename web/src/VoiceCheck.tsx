@@ -1,13 +1,15 @@
+import { t, type MessageKey } from './i18n.ts'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Mic, Square } from 'lucide-react'
 import { rememberDevice } from './DeviceAudio'
+import { playerLabels } from './players'
 import { partColor } from './lyricParts'
 import { pitchHz } from './vocalPitch'
 import './VoiceCheck.css'
 
 type Props = { names: string[]; onPitch: (player: number, hz: number) => void }
-type Status = { message: string; error?: boolean; listening?: boolean }
-const idle = { message: 'Pause the music and hum for 3s. Only the pitch is saved.' }
+type Status = { error?: boolean; listening?: boolean } & ({ message: MessageKey } | { hz: number })
+const idle: Status = { message: 'Pause the music and hum for 3s. Only the pitch is saved.' }
 
 // Reject isolated detections, octave errors and pitches that never settle.
 function reference(samples: number[]) {
@@ -19,7 +21,7 @@ function reference(samples: number[]) {
     return Math.round(steady[Math.floor(steady.length / 2)])
 }
 
-function problem(error: unknown) {
+function problem(error: unknown): MessageKey {
   switch ((error as Error)?.name) {
     case 'NotAllowedError':
     case 'SecurityError':
@@ -41,7 +43,9 @@ export default function VoiceCheck({ names, onPitch }: Props) {
   const [player, setPlayer] = useState(1)
   const [status, setStatus] = useState<Status>(idle)
   const busy = !!stop.current
+  // Only edits to the roster should end a check, not translated default names.
   const roster = JSON.stringify(names)
+  const labels = playerLabels(names)
 
   function cancel() {
     stop.current?.()
@@ -88,7 +92,7 @@ export default function VoiceCheck({ names, onPitch }: Props) {
       source?.disconnect()
       void ctx?.close().catch(() => {})
     }
-    function fail(message: string) {
+    function fail(message: MessageKey) {
       if (stop.current !== release) return
       release()
       setStatus({ message, error: true })
@@ -137,7 +141,7 @@ export default function VoiceCheck({ names, onPitch }: Props) {
         if (!hz)
           return fail('No steady note detected. Try again closer to the mic in a quiet room.')
         release()
-        setStatus({ message: names[player - 1] + ' · ' + hz + ' Hz' })
+        setStatus({ hz })
         save.current(player, hz)
       }, 3000)
     } catch (error) {
@@ -149,7 +153,7 @@ export default function VoiceCheck({ names, onPitch }: Props) {
     <div className="cp-voice-check" ref={root}>
       <div className="cp-voice-choice" style={{ color: partColor(player) }}>
         <select
-          aria-label="Player for pitch check"
+          aria-label={t('Player for pitch check')}
           disabled={busy}
           value={player}
           onChange={(e) => {
@@ -157,9 +161,9 @@ export default function VoiceCheck({ names, onPitch }: Props) {
             setStatus(idle)
           }}
         >
-          {names.map((name, i) => (
+          {labels.map((name, i) => (
             <option key={i} value={i + 1}>
-              {name || 'Player ' + (i + 1)}
+              {name}
             </option>
           ))}
         </select>
@@ -167,16 +171,16 @@ export default function VoiceCheck({ names, onPitch }: Props) {
       </div>
       <button
         type="button"
-        aria-label={busy ? 'Cancel pitch check' : 'Check pitch'}
+        aria-label={t(busy ? 'Cancel pitch check' : 'Check pitch')}
         aria-describedby={hint}
         data-listening={status.listening}
         onClick={busy ? cancel : check}
       >
         {busy ? <Square size={12} fill="currentColor" /> : <Mic size={14} />}
-        {busy ? 'Cancel' : 'Check pitch'}
+        {t(busy ? 'Cancel' : 'Check pitch')}
       </button>
       <div id={hint} className="cp-voice-status" role={status.error ? 'alert' : 'status'}>
-        {status.message}
+        {'hz' in status ? labels[player - 1] + ' · ' + status.hz + ' Hz' : t(status.message)}
       </div>
     </div>
   )

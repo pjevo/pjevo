@@ -1,3 +1,4 @@
+import { getLanguage, plural, t } from './i18n.ts'
 import { ArrowDownWideNarrow, ChevronDown } from 'lucide-react'
 import { getStore, saveStore } from './api'
 import {
@@ -10,7 +11,7 @@ import {
 } from './searchRanking'
 import type { SearchOrder } from './navigation'
 
-const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+const compact = new Map<string, Intl.NumberFormat>()
 const key = 'catalog-counts'
 const cache = new Map<string, SavedCount>()
 const stored = getStore<SavedCount[]>(key, [])
@@ -24,8 +25,19 @@ if (Array.isArray(stored)) {
 function label(track: Track) {
   const count = publicCount(track, cache)
   if (count?.viewCount == null) return
-  const unit = count.countKind === 'views' ? 'view' : 'play'
-  return compact.format(count.viewCount) + ' ' + unit + (count.viewCount === 1 ? '' : 's')
+  const views = count.countKind === 'views'
+  if (count.viewCount < 1000)
+    return views
+      ? plural(count.viewCount, '{count} view', '{count} views')
+      : plural(count.viewCount, '{count} play', '{count} plays')
+  // Abbreviated magnitudes like "1 tis." always take the genitive plural.
+  const language = getLanguage()
+  let formatter = compact.get(language)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 })
+    compact.set(language, formatter)
+  }
+  return t(views ? '{total} views' : '{total} plays', { total: formatter.format(count.viewCount) })
 }
 
 export function rememberPopularity(tracks: Track[]) {
@@ -61,17 +73,20 @@ export function SearchSort({
   queue?: boolean
 }) {
   return (
-    <label className="searchSort" title={'Sort by ' + order.toLowerCase()}>
+    <label
+      className="searchSort"
+      title={t(order === 'Popularity' ? 'Sort by popularity' : 'Sort by relevance')}
+    >
       <ArrowDownWideNarrow size={16} aria-hidden="true" />
-      <span aria-hidden="true">{order}</span>
+      <span aria-hidden="true">{t(order)}</span>
       <ChevronDown size={14} aria-hidden="true" />
       <select
-        aria-label={queue ? 'Sort queue search results' : 'Sort search results'}
+        aria-label={t(queue ? 'Sort queue search results' : 'Sort search results')}
         value={order}
         onChange={(e) => change(e.target.value === 'Relevance' ? 'Relevance' : 'Popularity')}
       >
-        <option>Popularity</option>
-        <option>Relevance</option>
+        <option value="Popularity">{t('Popularity')}</option>
+        <option value="Relevance">{t('Relevance')}</option>
       </select>
     </label>
   )

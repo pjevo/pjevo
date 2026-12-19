@@ -1,3 +1,4 @@
+import { t } from './i18n.ts'
 // Names, colors and pitch preferences travel with the group. Only deliberate
 // changes to who sings which part belong to an individual recording.
 export type Voice = 'any' | 'low' | 'high' | number
@@ -13,7 +14,7 @@ export type PlayerSetup = Roster & {
 }
 
 export const NAME_LIMIT = 14
-export const colorNames = ['Lime', 'Sky', 'Peach', 'Lavender', 'Rose', 'Gold']
+export const colorNames = ['Lime', 'Sky', 'Peach', 'Lavender', 'Rose', 'Gold'] as const
 const rosterKey = 'pjevo.roster'
 const songPrefix = 'pjevo.players.'
 
@@ -48,7 +49,7 @@ export function reverseParts(setup: PlayerSetup): PlayerSetup {
 }
 
 export function playerLabels(names: string[]) {
-  const labels = names.map((value, i) => value.trim() || 'Player ' + (i + 1))
+  const labels = names.map((value, i) => value.trim() || t('Player {number}', { number: i + 1 }))
   return labels.map((label, i) =>
     labels.indexOf(label) === labels.lastIndexOf(label) ? label : label + ' ' + (i + 1),
   )

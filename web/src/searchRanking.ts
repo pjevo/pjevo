@@ -1,4 +1,5 @@
 import type { Popularity } from './types'
+import { t } from './i18n.ts'
 
 export type Track = Popularity & { externalId?: string | null; listenedMs?: number }
 export type SavedCount = Popularity & { id: string; at: number; viewCount: number }
@@ -58,7 +59,8 @@ export function localTime(ms?: number) {
   if (!valid(ms) || !ms) return
   const sec = Math.floor(ms / 1000)
   const min = Math.floor(sec / 60)
-  if (min >= 60) return Math.floor(min / 60) + 'h ' + (min % 60) + 'm locally'
-  if (min) return min + 'm ' + (sec % 60) + 's locally'
-  return (sec || '<1') + 's locally'
+  if (min >= 60)
+    return t('{hours}h {minutes}m locally', { hours: Math.floor(min / 60), minutes: min % 60 })
+  if (min) return t('{minutes}m {seconds}s locally', { minutes: min, seconds: sec % 60 })
+  return t('{seconds}s locally', { seconds: sec || '<1' })
 }
