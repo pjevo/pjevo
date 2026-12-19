@@ -1,0 +1,462 @@
+import { type Doc, type Actor, DB, admin, check, id, valid, lines, ok, text, song } from "./state.ts"
+import { settle, reserve, reward } from "./wallet.ts"
+import { type Asset, type Files, download, keys, publish } from "./objects.ts"
+import { type Catalog, external } from "./catalog.ts"
+
+export type Version = {
+  id: string
+  songId: string
+  files: Files
+  lyrics: Doc[]
+  catalogLyrics?: Doc[]
+  singers?: Doc
+  lyricsEdited?: boolean
+  lyricsDraft?: boolean
+  alignmentModel?: string
+  transcriptionModel?: string
+  credit?: string
+  repairCredit?: string
+}
+export function version(db: DB, s: Doc, v = s.version) {
+  const current = db.get<Version>("version", v || "")
+  check(current && current.songId === s.id, "Version unavailable", 404)
+  return current
+}
+export function publishVersion(db: DB, s: Doc, v: Version) {
+  db.put("version", v.id, v)
+  publish(db, v.files)
+  Object.assign(s, {
+    version: v.id,
+    hasStems: !!v.files.lead,
+    hasLyrics: !!v.lyrics.length,
+    lyricsDraft: !!v.lyricsDraft,
+    vocalVersion: v.id,
+    alignmentVersion: v.id,
+    lyricsStage: v.lyrics.length ? "ready" : "unavailable",
+  })
+  db.put("song", s.id, s)
+}
+export function summary(s: Doc, personal?: Doc) {
+  const { version, sourceKey, uploadId, ...song } = s
+  return { liked: false, plays: 0, playedAt: null, listenedMs: 0, ...song, ...personal }
+}
+export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
+  const info = summary(s, a ? db.get("personal:" + a.user.id, s.id) : undefined)
+  if (!v) return { ...info, lyrics: [], audio: {} }
+  const { files, id: key, songId, ...record } = version(db, s, v)
+  const url = (slot: string) => "/media/" + s.id + "/" + key + "-" + slot + ".flac"
+  const audio = Object.fromEntries(
+    ["original", "lead", "backing", "instrumental"].filter((k) => files[k]).map((k) => [k, url(k)]),
+  )
+  return {
+    ...info,
+    ...record,
+    audio,
+    vocalSplit:
+      files.doubles && files.harmony ? { backing: url("harmony"), doubles: url("doubles") } : undefined,
+  }
+}
+export function media(db: DB, a: Actor, req: Request, s: Doc, path: string) {
+  if (path === "cover") {
+    const file = db.get<Asset>("cover", s.id)
+    check(file, "Missing artwork", 404)
+    return download(db, file, req)
+  }
+  const m = /^([0-9a-f]{32})-(original|lead|backing|instrumental|harmony|doubles)\.flac$/.exec(path)
+  check(m, "Missing recording", 404)
+  const review = req.headers.get("X-Pjevo-Review"),
+    ticket = req.headers.get("X-Pjevo-Play")
+  if (review) {
+    admin(a)
+    const issue = db.get("reports", review),
+      r = db.get("repair", issue?.job || "")
+    check(
+      issue &&
+        issue.user !== a.user.id &&
+        issue.status === "pending" &&
+        r &&
+        r.songId === s.id &&
+        [r.original, r.fixed].includes(m[1]),
+      "Invalid review",
+      403,
+    )
+  } else {
+    const active = db.get("active", a.user.id)
+    check(
+      ticket &&
+        active?.id === ticket &&
+        active.session === a.session.id &&
+        active.song === s.id &&
+        active.at > Date.now() - 120000 &&
+        s.version === m[1],
+      "Active play required",
+      403,
+    )
+  }
+  const file = version(db, s, m[1]).files[m[2]]
+  check(file, "Missing recording", 404)
+  return download(db, file, req)
+}
+export function playlist(db: DB, a: Actor, method: string, key: string, p: Doc) {
+  const scope = "lists:" + a.user.id
+  if (method === "GET" && !key) return ok(db.all(scope))
+  const old = key ? db.get(scope, key) : undefined
+  check(!key || old, "Playlist not found", 404)
+  if (old) check(p.revision === old.revision, "This playlist changed. Refresh and try again.", 409)
+  if (old && method === "DELETE") {
+    db.del(scope, key)
+    return ok()
+  }
+  check(old ? method === "PATCH" : method === "POST")
+  const name = text(p.name ?? old?.name, 120),
+    songIds = p.songIds ?? old?.songIds ?? []
+  check(
+    name &&
+      Array.isArray(songIds) &&
+      songIds.length <= 2000 &&
+      songIds.every(valid) &&
+      new Set(songIds).size === songIds.length,
+  )
+  const ids = new Set(db.all("song").map((s) => s.id))
+  check(songIds.every((k) => ids.has(k)))
+  key = key || id()
+  return ok(db.put(scope, key, { id: key, name, songIds, revision: (old?.revision ?? 0) + 1 }))
+}
+export function event(db: DB, a: Actor, p: Doc) {
+  check(
+    valid(p.eventId) &&
+      valid(p.sessionId) &&
+      Array.isArray(p.queue) &&
+      p.queue.length <= 1000 &&
+      p.queue.every(valid),
+  )
+  check(["add", "move", "remove", "request", "play", "clear", "sync"].includes(p.action))
+  const marker = a.user.id + ":" + p.eventId
+  if (db.get("events", marker)) return ok()
+  if (p.action !== "sync") {
+    db.put("events", marker, Date.now())
+    const seq = [p.currentId, ...p.queue],
+      i = seq.indexOf(p.songId, 1)
+    if (i > 0 && ["add", "move", "request"].includes(p.action))
+      for (const j of [i - 1, i]) {
+        const from = seq[j],
+          to = seq[j + 1]
+        if (valid(from) && valid(to) && from !== to && db.get("song", from) && db.get("song", to)) {
+          const key = from + ":" + to
+          db.put("learn", key, { from, to, count: (db.get("learn", key)?.count ?? 0) + 1 })
+        }
+      }
+  }
+  db.put("queue", a.user.id, { at: Date.now(), ids: p.queue })
+  return ok()
+}
+export async function suggestions(db: DB, catalog: Catalog, q: URLSearchParams) {
+  const seed = db.get("song", q.get("after") || "")
+  const exclude = new Set((q.get("exclude") || "").split(","))
+  const ready = db.all("song").filter((s) => s.status === "ready" && s.id !== seed?.id)
+  const counts = new Map(
+    db
+      .all("learn")
+      .filter((l) => l.from === seed?.id)
+      .map((l) => [l.to, l.count]),
+  )
+  const local = ready
+    .sort(
+      (a, b) =>
+        (counts.get(b.id) || 0) - (counts.get(a.id) || 0) ||
+        (b.listenedMs || 0) - (a.listenedMs || 0) ||
+        b.createdAt - a.createdAt,
+    )
+    .map((s) => ({ ...summary(s), source: counts.has(s.id) ? "local" : "library", count: counts.get(s.id) }))
+  const remote = seed ? await catalog.search("", false, seed).catch(() => []) : []
+  const all = [
+    ...local.filter((s) => s.count),
+    ...remote.map((s) => ({ ...s, source: "catalog", id: db.get<string>("recordings", s.externalId) })),
+    ...local.filter((s) => !s.count),
+  ]
+  const seen = new Set([seed?.id, seed?.externalId].filter(Boolean))
+  const items = all.filter((s: Doc) => {
+    if ([s.id, s.externalId].some((k) => k && (exclude.has(k) || seen.has(k)))) return false
+    if (s.id) seen.add(s.id)
+    if (s.externalId) seen.add(s.externalId)
+    return true
+  })
+  const start = Math.max(0, Number(q.get("cursor")) || 0),
+    limit = Math.min(50, Math.max(1, Number(q.get("limit")) || 8))
+  return ok({
+    items: items.slice(start, start + limit),
+    nextCursor: items.length > start + limit ? String(start + limit) : null,
+  })
+}
+export function schedule(db: DB, a: Actor, s: Doc) {
+  const job = id()
+  db.throttle("request:" + a.user.id, 30)
+  reserve(db, a, job, 10, s.title, "request")
+  db.put("jobs", job, {
+    id: job,
+    songId: s.id,
+    createdAt: Date.now(),
+    phase: "prepare",
+    attempts: 0,
+    readyAt: 0,
+  })
+  Object.assign(s, {
+    status: "processing",
+    stage: "Queued",
+    progress: s.hasSource ? 5 : 0,
+    error: null,
+    retry: undefined,
+  })
+  db.put("song", s.id, s)
+}
+export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset, digest?: string) {
+  const key = p.catalogId || p.externalId || null
+  check(!key || (typeof key === "string" && external.test(key)))
+  if (p.requestId) check(valid(p.requestId) && !key && source)
+  const existing =
+    p.requestId ||
+    (key && db.get<string>("recordings", key)) ||
+    (!key && digest && db.get<string>("uploads", digest))
+  if (
+    existing &&
+    source &&
+    db.get("song", existing)?.hasSource &&
+    db.get("song", existing)?.status === "failed"
+  )
+    return summary(song(db, existing))
+  const s: Doc = existing
+    ? song(db, existing)
+    : {
+        id: id(),
+        title: text(p.title) || "Recording",
+        artist: text(p.artist),
+        album: text(p.album),
+        duration: Number.isFinite(p.duration) && p.duration > 0 && p.duration <= 1200 ? p.duration : 0,
+        cover: key ? "/api/artwork/" + key : null,
+        externalId: key,
+        catalogSource: p.catalogSource === "video" ? "video" : undefined,
+        createdAt: Date.now(),
+        hasLyrics: false,
+        hasStems: false,
+        hasSource: false,
+        status: "requested",
+        stage: "Waiting for audio",
+        error: null,
+      }
+  if (s.status === "ready" || s.status === "processing" || (existing && !source && !p.acquire))
+    return summary(s)
+  check(key || source)
+  if (key) db.put("recordings", key, s.id)
+  if (source) {
+    check(!s.hasSource, "Source already saved", 409)
+    if (digest && !s.externalId) {
+      db.put("uploads", digest, s.id)
+      s.sourceKey = digest
+    }
+    db.put("source", s.id, source)
+    publish(db, { source })
+    if (cover) {
+      db.put("cover", s.id, cover)
+      publish(db, { cover })
+      s.cover = "/media/" + s.id + "/cover"
+    }
+    s.hasSource = true
+    if (p.lyrics) {
+      const parsed = parseLrc(p.lyrics)
+      db.put("sheet", s.id, { lyrics: parsed, credit: "Imported lyrics", lyricsEdited: true })
+      s.hasLyrics = true
+    }
+  }
+  if (source || p.acquire === true) schedule(db, a, s)
+  else db.put("song", s.id, s)
+  return summary(s)
+}
+function parseLrc(value: string) {
+  check(typeof value === "string" && value.length <= 256000)
+  const rows = value
+    .split(/\r?\n/)
+    .flatMap((line) => {
+      const words = line.replace(/\[[^\]]+\]/g, "").trim()
+      if (!words) return []
+      return Array.from(line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g), (m) => ({
+        start: Number(m[1]) * 60 + Number(m[2]),
+        text: words,
+      }))
+    })
+    .sort((a, b) => a.start - b.start)
+  check(rows.length, "Choose a timed LRC file")
+  return lines(rows.map((row, i) => ({ ...row, end: rows[i + 1]?.start ?? Math.min(row.start + 5, 1200) })))
+}
+export function remove(db: DB, s: Doc) {
+  const files: Files = {}
+  for (const name of ["cover", "source"]) {
+    const file = db.get<Asset>(name, s.id)
+    if (file) files[name] = file
+  }
+  db.retire(keys(files))
+  for (const row of db.sql
+    .exec("SELECT key,value FROM records WHERE scope='version' AND json_extract(value,'$.songId')=?", s.id)
+    .toArray()) {
+    db.retire(keys(JSON.parse(String(row.value)).files))
+    db.del("version", String(row.key))
+  }
+  for (const j of db.all("jobs").filter((j) => j.songId === s.id)) {
+    settle(db, j.id, false)
+    db.del("jobs", j.id)
+  }
+  for (const name of ["song", "cover", "source", "sheet"]) db.del(name, s.id)
+  for (const key of [s.externalId, s.requestedExternalId]) if (key) db.del("recordings", key)
+  if (s.sourceKey) db.del("uploads", s.sourceKey)
+  for (const play of db.all("active").filter((p) => p.song === s.id)) settle(db, play.id, false)
+  db.sql.exec("DELETE FROM records WHERE scope='active' AND json_extract(value,'$.song')=?", s.id)
+  db.sql.exec("DELETE FROM records WHERE scope LIKE 'personal:%' AND key=?", s.id)
+  db.sql.exec(
+    "DELETE FROM records WHERE scope IN ('reports','repair','votes') AND json_extract(value,'$.songId')=?",
+    s.id,
+  )
+  for (const row of db.sql.exec("SELECT scope,key,value FROM records WHERE scope LIKE 'lists:%'").toArray()) {
+    const p = JSON.parse(String(row.value))
+    if (p.songIds.includes(s.id))
+      db.put(String(row.scope), String(row.key), {
+        ...p,
+        revision: p.revision + 1,
+        songIds: p.songIds.filter((k: string) => k !== s.id),
+      })
+  }
+}
+export function decision(db: DB, r: Doc, approve: boolean) {
+  check(r.status === "pending", "Already decided", 409)
+  const pending = db
+    .all("reports")
+    .filter((i) => i.fingerprint === r.fingerprint && i.status === "pending")
+    .sort((x, y) => x.at - y.at || x.id.localeCompare(y.id))
+  check(pending[0]?.id === r.id, "Review the earliest report first", 409)
+  if (approve) {
+    reward(db, r.user, r.title)
+    for (const i of pending.slice(1)) db.put("reports", i.id, { ...i, status: "duplicate" })
+  }
+  db.put("reports", r.id, { ...r, status: approve ? "approved" : "rejected" })
+}
+export function publicRepair(j?: Doc) {
+  if (!j) return null
+  const { original, fixed, note, partPositions, ...rest } = j
+  return rest
+}
+export function feedback(db: DB, a: Actor, s: Doc, method: string, action: string, p: Doc) {
+  const personal = a.user.id + ":" + s.id
+  const latest = () =>
+    db
+      .all("repair")
+      .filter((r) => r.songId === s.id)
+      .sort((x, y) => y.createdAt - x.createdAt)[0]
+  if (action) {
+    admin(a)
+    const r = p.jobId ? db.get("repair", p.jobId) : latest()
+    check(r && r.songId === s.id, "Repair unavailable", 404)
+    if (action === "preview" && method === "GET") return ok(details(db, s, a, r.fixed ?? r.original))
+    check(method === "POST" && !db.get("jobs", r.id))
+    if (action === "revert" && r.fixed === s.version) {
+      publishVersion(db, s, version(db, s, r.original))
+      r.status = "reverted"
+    } else if (action === "apply" && r.fixed && s.version === r.original) {
+      publishVersion(db, s, version(db, s, r.fixed))
+      r.status = "applied"
+    } else check(action === "keep", "Version changed", 409)
+    db.put("repair", r.id, r)
+  } else if (method === "POST") {
+    db.throttle("report:" + a.user.id, 30)
+    check(s.status === "ready" && ["good", "bad"].includes(p.rating))
+    db.put("votes", personal, { user: a.user.id, songId: s.id, rating: p.rating })
+    if (p.rating === "bad") {
+      const reasons = [...new Set<string>(Array.isArray(p.reasons) ? p.reasons : [])]
+      check(
+        reasons.length &&
+          reasons.every((r) =>
+            [
+              "early",
+              "late",
+              "drift",
+              "wrong_words",
+              "missing_lyrics",
+              "wrong_part",
+              "lead_bleed",
+              "backing",
+              "artifacts",
+              "other",
+            ].includes(r),
+          ),
+      )
+      const position = p.position ?? null
+      check(
+        position === null
+          ? !reasons.includes("wrong_part")
+          : Number.isFinite(position) && position >= 0 && position <= s.duration,
+      )
+      const now = Date.now(),
+        note = text(p.note, 600)
+      const old = latest()
+      const r: Doc =
+        old?.status === "queued" && old.original === s.version
+          ? old
+          : {
+              id: id(),
+              songId: s.id,
+              createdAt: now,
+              original: s.version,
+              status: "queued",
+              stage: "Queued",
+              progress: 0,
+              summary: "",
+              reasons: [],
+              partPositions: [],
+              position,
+              note,
+              previewAudio: false,
+              previewLyrics: false,
+            }
+      let added = false
+      for (const reason of reasons) {
+        const fingerprint = [s.id, s.version, reason, Math.floor((position ?? 0) / 10)].join(":")
+        const prior = db.all("reports").filter((i) => i.fingerprint === fingerprint)
+        if (prior.some((i) => i.status === "approved" || (i.user === a.user.id && i.status === "pending")))
+          continue
+        const key = id()
+        db.put("reports", key, {
+          id: key,
+          user: a.user.id,
+          songId: s.id,
+          title: s.title,
+          reason,
+          note,
+          position,
+          job: r.id,
+          fingerprint,
+          at: now,
+          status: "pending",
+        })
+        if (!r.reasons.includes(reason)) r.reasons.push(reason)
+        if (reason === "wrong_part") r.partPositions.push(position)
+        added = true
+      }
+      if (added) {
+        db.put("repair", r.id, r)
+        if (!db.get("jobs", r.id))
+          db.put("jobs", r.id, {
+            id: r.id,
+            songId: s.id,
+            repair: true,
+            createdAt: now,
+            phase: "prepare",
+            readyAt: 0,
+            attempts: 0,
+          })
+      }
+    }
+  } else check(method === "GET")
+  const votes = db.all("votes").filter((v) => v.songId === s.id)
+  return ok({
+    good: votes.filter((v) => v.rating === "good").length,
+    bad: votes.filter((v) => v.rating === "bad").length,
+    job: publicRepair(latest()),
+  })
+}

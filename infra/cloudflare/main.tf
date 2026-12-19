@@ -14,7 +14,7 @@ variable "account_id" { type = string }
 variable "zone_id" { type = string }
 variable "hostname" {
   type    = string
-  default = "beta.pjevo.com"
+  default = "pjevo.com"
   validation {
     condition     = can(regex("^[a-z0-9][a-z0-9.-]+[.][a-z]+$", var.hostname))
     error_message = "Use a lowercase hostname without a scheme, port or path."
@@ -51,6 +51,7 @@ resource "cloudflare_r2_bucket_lifecycle" "staging" {
 }
 
 resource "cloudflare_workers_custom_domain" "app" {
+  depends_on = [terraform_data.release]
   count      = var.activate_domain ? 1 : 0
   account_id = var.account_id
   zone_id    = var.zone_id
@@ -59,4 +60,4 @@ resource "cloudflare_workers_custom_domain" "app" {
 }
 
 output "origin" { value = "https://${var.hostname}" }
-output "worker_url" { value = "wss://${var.hostname}" }
+output "worker_url" { value = "https://${var.hostname}" }

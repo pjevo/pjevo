@@ -1,0 +1,212 @@
+// The single named library owns all mutations. Keep audio out of SQLite.
+export type Doc = Record<string, any>
+export const id = () => crypto.randomUUID().replaceAll("-", "")
+export const valid = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{32}$/.test(s)
+export const text = (s: unknown, n = 240) => (typeof s === "string" ? s.trim().slice(0, n) : "")
+export const enc = new TextEncoder()
+export const hex = (b: ArrayBuffer) =>
+  Array.from(new Uint8Array(b), (v) => v.toString(16).padStart(2, "0")).join("")
+export const hash = async (s: string) => hex(await crypto.subtle.digest("SHA-256", enc.encode(s)))
+export class Problem extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+export function check(value: unknown, message = "Invalid request", status = 400): asserts value {
+  if (!value) throw new Problem(status, message)
+}
+export async function bounded(r: Request | Response, max = 768 * 1024) {
+  check(Number(r.headers.get("content-length") || 0) <= max, "Too large", 413)
+  const reader = r.body?.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  while (reader) {
+    const { value, done } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > max) {
+      await reader.cancel()
+      throw new Problem(413, "Too large")
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(size)
+  let pos = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, pos)
+    pos += chunk.length
+  }
+  return bytes
+}
+export async function body(req: Request, max?: number): Promise<Doc> {
+  if (!req.body) return {}
+  const bytes = await bounded(req, max)
+  if (!bytes.length) return {}
+  let obj
+  try {
+    obj = JSON.parse(new TextDecoder().decode(bytes))
+  } catch {}
+  check(obj && typeof obj === "object" && !Array.isArray(obj))
+  return obj
+}
+export class DB {
+  // Most UI polls read the same library. Keep an in-memory copy while the
+  // object is active. SQLite remains authoritative across hibernation.
+  private songs?: Map<string, Doc>
+  constructor(
+    public storage: DurableObjectStorage,
+    public env: Env,
+  ) {
+    storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS records(scope TEXT,key TEXT,value TEXT NOT NULL,PRIMARY KEY(scope,key)) WITHOUT ROWID",
+    )
+    storage.sql.exec("CREATE TABLE IF NOT EXISTS limits(bucket TEXT PRIMARY KEY, until INTEGER,n INTEGER)")
+    storage.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON limits(until)")
+    storage.sql.exec("CREATE TABLE IF NOT EXISTS garbage(key TEXT PRIMARY KEY, expires INTEGER)")
+    storage.sql.exec("CREATE INDEX IF NOT EXISTS clean ON garbage(expires)")
+  }
+  get sql() {
+    return this.storage.sql
+  }
+  tx<T>(fn: () => T): T {
+    try {
+      return this.storage.transactionSync(fn)
+    } catch (e) {
+      this.songs = undefined
+      throw e
+    }
+  }
+  get<T = Doc>(scope: string, key: string): T | undefined {
+    const row = this.sql.exec("SELECT value FROM records WHERE scope=? AND key=?", scope, key).toArray()[0]
+    return row ? JSON.parse(String(row.value)) : undefined
+  }
+  all<T = Doc>(scope: string): T[] {
+    if (scope === "song" && this.songs) return [...this.songs.values()] as T[]
+    const rows = this.sql
+      .exec("SELECT value FROM records WHERE scope=?", scope)
+      .toArray()
+      .map((r) => JSON.parse(String(r.value)))
+    if (scope === "song") this.songs = new Map(rows.map((r) => [r.id, r]))
+    return rows
+  }
+  put<T>(scope: string, key: string, v: T) {
+    const data = JSON.stringify(v)
+    check(enc.encode(data).length < 1800000, "Record too large", 413)
+    this.sql.exec("INSERT OR REPLACE INTO records VALUES (?,?,?)", scope, key, data)
+    if (scope === "song") this.songs?.set(key, JSON.parse(data))
+    return v
+  }
+  del(scope: string, key?: string) {
+    if (scope === "song" && this.songs) key === undefined ? this.songs.clear() : this.songs.delete(key)
+    if (key === undefined) this.sql.exec("DELETE FROM records WHERE scope=?", scope)
+    else this.sql.exec("DELETE FROM records WHERE scope=? AND key=?", scope, key)
+  }
+  throttle(key: string, n: number, ms = 60000) {
+    const now = Date.now()
+    this.sql.exec("DELETE FROM limits WHERE until<=?", now)
+    const row = this.sql
+      .exec(
+        "INSERT INTO limits VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET n=n+1 RETURNING n",
+        key,
+        now + ms,
+      )
+      .one()
+    check(Number(row.n) <= n, "Please try again later", 429)
+  }
+  wake(when = Date.now() + 1) {
+    const old = this.get<number>("clock", "alarm")
+    if (!old || when < old) {
+      this.put("clock", "alarm", when)
+      void this.storage.setAlarm(when)
+    }
+  }
+  retire(keys: string[], expires = Date.now() + 3600000) {
+    for (const key of keys) this.sql.exec("INSERT OR REPLACE INTO garbage VALUES(?,?)", key, expires)
+    if (keys.length) this.wake(expires)
+  }
+  async clean() {
+    const now = Date.now()
+    const housekeeping = this.get<number>("clock", "cleanup") || 0
+    if (housekeeping <= now) {
+      this.put("clock", "cleanup", now + 3600000)
+      for (const row of this.sql
+        .exec("SELECT key FROM records WHERE scope='imports' AND json_extract(value,'$.expires')<=?", now)
+        .toArray()) {
+        this.del("import:" + row.key)
+        this.del("imports", String(row.key))
+      }
+      this.sql.exec(
+        "DELETE FROM records WHERE scope IN ('prompts','sessions') AND json_extract(value,'$.expires')<=?",
+        now,
+      )
+      this.sql.exec("DELETE FROM records WHERE scope='events' AND CAST(value AS INTEGER)<?", now - 86400000)
+      this.sql.exec("DELETE FROM records WHERE scope='queue' AND json_extract(value,'$.at')<?", now - 86400000)
+    }
+    const keys = this.sql
+      .exec("SELECT key FROM garbage WHERE expires<=? LIMIT 128", Date.now())
+      .toArray()
+      .map((r) => String(r.key))
+    if (keys.length) {
+      await this.env.LIBRARY.delete(keys)
+      for (const key of keys) this.sql.exec("DELETE FROM garbage WHERE key=?", key)
+    }
+    const next = this.sql.exec("SELECT min(expires) AS t FROM garbage").one().t
+    if (next) this.wake(Number(next))
+  }
+}
+export type User = {
+  id: string
+  registered: boolean
+  name: string
+  avatar: string
+  month: string
+  monthly: number
+  earned: number
+  rewards: number
+  preferences: Record<string, string>
+}
+export type Session = { id: string; user: string; verified: number; expires: number; device: string }
+export type Actor = { session: Session; key: string; user: User; reviewer: boolean }
+export function admin(a: Actor) {
+  check(a.reviewer, "Reviewer access required", 403)
+}
+export const ok = (v: unknown = {}) => Response.json(v)
+export const song = (db: DB, key: string) => {
+  const s = db.get("song", key)
+  check(s, "Song not found", 404)
+  return s
+}
+export function lines(input: unknown, duration = 1200) {
+  check(Array.isArray(input) && input.length <= 2500)
+  let start = -1
+  for (const line of input) {
+    check(
+      typeof line?.text === "string" &&
+        line.text.length <= 2000 &&
+        Number.isFinite(line.start) &&
+        line.start >= 0 &&
+        line.start >= start &&
+        Number.isFinite(line.end) &&
+        line.end >= line.start &&
+        line.end <= duration + 0.5,
+      "Invalid lyric timing",
+    )
+    start = line.start
+    if (line.words !== undefined) {
+      check(Array.isArray(line.words) && line.words.length <= 512)
+      for (const word of line.words)
+        check(
+          typeof word?.text === "string" &&
+            Number.isFinite(word.start) &&
+            Number.isFinite(word.end) &&
+            word.start >= 0 &&
+            word.end >= word.start &&
+            word.end <= duration + 0.5,
+        )
+    }
+  }
+  return input
+}

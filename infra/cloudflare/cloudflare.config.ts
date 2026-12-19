@@ -1,18 +1,16 @@
-import { bindings, defineConfig, defineContainer, exports } from "cf/config"
+import { bindings, defineConfig, exports } from "cf/config"
 import { env } from "node:process"
-import { providerSettings } from "./provider.ts"
+import { providerSettings, services } from "./provider.ts"
 import * as entrypoint from "./index.ts" with { type: "cf-worker" }
 
 const provider = providerSettings(env.PJEVO_PROVIDER_ORIGIN, env.PJEVO_PROVIDER_API, env.PJEVO_PUBLIC_ORIGIN)
+const plugins = services(env.PJEVO_PROVIDER_SERVICES)
+if (plugins.length && (provider.browser || provider.api))
+  throw new Error("Choose either the private registry or a standalone catalog")
+const enabled = plugins.filter(p => p.enabled)
 const reviewer = env.PJEVO_REVIEWER_ID
 if (reviewer !== undefined && !/^[0-9a-f]{32}$/.test(reviewer))
   throw new Error("PJEVO_REVIEWER_ID must be the 32-character ID from Account → Profile")
-const service = defineContainer({
-  name: "pjevo-core",
-  schedulingPolicy: "durable-object",
-  images: { base: { dockerfile: "../host/Dockerfile", buildContext: "../.." } },
-})
-
 export default defineConfig({
   worker: {
     name: "pjevo",
@@ -25,18 +23,20 @@ export default defineConfig({
       PJEVO_PUBLIC_ORIGIN: bindings.secret(),
       PJEVO_PROVIDER_ORIGIN: provider.browser ? bindings.text(provider.browser) : undefined,
       PJEVO_PROVIDER_API: provider.api ? bindings.text(provider.api) : undefined,
+      ...Object.fromEntries(enabled.map(({worker, binding}) =>
+        [binding, bindings.worker({worker, exportName: "Catalog"})])),
+      PJEVO_PROVIDER_SERVICES: plugins.length ? bindings.text(env.PJEVO_PROVIDER_SERVICES!) : undefined,
+      PJEVO_PROVIDER_TOKENS_JSON: enabled.length ? bindings.secret() : undefined,
       PJEVO_PROVIDER_TOKEN: provider.api ? bindings.secret() : undefined,
-      PJEVO_PROVIDER_PROFILE_JSON: env.PJEVO_USE_PROVIDER_PROFILE === "1" ? bindings.secret() : undefined,
+      PJEVO_IMPORT_LYRICS: env.PJEVO_IMPORT_LYRICS === "1" ? bindings.text("1") : undefined,
       PJEVO_REVIEWER_ID: reviewer ? bindings.text(reviewer) : undefined,
       PREVIEW_PASSWORD: bindings.secret(),
       PROCESSORS: bindings.secret(),
     },
     exports: {
-      Library: exports.durableObject({ storage: "sqlite", container: service }),
-      Storage: exports.worker(),
+      Library: exports.durableObject({ storage: "sqlite" }),
       Provider: exports.worker(),
     },
     observability: { enabled: true, traces: { enabled: true, headSamplingRate: 0.01 } },
   },
-  containers: [service],
 })

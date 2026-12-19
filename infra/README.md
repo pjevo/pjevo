@@ -1,106 +1,110 @@
 # Pjevo on Cloudflare
 
-This is a private, single-library deployment. The only required process outside Cloudflare is the model worker. The Mac opens outbound TLS connections to port 443. It needs no public IP, shared filesystem, inbound port, Cloudflare token or direct access to the database.
+Pjevo has one production origin, `https://pjevo.com`. The private access gate stays enabled. The hosted app runs on Cloudflare Workers, Static Assets, a SQLite-backed Durable Object and a private R2 bucket. A Mac runs one outbound processing agent. No container, Docker registry, public Mac address or shared filesystem is required.
 
 | Component | Responsibility |
 | --- | --- |
-| Workers Static Assets | Built React app on the same origin as the API |
-| Cloudflare Worker | Private preview password, route selection and trusted client IP |
-| Durable Object named `main` | One active Linux container for the library |
-| Cloudflare Container | Rust API, scheduling, accounts and FFmpeg. Private Python storage proxy and processor gateway |
-| Private R2 bucket | SQLite checkpoint, lyrics, versions, timing data and lossless media |
-| Mac | Separation, singer analysis, transcription, alignment and repairs |
-| Optional standalone provider | Catalog, audio acquisition and synced lyric lookup for authorized recordings |
+| [Worker](cloudflare/index.ts) and Static Assets | Serve the built React app, check the exact HTTPS origin, gate browser access and authenticate processors separately |
+| [Library](cloudflare/api.ts) Durable Object named `main` | Own accounts, passkeys, balances, playlists, recording versions, reports, leases and queue order in SQLite |
+| [Scheduler](cloudflare/jobs.ts) | Prepare up to three requests concurrently, prioritize repairs, interleave active play queues, manage retries and learn processing rates |
+| [Catalog](cloudflare/catalog.ts) | Discover optional services and retrieve authorized recordings, artwork and lyrics over private bindings |
+| [R2](cloudflare/objects.ts) | Hold private source audio, artwork and versioned lossless tracks. The Worker serves authorized byte ranges |
+| [Mac agent](../workers/native.py) | Decode locally, separate vocals, identify lead parts and doubles, run Whisper, repair songs and encode FLACs |
 
-This needs [Workers Paid and Containers](https://developers.cloudflare.com/containers/platform/pricing/). The container requests one vCPU, 3 GiB memory and 20 GB temporary disk. Budget for continuous operation with a connected Mac. Storage and operations can also exceed [R2's free allowance](https://developers.cloudflare.com/r2/pricing/). Desktop playback and local workers remain independent.
+**This starts a fresh cloud library.** The desktop database, existing media directories and older container checkpoints are separate. No startup code imports them. Preserve them and their backups. An existing container installation needs a separate data migration and verified reconciliation before any cutover. The older host and gateway tools are outside this release.
+
+Check [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [Durable Objects usage](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [R2 rates](https://developers.cloudflare.com/r2/pricing/) against actual traffic. The design removes the container dependency. Local tests cannot establish the production CPU, request, database or storage budget. The browser gate runs even on asset requests. Multiple FLACs per song, repeated polling, processor progress and the optional services all contribute to usage.
 
 ## Verify locally
 
-Run from the repository root with Node 24 or newer, npm, Docker, Terraform 1.10+ and the local model installation from `./setup.sh`. Leave room for Linux builds in addition to the app's 5 GiB free-space threshold. The build targets linux/amd64, including on Apple Silicon.
+Use Node 24 or newer, npm and Terraform 1.10 or newer. From the repository root in an isolated checkout, run
 
 ```sh
 npm ci --prefix web
 npm ci --prefix infra/cloudflare
 terraform -chdir=infra/cloudflare init -backend=false
+terraform -chdir=infra/cloudflare fmt -check
 terraform -chdir=infra/cloudflare validate
-make test-remote
+terraform -chdir=infra/cloudflare test
 make test-cloud
 ```
 
-The audio test uses generated tones and throwaway data directories. The cloud test runs the Worker bundle in Miniflare, checks conditional writes, runs a deployment dry run, and boots the Linux image twice with a private test bucket in memory. It never uses the desktop library. These checks do not establish live DNS, container networking or real R2 availability.
+The Terraform tests use a mock provider. The cloud tests use the bundled Worker with Miniflare, test credentials, temporary SQLite and R2, simulated private catalogs, and a CLI dry run. For an integrated Mac test, run `./setup.sh` once on a fresh machine, install the local Whisper Turbo model with `tools/transcribe-setup.sh` if needed, then run `make test-native`. This also processes a generated tone with a supplied timed line and checks authenticated playback of all four main FLACs. It uses CPU and temporary files. No live catalog or desktop database is required.
 
-## Provision a private instance
+For an optional Chromium check, install Playwright separately with its browser, set `PLAYWRIGHT` to its absolute module path and run `(cd infra/cloudflare && node --test ui-smoke.mjs)` after building. It uses the web bundle, a virtual passkey and local API dispatch to verify registration and chunked import. Static page requests stay local.
 
-Use a Cloudflare zone you control. The default hostname is `beta.pjevo.com`. This setup uses the fixed names `pjevo`, `pjevo-core` and `pjevo-library`. Use a separate account or change all names together before creating a second environment. Verify those names and the DNS record are unused before first apply.
+## Production settings
 
-1. Supply a scoped Cloudflare API token through the environment and set `TF_VAR_account_id`, `TF_VAR_zone_id` and `TF_VAR_hostname`. Terraform needs R2 and Worker custom domain permissions. The Cloudflare CLI also needs Worker, Durable Object and Container deployment access. Keep the token and Terraform state outside version control. The default backend is local, so retain the state securely between runs.
-2. Keep `TF_VAR_activate_domain` unset for the first apply. Terraform allocates the private R2 bucket and a one-day expiry for abandoned `staging/` objects. No bucket public access or browser CORS is required.
-3. Generate credentials once in a new private directory. The preview login is `pjevo` with the generated `PREVIEW_PASSWORD`. Import it into your password manager. Ordinary users still have separate cookie sessions inside the app. The Mac only needs `mac.token`.
+Keep the Cloudflare API token, account ID, zone ID, Terraform state and credentials outside source control. Use an account with R2 enabled, the correct zone and narrowly scoped access for R2, Worker releases, Durable Objects and custom domains. Set `CLOUDFLARE_API_TOKEN`, `TF_VAR_account_id` and `TF_VAR_zone_id` from a private operator environment. Check for existing resources and DNS records before provisioning. Retain the same protected Terraform state across releases.
 
 ```sh
-export TF_VAR_hostname=beta.pjevo.com
+export TF_VAR_hostname=pjevo.com
+export PJEVO_PUBLIC_ORIGIN="https://$TF_VAR_hostname"
 export CLOUDFLARE_ACCOUNT_ID="$TF_VAR_account_id"
-terraform -chdir=infra/cloudflare init
-terraform -chdir=infra/cloudflare plan -out=storage.tfplan
-terraform -chdir=infra/cloudflare apply storage.tfplan
-python3 infra/cloudflare/credentials.py "https://$TF_VAR_hostname" "$HOME/.config/pjevo-beta"
+export PJEVO_APP_SECRETS_FILE="$HOME/.config/pjevo/core/secrets.json"
+# First installation only. The directory must be new.
+python3 infra/cloudflare/credentials.py "$PJEVO_PUBLIC_ORIGIN" "$HOME/.config/pjevo/core"
 ```
 
-4. Deploy the build produced by `make test-cloud` via the pinned Cloudflare CLI. Build output links the Worker, static files, container image, R2 binding and Durable Object class. Terraform owns the durable bucket and host mapping. The CLI owns release artifacts and the container application. `--no-provision` prevents automatic creation of an unexpected storage binding. Secrets go to the CLI directly and stay out of Terraform state.
-5. After the Worker exists, enable the custom domain. **Keep the activation setting true on subsequent plans** to keep the mapping in place.
+The browser gate uses HTTP Basic username `pjevo` and the generated `PREVIEW_PASSWORD`. User accounts have separate secure cookies and passkeys. The secrets file also includes the exact public origin and `PROCESSORS`, a JSON string containing a unique 64-character lowercase hex token for each processor ID. Keep all secret files owner-only. Only the matching token file goes to a processor. Do not copy production credentials into a test.
 
-```sh
-npm --prefix infra/cloudflare run deploy -- --secrets-file "$HOME/.config/pjevo-beta/secrets.json"
-export TF_VAR_activate_domain=true
-terraform -chdir=infra/cloudflare plan -out=domain.tfplan
-terraform -chdir=infra/cloudflare apply domain.tfplan
-```
+To appoint a reviewer after registration, set `PJEVO_REVIEWER_ID` in the build environment to their 32-character ID from **Account → Profile**. The default grants no one this role. It includes library administration, priority overrides, unlimited credits and manual review of other users' reports. See [account permissions](../ACCOUNTS.md). Rebuild and release with the setting removed to revoke it. The hosted agent runs its model subprocesses offline. Online text review is disabled.
 
 ## Optional provider
 
-For custom recording links or an existing library with provider-specific recording fields, follow [the catalog profile guide](../PROVIDERS.md). Add the contents of the profile as a **JSON string** under `PJEVO_PROVIDER_PROFILE_JSON` in the private Worker deployment secrets file. Set `PJEVO_USE_PROVIDER_PROFILE=1` when building the Worker. Only the link hosts are shared with browsers. Keep the profile in place for offline access during a library upgrade. Adding, changing or removing the binding renews the container at the next startup. Do not put a local file path, token or API address in the profile.
+File uploads work with all provider variables unset. Choose only one transport before building. The [provider contract](../PROVIDERS.md#private-provider-v1) describes the manifest and allowed operations.
 
-Leave both provider settings unset for uploads only. Choose one mode before running `make test-cloud`. The two origin settings are mutually exclusive. Use a canonical HTTPS origin on a separate host, without credentials, path, query or trailing slash.
+### Private service bindings
 
-### One-click requests
+Install each provider independently in the same Cloudflare account with a named `Catalog` Worker entrypoint. Disable workers.dev, preview URLs, custom domains and public routes. Terraform checks the first two settings for enabled services. Check the other routes separately. Keep the provider implementation and the operator registry outside this repository.
 
-1. Run the standalone provider separately. Configure a random bearer token using 32–128 ASCII letters, digits, underscores or hyphens. Python's `secrets.token_urlsafe(32)` produces a suitable value.
-2. Add the same token under `PJEVO_PROVIDER_TOKEN` in the private Worker deployment file `$HOME/.config/pjevo-beta/secrets.json` generated above. Keep the token out of the build environment, Terraform, the browser, and the Mac model worker.
-3. Set `PJEVO_PROVIDER_API=https://provider.example.org` in the build environment, substituting the provider's actual origin. Leave `PJEVO_PROVIDER_ORIGIN` unset. Deploy the tested build with the secrets file as above. If the running Worker lacks a valid token, it leaves acquisition disabled.
+```sh
+unset PJEVO_PROVIDER_ORIGIN PJEVO_PROVIDER_API
+export PJEVO_PROVIDER_SERVICES="$(cat "$HOME/.config/pjevo/registry.json")"
+export TF_VAR_provider_services="$PJEVO_PROVIDER_SERVICES"
+```
 
-Rust receives only `PJEVO_PROVIDER_API=http://provider.internal` inside the isolated container. A private Worker intercept adds the bearer token for the configured HTTPS host. It accepts JSON objects up to 16 KiB via POST on `/v1/search`, `/v1/resolve`, `/v1/suggestions`, `/v1/alternates`, `/v1/artwork`, `/v1/lyrics` and `/v1/audio`. It discards caller credentials, refuses redirects, forwards retry hints and streams progress and audio without caching. No public relay route or change to browser permissions is needed.
+The registry is a non-secret JSON map of plugin IDs to entries with a `worker` name. Optional fields are `enabled` (default true), `priority` (1–65535, lower first, default 100), `namespace` (for trusted mirrors) and `legacyIds` (at most one owner of unprefixed IDs). Up to 16 different Workers are supported. Each ID must match its manifest. Keep this identity stable. The build produces a service binding for each enabled entry.
 
-Verify a permitted request from the app through playback, including synced lyrics when available. Rotate the key on both the service and Worker together. To disable the connection, remove the secret and rebuild and deploy with the API setting unset. On the next Durable Object startup a provider configuration change triggers graceful container replacement even when the image stays the same.
+In the private app secrets file, set `PJEVO_PROVIDER_TOKENS_JSON` to a **JSON string** mapping each enabled plugin ID to its own 32–128 character URL-safe bearer token. Match the private service's credential exactly. Omit the field for an empty or entirely disabled registry. The relay rebuilds headers and rejects redirects. It sends neither app cookies nor processor credentials to a provider. Missing bindings have no network fallback. Enable `PJEVO_IMPORT_LYRICS=1` at build time only to allow lyric lookup by metadata for plain uploads.
 
-### Browser discovery only
+### Other catalog modes
 
-Set `PJEVO_PROVIDER_ORIGIN` in the build environment, for example `https://catalog.example.org`. Leave `PJEVO_PROVIDER_API` and the token unset. The catalog origin is public and the provider must allow the exact app origin.
+For an independent HTTPS API set `PJEVO_PROVIDER_API` at build time and add `PJEVO_PROVIDER_TOKEN` to the secrets file. For browser discovery and file attachment set only `PJEVO_PROVIDER_ORIGIN`. Use a separate canonical HTTPS origin without a trailing slash. This browser origin is allowed in the site's image and connection policies. The provider must allow the exact app origin. Unset both registry variables and omit service credentials in these modes.
 
-The Worker allows this origin only for browser connections and images. Rust receives the same value at container startup and returns it in `/api/health`. The container keeps external Internet access disabled. To change or remove a catalog, rebuild and redeploy with the new setting or with it unset. On startup the Durable Object checks for changed settings even if the image is unchanged. Check the health response and the web page’s Content Security Policy together.
+## Release with Terraform
 
-## Optional library reviewer
+Terraform owns `pjevo-library`, its staging lifecycle and the optional production domain. The bucket has destroy protection. The `terraform_data.release` action invokes the pinned Cloudflare CLI for the prebuilt `pjevo` Worker, its assets, bindings and SQLite Durable Object. This keeps one publisher for the complete artifact. The CLI reads secrets from the private file. Only routing configuration and a non-secret release ID belong in Terraform.
 
-By default there is no hosted reviewer. After registering a trusted account, copy its 32-character ID from **Account → Profile**. Set `PJEVO_REVIEWER_ID` in the build environment for `make test-cloud` and deploy that release. This is a server-side text binding visible to deployment administrators. Keep it out of the web build and use synthetic IDs in tests. Rust checks the registered account session. See [account permissions](../ACCOUNTS.md) before granting this role, which includes deletion, manual review and processing priority.
+1. With the production settings above, run these checks and inspect the planned changes. Leave domain activation false on a new installation. For an existing managed domain retain its current setting.
 
-To revoke access, unset `PJEVO_REVIEWER_ID`, rebuild and deploy. A change to the server environment causes a graceful container replacement on the next Durable Object startup. Verify the previous account loses administrative access. Avoid rolling back to a build that grants an obsolete role.
+```sh
+make test-cloud
+(cd infra/cloudflare && node verify-release.mjs)
+terraform -chdir=infra/cloudflare init
+export TF_VAR_app_release="$(git rev-parse HEAD)-1"
+terraform -chdir=infra/cloudflare plan -out=release.tfplan
+```
+
+2. After reviewing the exact artifact and account, apply the saved plan with `terraform -chdir=infra/cloudflare apply release.tfplan`. Use the same build directory and secrets file. A null release ID provisions storage only. For code, reviewer or secret changes, repeat verification with a fresh release ID. A hostname or registry change also triggers a release.
+3. On the first installation, once the Worker exists and the production DNS change is approved, set `TF_VAR_activate_domain=true`, review a new plan and apply it. Keep activation true on subsequent plans to retain the domain.
+4. Verify an anonymous browser receives the gate, an authenticated client gets the intended `/api/health` and catalog capabilities, and a registered test account can import, queue, play, seek, report and resume. Verify the same library after an update. Check a permitted catalog request separately. A dry run only verifies the local artifact.
 
 ## Connect the Mac
 
+Run from the repo root after installing the models. Allow outbound HTTPS and WebSocket traffic to the production hostname on port 443. Provide at least 3 GiB of free temporary space and additional space for long jobs.
+
 ```sh
-export PJEVO_WORKER_URL=wss://beta.pjevo.com
-export PJEVO_WORKER_TOKEN_FILE="$HOME/.config/pjevo-beta/mac.token"
+export PJEVO_WORKER_URL=https://pjevo.com
+export PJEVO_WORKER_ID=mac
+export PJEVO_WORKER_TOKEN_FILE="$HOME/.config/pjevo/core/mac.token"
 make remote-worker
 ```
 
-The four roles should each log a connection. The worker reconnects after sleep and reuses local models between jobs. Keep it running for new requests. The cloud host continues serving completed songs without the Mac. Browser uploads still pass through `/api/import` and are subject to [Cloudflare's request body limit](https://developers.cloudflare.com/workers/platform/limits/#request-limits), including multipart overhead. The 150 MiB local limit exceeds the 100 MB limit of Free and Pro zones. Direct browser staging is future work.
-
-For a second machine, give it a unique lowercase `PJEVO_WORKER_ID` and an independent 32-byte random token encoded as 64 lowercase hex characters. Add the pair to the JSON string in `PROCESSORS`, update the secret and confirm the container picks up the new key set. Remove a compromised key and restart to close prior sessions. The gateway rotates among available machines. The scheduler still runs at most one job per role at a time. Each job attempt uses a new identifier. A disconnected transfer restarts on a connected worker within the existing Rust job deadline. An explicit model failure or an expired deadline can still require a retry from Requests.
+The agent connects to `/processor/v2/events` for wakeups, also checks once per minute and claims one job at a time. Every download, progress report and output checks the worker ID and current attempt. The lease lasts two minutes and renews every 25 seconds. Each extra machine needs its own ID and independent random token in `PROCESSORS`. Rotate or revoke credentials by releasing the updated secret. The earlier `/processor/v1` gateway remains available separately with `make legacy-remote-worker`.
 
 ## Storage and recovery
 
-- The container's outbound `storage.internal` hostname goes to a private R2 Worker binding. Outbound Internet access is disabled. Rust only listens on loopback. The internal proxy preserves the configured HTTPS host, origin, cookies, account and playback headers, byte ranges and no-store responses. Only `/processor/v1/{role}` accepts a processor token.
-- The host saves source files and FLACs in immutable 16 MiB chunks under `v1/chunks/`. It publishes a single conditional `v1/current` object containing a live SQLite backup, file manifest, smaller files and learned rates. Only a complete upload can advance the checkpoint. One bucket belongs to one active host. A stale writer fails its conditional update. A missing checkpoint starts an empty library. A corrupt checkpoint fails startup.
-- The proxy checkpoints successful mutating API calls before returning success. If a checkpoint fails after the local transaction, refresh and check the result before retrying. Background processing is checkpointed every ten seconds and on graceful shutdown. Sudden termination can lose changes since the last checkpoint. The original source can be decoded again. In-flight scratch audio and model weights are excluded.
-- Startup restores metadata and small files. The temporary source and stem files initially contain their header and original length. Rust and the processor gateway call the private hydration service before reading audio. A checksum mismatch fails the read. Resident audio is eligible for eviction after five minutes. Do not copy the temporary filesystem as a backup.
-- This is a pilot. Keep independent backups. The compressed checkpoint is capped at 96 MiB. Old chunks are retained, including after deletion. Garbage collection, migration of an existing local library, regional failover and a production retention policy are separate work. Do not point the deployment at a personal library automatically.
-- For updates, rebuild and retest, then deploy the new release. The Durable Object signals an older image to stop before starting the new one. Check that the same account, a previously completed recording, its lyric timing and a queued request survive a restart. Test a new import and playback with the Mac disconnected after processing.
+- Source audio is limited to 150 MiB and recordings to 20 minutes. Browser uploads and agent outputs use checksummed chunks up to 8 MiB each. Catalog sources stream directly to R2. Private object names are opaque under `audio/`. The database tracks pending chunks for cleanup after a day. Active files are removed from that cleanup set during publication.
+- The scheduler keeps a single credit hold per accepted recording. Rate limits defer the affected operation. An expired model lease starts a fresh attempt with saved source audio. Terminal failure releases the hold. A stale attempt cannot publish a mix. The Mac can sleep while the cloud continues to serve published recordings.
+- The Durable Object holds metadata and version references. R2 holds media bytes. Keep independent backups of both before changing storage, identity or retention. Keep the Worker name, class, object name and bucket stable across updates. A bucket alone cannot restore the account database or queue.

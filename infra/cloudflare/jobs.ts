@@ -1,0 +1,523 @@
+import { type Doc, DB, check, id, valid, ok, body, song, lines, text, Problem } from "./state.ts"
+import { type Catalog, Retry } from "./catalog.ts"
+import { type Asset, type Files, upload, collect, download, MB, publish, keys } from "./objects.ts"
+import { type Version, version, publishVersion, decision, summary } from "./library.ts"
+import { settle } from "./wallet.ts"
+
+const leaseTime = 120000
+const outputs = ["original", "lead", "backing", "instrumental", "harmony", "doubles"]
+function current(db: DB, j: Doc) {
+  const fresh = db.get("jobs", j.id)
+  return fresh && fresh.attempt === j.attempt && fresh.phase === j.phase ? fresh : undefined
+}
+function progress(db: DB, j: Doc, patch: Doc) {
+  const scope = j.repair ? "repair" : "song",
+    key = j.repair ? j.id : j.songId
+  const old = db.get(scope, key)
+  check(old, "Missing job", 409)
+  db.put(scope, key, { ...old, ...patch })
+}
+function sorted(db: DB) {
+  const jobs = db.all("jobs"),
+    pending = new Set(jobs.filter((j) => !j.repair).map((j) => j.songId))
+  const rank = new Map<string, number>()
+  for (const queue of db.all("queue")) {
+    if (queue.at < Date.now() - 120000) continue
+    let pos = 0
+    for (const key of queue.ids) if (pending.has(key)) rank.set(key, Math.min(pos++, rank.get(key) ?? Infinity))
+  }
+  const score = (j: Doc) => (j.repair ? -2 : j.priority ? -1 : (rank.get(j.songId) ?? 999999))
+  return jobs.sort(
+    (x, y) =>
+      score(x) - score(y) ||
+      (y.priority || 0) - (x.priority || 0) ||
+      x.createdAt - y.createdAt ||
+      x.id.localeCompare(y.id),
+  )
+}
+export function listing(db: DB, owner: string, admin: boolean) {
+  const personal = new Map(db.all("personal:" + owner).map((p) => [p.id, p]))
+  const items = db
+    .all("song")
+    .sort((x, y) => y.createdAt - x.createdAt)
+    .map((s) => summary(s, personal.get(s.id)) as Doc)
+  const map = new Map(items.map((s) => [s.id, s]))
+  const jobs = sorted(db)
+  const rates = db.all("speed")
+  const rate = rates.length ? rates.reduce((sum, r) => sum + r.ratio, 0) / rates.length : 0.6
+  const lanes = Array.from(
+    { length: Math.max(1, db.all("worker").filter((w) => w.at > Date.now() - 90000).length) },
+    () => 0,
+  )
+  let position = 0
+  for (const j of [...jobs.filter((j) => j.phase === "leased"), ...jobs.filter((j) => j.phase !== "leased")]) {
+    const s = map.get(j.songId)
+    if (!s) continue
+    const seconds = j.repair
+      ? 30
+      : (s.duration || 210) * (rates.find((r) => r.worker === j.worker)?.ratio ?? rate)
+    const lane = lanes.indexOf(Math.min(...lanes))
+    const remaining = Math.max(2, seconds * (1 - (j.repair ? 0 : (s.progress ?? 0)) / 100))
+    lanes[lane] += remaining
+    if (!j.repair)
+      Object.assign(s, {
+        processingPosition: ++position,
+        canPrioritize: admin && j.phase !== "leased" && position > 1,
+        etaSeconds: Math.ceil(lanes[lane]),
+        progressRate: 100 / seconds,
+      })
+  }
+  return items
+}
+function retry(db: DB, j: Doc, error?: Retry, phase = "prepare") {
+  if (j.attempt) db.del("parts:" + j.attempt)
+  const attempts = j.attempts + 1
+  if (!error && attempts >= 4) {
+    progress(db, j, {
+      status: "failed",
+      stage: "Failed",
+      error: "Processing failed. Retry this recording.",
+      completedAt: Date.now(),
+      retry: undefined,
+    })
+    db.del("jobs", j.id)
+    settle(db, j.id, false)
+    return
+  }
+  const readyAt = error?.until ?? Date.now() + 1000 * Math.min(300, 2 ** attempts)
+  db.put("jobs", j.id, {
+    ...j,
+    phase,
+    attempts,
+    readyAt,
+    attempt: undefined,
+    worker: undefined,
+    expires: undefined,
+  })
+  progress(db, j, {
+    status: j.repair ? "queued" : "processing",
+    stage: "Queued",
+    retry: error ? { retryAt: readyAt, attempt: attempts, provider: error.provider } : undefined,
+  })
+}
+export class Scheduler {
+  constructor(
+    public db: DB,
+    public catalog: Catalog,
+    private ctx: DurableObjectState,
+  ) {}
+  notify() {
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        socket.send("work")
+      } catch {}
+    }
+  }
+  plan(notify = true) {
+    const db = this.db
+    let when = Infinity,
+      fetching = 0,
+      waiting = false
+    const jobs = db.all("jobs")
+    for (const j of jobs)
+      if (j.expires) {
+        when = Math.min(when, j.expires)
+        if (j.phase === "fetching") fetching++
+      }
+    for (const j of jobs) {
+      if (j.phase === "prepare" && fetching < 3) when = Math.min(when, j.readyAt || Date.now() + 1)
+      if (j.phase === "ready") {
+        if (j.readyAt > Date.now()) when = Math.min(when, j.readyAt)
+        else waiting = true
+      }
+    }
+    if (waiting && notify) this.notify()
+    if (when !== Infinity) db.wake(when)
+  }
+  async alarm() {
+    const db = this.db
+    db.del("clock", "alarm")
+    try {
+      const now = Date.now()
+      for (const j of db.all("jobs"))
+        if (j.expires && j.expires <= now)
+          db.tx(() => retry(db, j, undefined, j.phase === "leased" ? "ready" : "prepare"))
+      const jobs = sorted(db)
+      const free = Math.max(0, 3 - jobs.filter((j) => j.phase === "fetching").length)
+      const batch = jobs.filter((j) => j.phase === "prepare" && j.readyAt <= now).slice(0, free)
+      const tasks = batch.map((j) =>
+        this.prepare(db.put("jobs", j.id, { ...j, phase: "fetching", attempt: id(), expires: now + 300000 })),
+      )
+      this.plan()
+      await Promise.all([...tasks, db.clean()])
+    } finally {
+      this.plan()
+    }
+  }
+  async prepare(j: Doc) {
+    const db = this.db
+    try {
+      let s = song(db, j.songId)
+      if (!j.repair && !s.hasSource) {
+        progress(db, j, { stage: "Retrieving audio", retry: undefined })
+        let last = -1
+        const result = await this.catalog.audio(s, (n) => {
+          if (n >= last + 1 && current(db, j)) {
+            last = n
+            progress(db, j, { downloadProgress: Math.floor(n), progress: Math.floor(n * 0.05) })
+          }
+        })
+        if (!current(db, j)) return
+        db.tx(() => {
+          s = song(db, j.songId)
+          if (result.recording.externalId !== s.externalId) {
+            check(!db.get("recordings", result.recording.externalId))
+            s.requestedExternalId = s.externalId
+            s.externalId = result.recording.externalId
+            s.catalogSource = result.recording.catalogSource
+            s.cover = "/api/artwork/" + s.externalId
+            db.put("recordings", s.externalId, s.id)
+          }
+          if (!s.artist) s.artist = text(result.meta.artist || result.meta.uploader)
+          if (!s.album) s.album = text(result.meta.album)
+          if (s.title === "Recording") s.title = text(result.meta.track || result.meta.title) || s.title
+          db.put("source", s.id, result.file)
+          publish(db, { source: result.file })
+          Object.assign(s, { hasSource: true, stage: "Queued", progress: 5, downloadProgress: 100 })
+          db.put("song", s.id, s)
+        })
+      }
+      const cached = db.get("sheet", s.id)
+      const needsSheet = j.repair
+        ? db
+            .get("repair", j.id)
+            ?.reasons.some((r: string) => ["missing_lyrics", "wrong_words", "other"].includes(r))
+        : !cached
+      const sheet =
+        needsSheet && s.duration > 0 && !cached?.lyricsEdited ? await this.catalog.lyrics(s) : undefined
+      const active = current(db, j)
+      if (!active) return
+      db.tx(() => {
+        if (sheet?.lyrics?.length || (sheet?.context && !cached?.lyrics)) db.put("sheet", s.id, sheet)
+        const update: Doc = { stage: "Queued", retry: undefined }
+        if (!j.repair) {
+          const matched = !!db.get("sheet", s.id)?.lyrics?.length
+          Object.assign(update, { lyricsStage: matched ? "ready" : "pending", hasLyrics: matched })
+        }
+        progress(db, j, update)
+        db.put("jobs", j.id, {
+          ...active,
+          attempt: undefined,
+          phase: "ready",
+          expires: undefined,
+          readyAt: 0,
+          attempts: 0,
+        })
+      })
+    } catch (e) {
+      if (current(db, j)) db.tx(() => retry(db, j, e instanceof Retry ? e : undefined))
+    }
+  }
+  claim(worker: string) {
+    const db = this.db,
+      now = Date.now()
+    const jobs = sorted(db)
+    if (jobs.some((j) => j.worker === worker && j.phase === "leased")) return ok({ idle: true })
+    const j = jobs.find(
+      (j) =>
+        j.phase === "ready" &&
+        j.readyAt <= now &&
+        !jobs.some((other) => other.songId === j.songId && other.phase === "leased"),
+    )
+    if (!j) return ok({ idle: true })
+    const s = song(db, j.songId),
+      sheet = db.get("sheet", s.id)
+    const r = j.repair ? db.get("repair", j.id) : undefined
+    const v = r ? version(db, s, r.original) : undefined
+    const inputs: Files = v
+      ? Object.fromEntries(Object.entries(v.files).filter(([k]) => outputs.slice(0, 4).includes(k)))
+      : { source: db.get<Asset>("source", s.id)! }
+    const attempt = id()
+    db.put("jobs", j.id, { ...j, attempt, worker, started: now, phase: "leased", expires: now + leaseTime })
+    progress(db, j, {
+      status: "processing",
+      stage: j.repair ? "Preparing repair" : "Reading audio",
+      progress: j.repair ? 0 : 6,
+      retry: undefined,
+    })
+    const info = v
+      ? {
+          song: {
+            id: s.id,
+            title: s.title,
+            artist: s.artist,
+            album: s.album,
+            duration: s.duration,
+            externalId: s.externalId,
+            lyrics: v.lyrics,
+            credit: v.credit,
+            singers: v.singers,
+            lyricsEdited: v.lyricsEdited,
+            lyricsDraft: v.lyricsDraft,
+            repairCredit: v.repairCredit,
+          },
+          reasons: r!.reasons,
+          position: r!.position,
+          partPositions: r!.partPositions,
+          note: r!.note,
+        }
+      : undefined
+    return ok({
+      id: j.id,
+      attempt,
+      repair: info,
+      sheet,
+      duration: s.duration,
+      inputs: Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.size])),
+    })
+  }
+  async processor(req: Request, worker: string, path: string) {
+    const db = this.db
+    if (path === "events" && req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      const pair = new WebSocketPair()
+      for (const old of this.ctx.getWebSockets(worker)) old.close(1000, "Reconnected")
+      this.ctx.acceptWebSocket(pair[1], [worker])
+      return new Response(null, { status: 101, webSocket: pair[0] })
+    }
+    if (path === "claim" && req.method === "POST") {
+      db.put("worker", worker, { at: Date.now() })
+      const response = db.tx(() => this.claim(worker))
+      this.plan(false)
+      return response
+    }
+    const [key, attempt, op, file, index, ...extra] = path.split("/")
+    check(valid(key) && valid(attempt) && !extra.length, "Unknown job", 404)
+    const leased = () => {
+      const j = db.get("jobs", key)
+      check(
+        j && j.phase === "leased" && j.worker === worker && j.attempt === attempt && j.expires > Date.now(),
+        "Lease expired",
+        409,
+      )
+      return j
+    }
+    const job = leased()
+    if (op === "input" && req.method === "GET") {
+      const s = song(db, job.songId)
+      const asset =
+        job.repair && outputs.slice(0, 4).includes(file)
+          ? version(db, s, db.get("repair", job.id)!.original).files[file]
+          : !job.repair && file === "source"
+            ? db.get<Asset>("source", s.id)
+            : undefined
+      check(asset, "Input unavailable", 404)
+      return download(db, asset, req)
+    }
+    const group = "parts:" + attempt
+    if (op === "output" && req.method === "PUT") {
+      check(
+        outputs.includes(file) &&
+          (!job.repair || ["lead", "backing", "instrumental"].includes(file)) &&
+          /^\d+$/.test(index),
+      )
+      return upload(db, req, group, file, Number(index), 432 * MB, leased)
+    }
+    check(req.method === "POST" && !file)
+    const p = await body(req, 1400000)
+    if (op === "decoded") {
+      const j = leased()
+      check(!j.repair && Number.isFinite(p.duration) && p.duration > 0 && p.duration <= 1200)
+      const s = song(db, j.songId)
+      s.duration = p.duration
+      db.put("song", s.id, s)
+      const cached = db.get("sheet", s.id)
+      if (cached?.lyricsEdited) return ok({ sheet: cached })
+      try {
+        const sheet = await this.catalog.lyrics(s)
+        leased()
+        if (sheet.lyrics || sheet.context) db.put("sheet", s.id, sheet)
+        else db.del("sheet", s.id)
+        progress(db, j, { hasLyrics: !!sheet.lyrics, lyricsStage: sheet.lyrics ? "ready" : "pending" })
+        return ok({ sheet })
+      } catch (e) {
+        if (!(e instanceof Retry)) throw e
+        db.tx(() => retry(db, leased(), e))
+        this.plan()
+        return ok({ deferred: true })
+      }
+    }
+    if (op === "finish") {
+      const files: Files = {}
+      for (const [name, n] of Object.entries(p.files ?? {})) {
+        check(outputs.includes(name) && typeof n === "number")
+        files[name] = collect(db, group, name, "audio/flac", n)
+      }
+      const duration = job.repair ? song(db, job.songId).duration : p.duration
+      check(Number.isFinite(duration) && duration > 0 && duration <= 1200)
+      await Promise.all(
+        Object.values(files).map(async (f) => {
+          const head = await db.env.LIBRARY.get(f.parts[0].key, { range: { offset: 0, length: 42 } })
+          check(head, "Missing upload")
+          const v = new DataView(await head.arrayBuffer())
+          check(
+            v.byteLength === 42 &&
+              v.getUint32(0) === 0x664c6143 &&
+              (v.getUint8(4) & 127) === 0 &&
+              v.getUint32(18) >>> 12 === 44100 &&
+              ((v.getUint32(18) >>> 9) & 7) === 1 &&
+              Math.abs(v.getUint32(22) / 44100 - duration) < 0.1,
+            "Invalid stem",
+            422,
+          )
+        }),
+      )
+      db.tx(() => this.finish(leased(), files, p, duration))
+    } else if (op === "fail") db.tx(() => retry(db, leased(), undefined, "ready"))
+    else if (op === "progress") {
+      const j = leased()
+      j.expires = Date.now() + leaseTime
+      db.put("jobs", key, j)
+      db.put("worker", worker, { at: Date.now() })
+      if (p.stage) {
+        check(Number.isFinite(p.progress) && p.progress >= 0 && p.progress <= 99)
+        const info: Doc = { stage: text(p.stage, 80), progress: Math.floor(p.progress) }
+        if (j.repair) {
+          if (["prepare", "parts", "lyrics", "audio", "verify"].includes(p.step)) info.repairStep = p.step
+          if (Number.isFinite(p.percent)) info.stepProgress = Math.min(99, Math.max(0, Math.floor(p.percent)))
+        } else if (p.progress >= 8) info.hasDecoded = true
+        progress(db, j, info)
+      }
+      return ok()
+    } else throw new Problem(404, "Unknown operation")
+    this.plan()
+    return ok()
+  }
+  finish(j: Doc, files: Files, p: Doc, duration: number) {
+    const db = this.db,
+      s = song(db, j.songId),
+      sheet = db.get("sheet", s.id)
+    const r = j.repair ? db.get("repair", j.id) : undefined
+    const prev = r ? version(db, s, r.original) : undefined
+    const audio = Object.keys(files).length > 0
+    check(
+      r
+        ? !audio || (Object.keys(files).length === 3 && files.lead && files.backing && files.instrumental)
+        : files.original &&
+            files.lead &&
+            files.backing &&
+            files.instrumental &&
+            !!files.harmony === !!files.doubles,
+    )
+    const v: Version = {
+      ...prev,
+      id: id(),
+      songId: s.id,
+      files: { ...prev?.files, ...files },
+      lyrics: prev?.lyrics ?? [],
+    }
+    if (audio && prev) {
+      delete v.files.doubles
+      delete v.files.harmony
+    }
+    if (p.singers) {
+      const { count, segments } = p.singers
+      check(
+        Number.isInteger(count) &&
+          count >= 1 &&
+          count <= 32 &&
+          Array.isArray(segments) &&
+          segments.length < 10000,
+      )
+      check(
+        segments.every(
+          (x: Doc) =>
+            Number.isInteger(x.singer) &&
+            x.singer >= 1 &&
+            x.singer <= count &&
+            Number.isFinite(x.start) &&
+            x.start >= 0 &&
+            Number.isFinite(x.end) &&
+            x.end > x.start &&
+            x.end <= duration + 1,
+        ),
+      )
+      v.singers = { count, segments }
+    }
+    const original = sheet?.lyrics
+      ?.filter((l: Doc) => l.start < duration)
+      .map((l: Doc) => ({ ...l, end: Math.min(duration, l.end) }))
+    if (p.lyrics?.length) {
+      v.lyrics = lines(p.lyrics, duration)
+      if (prev?.lyricsEdited || (!prev && original?.length)) {
+        const reference = prev?.lyricsEdited ? prev.lyrics : original
+        check(
+          v.lyrics.map((l) => l.text).join(" ") === reference.map((l: Doc) => l.text).join(" "),
+          "Protected lyrics changed",
+        )
+      }
+    }
+    if (!prev) {
+      if (original?.length) {
+        v.catalogLyrics = original
+        v.credit = sheet!.credit
+        v.lyricsEdited = sheet!.lyricsEdited
+        if (!v.lyrics.length) v.lyrics = original
+        else v.alignmentModel = text(p.model)
+      } else if (v.lyrics.length) {
+        v.lyricsDraft = true
+        v.transcriptionModel = text(p.model)
+      }
+      Object.assign(s, {
+        duration,
+        status: "ready",
+        stage: "Ready to sing",
+        progress: 100,
+        completedAt: Date.now(),
+        mixStage: "done",
+      })
+      publishVersion(db, s, v)
+      settle(db, j.id, true)
+      const old = db.get("speed", j.worker)?.ratio,
+        newRate = Math.max(0.01, Math.min(10, (Date.now() - j.started) / 1000 / duration))
+      db.put("speed", j.worker, { worker: j.worker, ratio: old ? 0.7 * old + 0.3 * newRate : newRate })
+    } else {
+      const verified = !!(
+        p.catalogVerified &&
+        original?.length &&
+        JSON.stringify(original) === JSON.stringify(v.lyrics)
+      )
+      if (verified) {
+        v.lyricsDraft = false
+        v.catalogLyrics = original
+        v.credit = sheet!.credit
+      }
+      if (p.repairCredit) v.repairCredit = text(p.repairCredit, 300)
+      const changed =
+        audio ||
+        JSON.stringify(prev.lyrics) !== JSON.stringify(v.lyrics) ||
+        JSON.stringify(prev.singers) !== JSON.stringify(v.singers)
+      const applied = changed && s.version === prev.id
+      if (applied) publishVersion(db, s, v)
+      progress(db, j, {
+        status: applied ? "applied" : "unchanged",
+        fixed: applied ? v.id : undefined,
+        summary: text(p.summary, 900),
+        progress: 100,
+        completedAt: Date.now(),
+        stage: "Complete",
+        previewAudio: !!audio,
+        previewLyrics: !!p.lyrics,
+        previewParts: !!p.singers,
+      })
+      if (applied && verified && !prev.lyrics.length) {
+        const reports = db
+          .all("reports")
+          .filter((i) => i.job === j.id && i.reason === "missing_lyrics" && i.status === "pending")
+        for (const issue of reports)
+          if (db.get("reports", issue.id)?.status === "pending") decision(db, issue, true)
+      }
+    }
+    db.del("jobs", j.id)
+    db.del("parts:" + j.attempt)
+  }
+}

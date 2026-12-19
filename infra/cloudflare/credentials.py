@@ -1,4 +1,4 @@
-"""Generate private preview credentials once, outside the project and Terraform."""
+"""Generate private application credentials once, outside the project and Terraform."""
 
 import json
 import os
@@ -8,7 +8,7 @@ import secrets
 import sys
 
 if len(sys.argv) != 3 or not re.fullmatch(r"https://[a-z0-9][a-z0-9.-]+\.[a-z]+", sys.argv[1]):
-    sys.exit("Usage: python3 credentials.py https://beta.pjevo.com NEW_PRIVATE_DIRECTORY")
+    sys.exit("Usage: python3 credentials.py https://pjevo.com NEW_PRIVATE_DIRECTORY")
 origin = sys.argv[1]
 folder = Path(sys.argv[2]).expanduser().resolve()
 if Path(__file__).resolve().parents[2] in [folder, *folder.parents]:

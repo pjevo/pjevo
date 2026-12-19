@@ -1,0 +1,494 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { randomBytes, createHash, generateKeyPairSync, sign } from "node:crypto"
+import { isoCBOR } from "@simplewebauthn/server/helpers"
+import { setTimeout as delay } from "node:timers/promises"
+import { preview, origin, credentials } from "./runtime.mjs"
+
+const key = "a".repeat(64),
+  worker = { Authorization: "Bearer mac." + key }
+const env = { PROCESSORS: JSON.stringify({ mac: key }) }
+const sha = (b) => createHash("sha256").update(b).digest()
+const b64 = (b) => Buffer.from(b).toString("base64url")
+
+async function json(response, status = 200) {
+  const res = await response,
+    raw = await res.text()
+  assert.equal(res.status, status, raw.slice(0, 250))
+  return JSON.parse(raw)
+}
+async function browser(mf) {
+  const headers = { Authorization: credentials, Origin: origin, "Content-Type": "application/json" }
+  async function send(path, p, code = 200, method = p === undefined ? "GET" : "POST") {
+    const response = await mf.dispatchFetch(origin + "/api/" + path, {
+      method,
+      headers,
+      body: JSON.stringify(p),
+    })
+    if (response.headers.has("Set-Cookie")) headers.Cookie = response.headers.get("Set-Cookie").split(";")[0]
+    return json(response, code)
+  }
+  const guest = await send("account/session", {})
+  headers["X-Pjevo-Account"] = guest.id
+  return { headers, send, guest }
+}
+// A synthetic authenticator using a real ES256 credential and none attestation.
+async function register(b) {
+  const options = await b.send("account/passkey/start", { register: true })
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+  const jwk = publicKey.export({ format: "jwk" }),
+    cred = randomBytes(32)
+  const cose = isoCBOR.encode(
+    new Map([
+      [1, 2],
+      [3, -7],
+      [-1, 1],
+      [-2, new Uint8Array(Buffer.from(jwk.x, "base64url"))],
+      [-3, new Uint8Array(Buffer.from(jwk.y, "base64url"))],
+    ]),
+  )
+  const rp = sha(options.rp.id)
+  const authData = Buffer.concat([
+    rp,
+    Buffer.from([69, 0, 0, 0, 0]),
+    Buffer.alloc(16),
+    Buffer.from([0, 32]),
+    cred,
+    cose,
+  ])
+  const attestationObject = isoCBOR.encode(
+    new Map([
+      ["fmt", "none"],
+      ["attStmt", new Map()],
+      ["authData", new Uint8Array(authData)],
+    ]),
+  )
+  const payload = { id: b64(cred), rawId: b64(cred), type: "public-key", clientExtensionResults: {} }
+  const registration = {
+    ...payload,
+    response: {
+      clientDataJSON: b64(JSON.stringify({ type: "webauthn.create", challenge: options.challenge, origin })),
+      attestationObject: b64(attestationObject),
+    },
+  }
+  const registered = await b.send("account/passkey/finish", registration)
+  assert.equal(registered.codes.length, 6)
+  await b.send("account/passkey/finish", registration, 403)
+  return async (guest) => {
+    const challenge = await guest.send("account/passkey/start", { register: false })
+    const data = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: challenge.challenge, origin }))
+    const auth = Buffer.concat([rp, Buffer.from([5, 0, 0, 0, 1])])
+    const signature = sign("sha256", Buffer.concat([auth, sha(data)]), privateKey)
+    await guest.send("account/passkey/finish", {
+      ...payload,
+      response: {
+        clientDataJSON: b64(data),
+        authenticatorData: b64(auth),
+        signature: b64(signature),
+        userHandle: options.user.id,
+      },
+    })
+    delete guest.headers["X-Pjevo-Account"]
+  }
+}
+function processor(mf, path, body = {}, headers = worker) {
+  return mf.dispatchFetch(origin + "/processor/v2/" + path, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  })
+}
+async function claim(mf) {
+  for (let n = 0; n < 80; n++) {
+    const job = await json(processor(mf, "claim"))
+    if (!job.idle) return job
+    await delay(50)
+  }
+  assert.fail("No job became available")
+}
+async function put(mf, path, headers, bytes, code = 200, checksum = sha(bytes).toString("hex")) {
+  return json(
+    mf.dispatchFetch(origin + path, {
+      method: "PUT",
+      body: bytes,
+      headers: { ...headers, "X-Content-SHA256": checksum },
+    }),
+    code,
+  )
+}
+
+test("Guest, passkey upgrade, login with guest merge, preferences and playlist revisions", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  assert.equal(a.guest.balance.available, 5)
+  const login = await register(a)
+  assert.equal((await a.send("account")).balance.available, 100)
+  const b = await browser(mf)
+  const list = await b.send("playlists", { name: "Guest list", songIds: [] })
+  await a.send("playlists/" + list.id, { revision: 1, name: "Not mine" }, 404, "PATCH")
+  await b.send("account/preferences", { values: { roster: "one" }, base: { roster: null } })
+  assert.equal(
+    (await b.send("account/preferences", { values: { roster: "two" }, base: { roster: null } })).conflicts
+      .roster,
+    "one",
+  )
+  await login(b)
+  assert.equal((await b.send("account")).id, a.guest.id)
+  assert.equal((await b.send("playlists"))[0].name, "Guest list")
+  await b.send("playlists/" + list.id, { revision: 1, name: "Merged" }, 200, "PATCH")
+  await b.send("playlists/" + list.id, { revision: 1, name: "Stale" }, 409, "PATCH")
+})
+
+test("Chunked upload, lease isolation, commit, media ranges, credits and repair", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf),
+    other = await browser(mf)
+  const bytes = Buffer.from("source input")
+  const { token } = await a.send("import", {})
+  const path = "/api/import/" + token + "/file/0"
+  await put(mf, path, other.headers, bytes, 403)
+  await put(mf, path, a.headers, bytes, 422, "0".repeat(64))
+  await put(mf, path, a.headers, bytes)
+  const params = { title: "Test", artist: "Artist", size: bytes.length, lyrics: "[00:00.20]Sample" }
+  await a.send("import/" + token + "/finish", params, 402)
+  await register(a)
+  const s = await a.send("import/" + token + "/finish", params)
+  assert.equal((await a.send("account/balance")).reserved, 10)
+  const job = await claim(mf)
+  assert.equal(job.sheet.lyrics[0].text, "Sample")
+  assert.equal((await json(processor(mf, "claim"))).idle, true)
+  const base = job.id + "/" + job.attempt + "/"
+  await json(processor(mf, job.id + "/" + "0".repeat(32) + "/progress"), 409)
+  const input = await mf.dispatchFetch(origin + "/processor/v2/" + base + "input/source", { headers: worker })
+  assert.equal(await input.text(), bytes.toString())
+  const files = {},
+    frame = Buffer.alloc(42)
+  frame.write("fLaC")
+  frame.writeUInt32BE((44100 << 12) + (1 << 9), 18)
+  frame.writeUInt32BE(44100 * 20, 22)
+  for (const name of ["original", "lead", "backing", "instrumental"]) {
+    await put(mf, "/processor/v2/" + base + "output/" + name + "/0", worker, frame)
+    files[name] = frame.length
+  }
+  await json(processor(mf, base + "finish", { files, duration: 20 }))
+  await json(processor(mf, base + "finish", { files, duration: 20 }), 409)
+  const balance = await a.send("account/balance")
+  assert.equal(balance.reserved, 0)
+  assert.equal(balance.available, 90)
+  const detail = await a.send("songs/" + s.id)
+  assert.equal(detail.status, "ready")
+  const audio = origin + detail.audio.lead
+  assert.equal((await mf.dispatchFetch(audio, { headers: a.headers })).status, 403)
+  const play = { song: s.id, id: "b".repeat(32), elapsed: 0 }
+  await a.send("playback", { ...play, action: "start" })
+  const h = { "X-Pjevo-Play": play.id, Range: "bytes=0-3" }
+  assert.equal((await mf.dispatchFetch(audio, { headers: { ...other.headers, ...h } })).status, 403)
+  const res = await mf.dispatchFetch(audio, { headers: { ...a.headers, ...h } })
+  assert.equal(res.status, 206)
+  assert.equal(await res.text(), "fLaC")
+  assert.equal(res.headers.get("Content-Range"), "bytes 0-3/42")
+  const canceled = await a.send("playback", { ...play, action: "cancel" })
+  assert.equal(canceled.available, 90)
+  assert.equal((await a.send("songs/" + s.id + "/played", {})).plays, 0)
+  play.id = "c".repeat(32)
+  await a.send("playback", { ...play, action: "start" })
+  for (let i = 0; i < 2; i++)
+    assert.equal((await a.send("playback", { ...play, action: "progress", elapsed: 10000 })).available, 89)
+  assert.equal((await a.send("songs/" + s.id + "/played", {})).plays, 1)
+  const { ledger } = await a.send("account")
+  assert.equal(ledger.filter((row) => row.reason === "play spent").length, 1)
+  assert.equal(ledger.filter((row) => row.reason === "play released").length, 1)
+  assert.equal(ledger.filter((row) => row.reason === "request reserved").length, 1)
+  await a.send("songs/" + s.id + "/feedback", { rating: "bad", reasons: ["wrong_part"], position: 3 })
+  const repair = await claim(mf)
+  assert.deepEqual(repair.repair.partPositions, [3])
+  await json(
+    processor(mf, repair.id + "/" + repair.attempt + "/finish", {
+      files: {},
+      singers: { count: 1, segments: [{ start: 1, end: 3, singer: 1 }] },
+    }),
+  )
+  assert.equal((await a.send("songs/" + s.id)).singers.count, 1)
+  assert.equal((await a.send("repairs"))[0].status, "applied")
+})
+
+test("Private catalog, acquisition, timed lyrics, no duplicate reservation and lease retry", async (t) => {
+  const secret = "q".repeat(40)
+  const calls = []
+  const services = {
+    ...env,
+    PJEVO_PROVIDER_SERVICES: JSON.stringify({ studio: { worker: "audio-source" } }),
+    PJEVO_PROVIDER_TOKENS_JSON: JSON.stringify({ studio: secret }),
+  }
+  const mf = await preview(t, undefined, undefined, services, undefined, {
+    CATALOG_0: async (req) => {
+      assert.equal(req.headers.get("Authorization"), "Bearer " + secret)
+      assert.equal(req.headers.get("Cookie"), null)
+      const op = new URL(req.url).pathname.split("/").pop()
+      calls.push(op)
+      if (op === "manifest")
+        return Response.json({
+          protocolVersion: 1,
+          transport: "private-post",
+          name: "Studio",
+          id: "studio",
+          capabilities: ["audio", "search", "lyrics"],
+          surfaces: ["music"],
+          domains: [],
+        })
+      const p = await req.json()
+      assert.equal(p.protocolVersion, 1)
+      if (op === "search")
+        return Response.json([{ title: "Example", artist: "Group", externalId: "abc", duration: 20 }])
+      assert.equal(p.externalId, "abc")
+      if (op === "lyrics")
+        return Response.json({ lyrics: [{ start: 0, end: 1, text: "Line" }], credit: "Example" })
+      return new Response(
+        '{"progress":40}\n{"externalId":"abc","meta":{"vcodec":"none","ext":"wav"},"size":4}\n1234',
+      )
+    },
+  })
+  const a = await browser(mf)
+  await register(a)
+  const [s] = await a.send("search?q=Example")
+  assert.equal(s.externalId, "studio~abc")
+  const [first, second] = await Promise.all([1, 2].map(() => a.send("requests", { ...s, acquire: true })))
+  assert.equal(first.id, second.id)
+  const job = await claim(mf)
+  assert.equal(job.sheet.lyrics[0].text, "Line")
+  assert.equal(job.inputs.source, 4)
+  assert.equal((await a.send("account/balance")).reserved, 10)
+  await json(processor(mf, job.id + "/" + job.attempt + "/fail"))
+  const again = await claim(mf)
+  assert.equal(again.id, job.id)
+  assert.notEqual(again.attempt, job.attempt)
+  assert.equal(calls.filter((v) => v === "audio").length, 1)
+  await json(processor(mf, job.id + "/" + job.attempt + "/progress"), 409)
+})
+
+// Opt in with make test-native. No real library, cloud account or provider is used.
+test(
+  "Mac processor against the bundled Worker, SQLite and R2",
+  { skip: !process.env.PJEVO_MODEL_TEST, timeout: 180000 },
+  async (t) => {
+    const { createServer } = await import("node:http")
+    const { once } = await import("node:events")
+    const { spawn } = await import("node:child_process")
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises")
+    const { tmpdir } = await import("node:os")
+    const { join } = await import("node:path")
+    const mf = await preview(t, undefined, undefined, env)
+    const server = createServer(async (req, res) => {
+      try {
+        assert.ok(req.url.startsWith("/processor/v2/"))
+        const parts = []
+        for await (const part of req) parts.push(part)
+        const headers = new Headers(req.headers)
+        headers.delete("host")
+        const response = await mf.dispatchFetch(origin + req.url, {
+          headers,
+          method: req.method,
+          body: parts.length ? Buffer.concat(parts) : undefined,
+        })
+        res.writeHead(response.status, {
+          "content-type": response.headers.get("content-type") || "application/octet-stream",
+        })
+        res.end(Buffer.from(await response.arrayBuffer()))
+      } catch {
+        res.writeHead(500)
+        res.end()
+      }
+    })
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const dir = await mkdtemp(join(tmpdir(), "pjevo-test-"))
+    t.after(async () => {
+      server.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+    const tokenFile = join(dir, "test.token")
+    await writeFile(tokenFile, key, { mode: 0o600 })
+    const a = await browser(mf)
+    await register(a)
+    const wave = Buffer.alloc(32044)
+    wave.write("RIFF")
+    wave.writeUInt32LE(32036, 4)
+    wave.write("WAVEfmt ", 8)
+    wave.writeUInt32LE(16, 16)
+    wave.writeUInt16LE(1, 20)
+    wave.writeUInt16LE(1, 22)
+    wave.writeUInt32LE(8000, 24)
+    wave.writeUInt32LE(16000, 28)
+    wave.writeUInt16LE(2, 32)
+    wave.writeUInt16LE(16, 34)
+    wave.write("data", 36)
+    wave.writeUInt32LE(32000, 40)
+    for (let i = 0; i < 16000; i++) wave.writeInt16LE(Math.round(4000 * Math.sin(i * 0.3)), 44 + i * 2)
+    const { token } = await a.send("import", {})
+    await put(mf, "/api/import/" + token + "/file/0", a.headers, wave)
+    const s = await a.send("import/" + token + "/finish", {
+      title: "Tone",
+      size: wave.length,
+      lyrics: "[00:00.10]Sample",
+    })
+    const python = spawn(process.env.PJEVO_MODEL_TEST, ["-B", "-m", "workers.native"], {
+      cwd: "../..",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        PJEVO_DATA: dir,
+        PJEVO_WORKER_URL: "http://127.0.0.1:" + server.address().port,
+        PJEVO_WORKER_TOKEN_FILE: tokenFile,
+        PJEVO_WORKER_ID: "mac",
+        PJEVO_OFFLINE: "1",
+        PJEVO_ASTRA: "off",
+        PJEVO_TRANSCRIBE: "1",
+        PJEVO_ACCELERATOR: "cpu",
+        PJEVO_SINGER_DEVICE: "cpu",
+      },
+    })
+    let log = ""
+    python.stdout.on("data", (b) => (log += b))
+    python.stderr.on("data", (b) => (log += b))
+    t.after(async () => {
+      if (python.exitCode == null && python.signalCode == null) {
+        python.kill()
+        await once(python, "exit")
+      }
+    })
+    for (let i = 0; i < 300; i++) {
+      const details = await a.send("songs/" + s.id)
+      if (details.status === "ready") {
+        assert.equal(details.lyrics[0].text, "Sample")
+        assert.equal(details.alignmentModel, "Whisper large-v3 turbo")
+        assert.equal(Object.keys(details.audio).length, 4)
+        const play = { song: s.id, id: "f".repeat(32), action: "start", elapsed: 0 }
+        await a.send("playback", play)
+        for (const path of Object.values(details.audio)) {
+          const res = await mf.dispatchFetch(origin + path, {
+            headers: { ...a.headers, "X-Pjevo-Play": play.id },
+          })
+          assert.equal(res.status, 200)
+          const audio = Buffer.from(await res.arrayBuffer())
+          assert.equal(audio.toString("ascii", 0, 4), "fLaC")
+          assert.ok(audio.length > 42)
+        }
+        return
+      }
+      if (details.status === "failed" || python.exitCode != null) assert.fail(log.slice(-1600))
+      await delay(500)
+    }
+    assert.fail(log.slice(-1600))
+  },
+)
+
+test("Hibernating notifications, independent queues and competing processors", async (t) => {
+  const mf = await preview(t, undefined, undefined, {
+    PROCESSORS: JSON.stringify({ mac: key, other: "b".repeat(64) }),
+  })
+  const a = await browser(mf),
+    b = await browser(mf)
+  await register(a)
+  await register(b)
+  const response = await mf.dispatchFetch(origin + "/processor/v2/events", {
+    headers: { ...worker, Upgrade: "websocket" },
+  })
+  assert.equal(response.status, 101)
+  const ws = response.webSocket
+  ws.accept()
+  t.after(() => ws.close())
+  const message = new Promise((resolve) =>
+    ws.addEventListener("message", (e) => resolve(e.data), { once: true }),
+  )
+  async function add(client, title) {
+    const { token } = await client.send("import", {})
+    const data = Buffer.from(title)
+    await put(mf, "/api/import/" + token + "/file/0", client.headers, data)
+    return (await client.send("import/" + token + "/finish", { size: data.length, title })).id
+  }
+  const first = await add(a, "old"),
+    second = await add(a, "newest"),
+    third = await add(b, "second user")
+  const enqueue = (who, queue) =>
+    who.send("queue/events", {
+      queue,
+      action: "sync",
+      sessionId: randomBytes(16).toString("hex"),
+      eventId: randomBytes(16).toString("hex"),
+    })
+  await enqueue(a, [second, first])
+  await enqueue(b, [third])
+  assert.equal(await Promise.race([message, delay(2500).then(() => null)]), "work")
+  await delay(150)
+  assert.equal((await claim(mf)).inputs.source, 6)
+  const other = await json(processor(mf, "claim", {}, { Authorization: "Bearer other." + "b".repeat(64) }))
+  assert.equal(other.inputs.source, 11)
+  const active = await a.send("songs")
+  assert.equal(active.find((s) => s.id === first).stage, "Queued")
+  assert.match(active.find((s) => s.id === second).stage, /Reading/)
+  await json(processor(mf, other.id + "/" + other.attempt + "/progress"), 409)
+  await a.send("songs/" + first + "/prioritize", {}, 403)
+})
+
+test("Rate limit during lyric lookup retries the sheet with the saved source and same hold", async (t) => {
+  let audio = 0,
+    lyrics = 0
+  const mf = await preview(
+    t,
+    undefined,
+    undefined,
+    { ...env, PJEVO_PROVIDER_API: "https://studio.example.com", PJEVO_PROVIDER_TOKEN: "x".repeat(44) },
+    (req) => {
+      if (req.url.endsWith("/audio")) {
+        audio++
+        return new Response('{"externalId":"song","meta":{"vcodec":"none","ext":"wav"},"size":4}\n1234')
+      }
+      if (req.url.endsWith("/lyrics")) {
+        if (!lyrics++) return new Response(null, { status: 429, headers: { "Retry-After": "2" } })
+        return Response.json({ lyrics: [{ start: 0, end: 1, text: "Retried" }], credit: "Catalog" })
+      }
+      return new Response(null, { status: 404 })
+    },
+  )
+  const b = await browser(mf)
+  await register(b)
+  const track = await b.send("requests", { externalId: "song", title: "Retry", duration: 17, acquire: true })
+  await delay(200)
+  const s = await b.send("songs/" + track.id)
+  assert.ok(s.retry?.retryAt > Date.now())
+  assert.equal(s.hasSource, true)
+  const job = await claim(mf)
+  assert.equal(job.sheet.lyrics[0].text, "Retried")
+  assert.equal(audio, 1)
+  assert.equal(lyrics, 2)
+  assert.equal((await b.send("account/balance")).reserved, 10)
+})
+
+test("Large uploads stream past chunk boundaries and deduplicate on the same bytes", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  const block = 8 * 1024 * 1024,
+    head = Buffer.alloc(block, 65),
+    tail = Buffer.from("BCD")
+  async function add() {
+    const { token } = await a.send("import", {})
+    const base = "/api/import/" + token + "/file/"
+    await put(mf, base + "0", a.headers, head)
+    await put(mf, base + "1", a.headers, tail)
+    return a.send("import/" + token + "/finish", { title: "Large", size: block + tail.length })
+  }
+  const first = await add(),
+    again = await add()
+  assert.equal(first.id, again.id)
+  assert.equal((await a.send("account/balance")).reserved, 10)
+  const job = await claim(mf)
+  const url = origin + "/processor/v2/" + job.id + "/" + job.attempt + "/input/source"
+  const range = (Range) => mf.dispatchFetch(url, { headers: { ...worker, Range } })
+  const middle = await range("bytes=" + (block - 1) + "-" + (block + 1))
+  assert.equal(middle.status, 206)
+  assert.equal(await middle.text(), "ABC")
+  assert.equal(await (await range("bytes=-2")).text(), "CD")
+  for (const field of ["bytes=-", "bytes=-0", "bytes=4-1", "bytes=99999999-"])
+    assert.equal((await range(field)).status, 416)
+})

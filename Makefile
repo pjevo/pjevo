@@ -1,7 +1,7 @@
 # Keep the npm and Cargo locks local to each component. All processes start
 # from the repo root so existing model paths and data locations still work.
 SHELL := /bin/bash
-.PHONY: help web orchestrator worker build-web build-orchestrator build-worker test-worker remote-worker gateway test-remote
+.PHONY: help web orchestrator worker build-web build-orchestrator build-worker test-worker remote-worker legacy-remote-worker gateway test-remote test-native
 
 help:
 	@echo 'Run ./setup.sh once, then use make orchestrator, make worker and make web in separate terminals.'
@@ -31,6 +31,9 @@ test-worker: build-worker
 	    .runtime/env/bin/python -B workers/smoke.py
 
 remote-worker: build-worker
+	source ./env.sh && exec .runtime/env/bin/python -B -m workers.native
+
+legacy-remote-worker: build-worker
 	source ./env.sh && exec .runtime/env/bin/python -B -m workers.remote
 
 gateway:
@@ -48,6 +51,6 @@ cloud-build: build-web
 
 test-cloud: cloud-build
 	cd infra/cloudflare && npm test && npm run deploy -- --dry-run
-	image=$$(node -p "require('./infra/cloudflare/.cloudflare/output/v1/containers/pjevo-core/container.config.json').images.base.localReference") && \
-	    docker run --rm --network none --platform linux/amd64 --entrypoint python "$$image" -B -m unittest infra.host.test_storage && \
-	    docker run --rm --network none --platform linux/amd64 --entrypoint python "$$image" -B -m infra.host.test_image
+
+test-native: cloud-build build-worker
+	source ./env.sh && export PJEVO_MODEL_TEST="$$PWD/.runtime/env/bin/python" && cd infra/cloudflare && npm test

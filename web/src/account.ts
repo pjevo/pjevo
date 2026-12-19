@@ -144,8 +144,10 @@ export async function syncSettings(keepalive = false) {
     })
   await busy
 }
+export let chunkedImports = false
 export async function bootstrap() {
-  const health = await accountCall<{ accounts?: boolean }>('health')
+  const health = await accountCall<{ accounts?: boolean; chunkedImports?: boolean }>('health')
+  chunkedImports = health.chunkedImports === true
   if (!health.accounts) return
   if (location.hostname === '127.0.0.1') {
     // WebAuthn uses a domain RP ID. Select the local origin before issuing a guest cookie.

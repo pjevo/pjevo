@@ -1,0 +1,69 @@
+import { preview, origin, credentials } from "./runtime.mjs"
+import assert from "node:assert/strict"
+const { chromium } = await import(process.env.PLAYWRIGHT || "playwright")
+import { test } from "node:test"
+test("Hosted UI account, passkey and import", async (t) => {
+  const mf = await preview(t)
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 940 } })
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send("WebAuthn.enable")
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  })
+  page.setDefaultTimeout(7500)
+  const errors = []
+  page.on("pageerror", (err) => {
+    errors.push(err.message)
+    console.log(err.message)
+  })
+  await page.route("**/*", async (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (url.origin !== origin) return route.abort()
+    const path = url.pathname
+    if (!path.startsWith("/api/") && !path.startsWith("/media/")) {
+      const asset = path.startsWith("/assets/") || path.includes(".") ? path : "/index.html"
+      return route.fulfill({ path: "../../web/dist" + asset })
+    }
+    const headers = await req.allHeaders()
+    headers.authorization = credentials
+    const response = await mf.dispatchFetch(req.url(), {
+      method: req.method(),
+      headers,
+      body: req.postDataBuffer() ?? undefined,
+    })
+    const data = Buffer.from(await response.arrayBuffer())
+    if (!response.ok) console.log(req.method(), path, response.status, data.toString().slice(0, 200))
+    await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: data })
+  })
+  const button = (name) => page.getByRole("button", { name, exact: typeof name === "string" })
+  await page.goto(origin + "/songs")
+  await button(/^Account and credits/).click()
+  await button("Create account with passkey").click()
+  await page.locator(".ac-codes code").first().waitFor()
+  await button("I’ve saved my codes").click()
+  await page.goto(origin + "/songs")
+  await button(/Account and credits, 100/).waitFor()
+  await page.locator(".sidebar").getByRole("button", { name: "Import music" }).click()
+  await page
+    .locator('input[name="file"]')
+    .setInputFiles({ name: "test.wav", mimeType: "audio/wav", buffer: Buffer.alloc(8388612, 32) })
+  await page.locator('input[name="title"]').fill("Two blocks")
+  const result = page.waitForResponse((r) => r.url().endsWith("/finish") && r.ok())
+  await button(/^Create karaoke mix/).click()
+  const song = await (await result).json()
+  assert.equal(song.title, "Two blocks")
+  await button(/Account and credits, 90/).waitFor()
+  await page.goto(origin + "/requests")
+  await page.getByText("Two blocks").first().waitFor()
+  assert.deepEqual(errors, [])
+})

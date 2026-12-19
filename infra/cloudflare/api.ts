@@ -1,0 +1,288 @@
+import {
+  type Doc,
+  type Actor,
+  DB,
+  admin,
+  check,
+  id,
+  valid,
+  lines,
+  ok,
+  body,
+  song,
+  Problem,
+  hash,
+  text,
+} from "./state.ts"
+import { account, identity, live, session } from "./accounts.ts"
+import { playback } from "./wallet.ts"
+import { Catalog, external } from "./catalog.ts"
+import {
+  details,
+  summary,
+  version,
+  publishVersion,
+  decision,
+  feedback,
+  playlist,
+  event,
+  remove,
+  media,
+  schedule,
+  request,
+  publicRepair,
+  suggestions,
+} from "./library.ts"
+import { Scheduler, listing } from "./jobs.ts"
+import { MAX, MB, upload, collect } from "./objects.ts"
+
+export class API {
+  catalog: Catalog
+  scheduler: Scheduler
+  constructor(
+    public db: DB,
+    ctx: DurableObjectState,
+  ) {
+    this.catalog = new Catalog(db)
+    this.scheduler = new Scheduler(db, this.catalog, ctx)
+  }
+  async handle(req: Request) {
+    const db = this.db,
+      url = new URL(req.url),
+      q = url.searchParams,
+      path = url.pathname,
+      method = req.method
+    if (path.startsWith("/processor/v2/"))
+      return this.scheduler.processor(req, req.headers.get("X-Worker-ID")!, path.slice(14))
+    const get = method === "GET",
+      post = method === "POST"
+    if (get && path === "/api/health")
+      return ok({
+        ok: true,
+        name: "Pjevo",
+        website: "https://pjevo.com",
+        accounts: true,
+        hosted: true,
+        playlists: true,
+        provider: await this.catalog.health(),
+        offline: false,
+        astra: false,
+        queuePriority: true,
+        resumableUpdates: true,
+        chunkedImports: true,
+        transcribe: true,
+        importLyrics: !!db.env.PJEVO_IMPORT_LYRICS,
+        modelWorkers: {
+          mode: "remote",
+          online: db.all("worker").filter((w) => w.at > Date.now() - 90000).length,
+        },
+      })
+    if (post && path === "/api/account/session") return session(db, req)
+    const a = await identity(db, req)
+    check(a, "Sign in", 401)
+    const [, root, section, key = "", action = "", sub = "", ...extra] = path.split("/")
+    if (root === "media" && (get || method === "HEAD") && valid(section) && !action)
+      return media(db, a, req, song(db, section), key)
+    check(root === "api" && !extra.length, "Unknown route", 404)
+    if (section === "import" && method === "PUT") {
+      check(valid(key) && ["file", "cover"].includes(action) && /^\d+$/.test(sub))
+      const validate = () => {
+        live(db, a)
+        this.importOwner(a, key)
+      }
+      validate()
+      return upload(db, req, "import:" + key, action, Number(sub), action === "file" ? MAX : 4 * MB, validate)
+    }
+    const p = get ? {} : await body(req)
+    live(db, a)
+    // An async body read may have overlapped a concurrent account update.
+    a.user = db.get("users", a.user.id)!
+    if (section === "account") {
+      if (key !== "review") return account(db, req, a, [key, action].filter(Boolean).join("/"), p)
+      admin(a)
+      const issue = db.get("reports", get ? action : p.id)
+      check(issue && issue.user !== a.user.id && issue.status === "pending", "Report unavailable", 403)
+      if (post) {
+        check(typeof p.approve === "boolean")
+        db.tx(() => decision(db, issue, p.approve))
+        return ok()
+      }
+      check(get)
+      const job = db.get("repair", issue.job),
+        s = song(db, issue.songId)
+      check(job, "Repair unavailable", 404)
+      return ok({
+        status: job.status,
+        duration: s.duration,
+        original: details(db, s, a, job.original),
+        fixed: job.fixed ? details(db, s, a, job.fixed) : null,
+      })
+    }
+    if (section === "import" && post) {
+      if (!key) {
+        db.throttle("upload:" + a.user.id, 20)
+        const token = id()
+        db.put("imports", token, { user: a.user.id, expires: Date.now() + 3600000 })
+        db.wake(Date.now() + 3600000)
+        return ok({ token })
+      }
+      check(valid(key) && action === "finish")
+      this.importOwner(a, key)
+      if (p.catalogLink) {
+        const [row] = await this.catalog.search(text(p.catalogLink, 2048))
+        check(row, "Recording unavailable")
+        p.catalogId = row.externalId
+        p.catalogSource = row.catalogSource
+      }
+      const group = "import:" + key
+      const source = collect(db, group, "file", "application/octet-stream", p.size)
+      const cover = p.coverSize ? collect(db, group, "cover", p.coverType, p.coverSize) : undefined
+      if (cover) check(["image/jpeg", "image/png", "image/webp", "image/avif"].includes(cover.type))
+      const digest = await hash(source.parts.map((c) => c.digest).join(":"))
+      live(db, a)
+      const item = db.tx(() => {
+        this.importOwner(a, key)
+        const result = request(
+          db,
+          a,
+          {
+            title: p.title,
+            artist: p.artist,
+            album: p.album,
+            requestId: p.requestId,
+            catalogId: p.catalogId,
+            catalogSource: p.catalogSource,
+            lyrics: p.lyrics,
+          },
+          source,
+          cover,
+          digest,
+        )
+        db.del(group)
+        db.del("imports", key)
+        return result
+      })
+      this.scheduler.plan()
+      return ok(item)
+    }
+    if (section === "search" && get)
+      return ok(await this.catalog.search(q.get("q")?.trim() || "", q.get("source") === "video"))
+    if (section === "artwork" && get) return this.catalog.artwork(key)
+    if (section === "suggestions" && get) return suggestions(db, this.catalog, q)
+    if (section === "requests" && post) {
+      check(typeof p.externalId === "string" && external.test(p.externalId))
+      if (p.acquire)
+        check((await this.catalog.eligible("audio", p)).length, "Attach audio for this recording", 409)
+      live(db, a)
+      const result = db.tx(() =>
+        request(db, a, {
+          externalId: p.externalId,
+          catalogSource: p.catalogSource,
+          title: p.title,
+          artist: p.artist,
+          duration: p.duration,
+          acquire: p.acquire === true,
+        }),
+      )
+      this.scheduler.plan()
+      return ok(result)
+    }
+    if (section === "songs" && action === "retry" && post) {
+      const target = song(db, key)
+      if (!target.hasSource && p.acquire)
+        check((await this.catalog.eligible("audio", target)).length, "Attach audio for this recording", 409)
+      live(db, a)
+    }
+    if (section === "repairs" && get)
+      return ok(
+        db
+          .all("repair")
+          .sort((x, y) => y.createdAt - x.createdAt)
+          .map(publicRepair),
+      )
+    if (section === "songs" && !key && get) return ok(listing(db, a.user.id, a.reviewer))
+    const result = db.tx(() => {
+      if (section === "playlists")
+        return playlist(db, a, method, key, method === "DELETE" ? { revision: Number(q.get("revision")) } : p)
+      if (section === "queue" && key === "events" && post) return event(db, a, p)
+      if (section === "playback" && post) return ok(playback(db, a, p))
+      check(section === "songs" && valid(key), "Unknown route", 404)
+      const s = song(db, key)
+      if (!action && get) return ok(details(db, s, a))
+      if (action === "feedback") return feedback(db, a, s, method, sub, p)
+      const personal = "personal:" + a.user.id
+      const history = db.get(personal, key) ?? { id: key, liked: false, playedAt: null, plays: 0 }
+      // Personal plays count only once the listening threshold settles the hold.
+      if (action === "played" && post) return ok(summary(s, history))
+      if (action === "listening" && post) {
+        check(
+          typeof p.session === "string" &&
+            /^[a-f0-9-]{32,36}$/.test(p.session) &&
+            Number.isSafeInteger(p.elapsedMs) &&
+            p.elapsedMs >= 0,
+        )
+        const scope = "listen:" + a.user.id,
+          k = p.session + ":" + key
+        const past = db.get<number>(scope, k) ?? 0
+        if (p.elapsedMs > past) {
+          s.listenedMs = (s.listenedMs || 0) + Math.min(p.elapsedMs - past, 1200000)
+          db.put(scope, k, p.elapsedMs)
+          db.put("song", key, s)
+        }
+        return ok({ listenedMs: s.listenedMs ?? 0 })
+      }
+      if (action === "retry" && post) {
+        if (!["ready", "processing"].includes(s.status)) {
+          check(s.hasSource || (s.externalId && p.acquire === true), "Attach audio first")
+          schedule(db, a, s)
+        }
+        return ok(summary(s, history))
+      }
+      if (!action && method === "PATCH" && typeof p.liked === "boolean" && Object.keys(p).length === 1) {
+        db.put(personal, key, { ...history, liked: p.liked })
+        return ok(details(db, s, a))
+      }
+      admin(a)
+      if (action === "prioritize" && post) {
+        const j = db.all("jobs").find((j) => j.songId === key && !j.repair && j.phase !== "leased")
+        check(j, "Already processing", 409)
+        db.put("jobs", j.id, { ...j, priority: Date.now() })
+        return ok()
+      }
+      if (!action && method === "PATCH") {
+        if (p.title !== undefined) {
+          check(text(p.title))
+          s.title = text(p.title)
+        }
+        if (p.artist !== undefined) s.artist = text(p.artist)
+        if (p.lyrics !== undefined) {
+          const v = version(db, s)
+          publishVersion(db, s, {
+            ...v,
+            id: id(),
+            lyrics: lines(p.lyrics, s.duration),
+            lyricsEdited: true,
+            lyricsDraft: false,
+            credit: "Edited lyrics",
+            catalogLyrics: undefined,
+            alignmentModel: undefined,
+          })
+        }
+        db.put("song", s.id, s)
+        return ok(details(db, s, a))
+      }
+      if (!action && method === "DELETE") {
+        remove(db, s)
+        return ok()
+      }
+      if (action === "review" && post) throw new Problem(503, "Online text review is disabled")
+      throw new Problem(404, "Unknown route")
+    })
+    if (!get && ["feedback", "retry", "prioritize"].includes(action)) this.scheduler.plan()
+    return result
+  }
+  importOwner(a: Actor, key: string) {
+    const record = this.db.get("imports", key)
+    check(record?.user === a.user.id && record.expires > Date.now(), "Upload expired", 403)
+  }
+}

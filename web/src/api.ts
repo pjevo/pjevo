@@ -1,4 +1,4 @@
-import { accountHeaders, handleStatus, refreshBalance } from './account.ts'
+import { chunkedImports, accountHeaders, handleStatus, refreshBalance } from './account.ts'
 import type { Details, Song, SearchResult } from './types'
 export function canRetrySource(song?: Song) {
   return song?.status === 'failed' && (song.hasSource ?? !song.externalId)
@@ -29,6 +29,8 @@ export type Modal =
   | { type: 'acquire'; song: Song }
   | { type: 'about' }
 export async function api<T>(url: string, options?: RequestInit): Promise<T> {
+  if (chunkedImports && url === 'import' && options?.body instanceof FormData)
+    return upload<T>(options.body, options.signal)
   const r = await fetch('/api/' + url, {
     ...options,
     headers: accountHeaders(options?.headers),
@@ -84,4 +86,40 @@ export function match(s: Song, q: string) {
   return (s.title + ' ' + s.artist + ' ' + s.album)
     .toLocaleLowerCase()
     .includes(q.trim().toLocaleLowerCase())
+}
+
+// Keep each request below both the network ingress limit and isolate memory limit.
+// The final metadata request is the only one that can reserve credits.
+async function upload<T>(form: FormData, signal?: AbortSignal | null) {
+  const { token } = await send<{ token: string }>('import')
+  const meta: Record<string, string | number> = {}
+  for (const [name, value] of form.entries()) {
+    if (typeof value === 'string') {
+      meta[name] = value
+      continue
+    }
+    if (!value.size || (name !== 'file' && name !== 'cover')) continue
+    const block = 8 * 1024 * 1024
+    for (let pos = 0; pos < value.size; pos += block) {
+      signal?.throwIfAborted()
+      const bytes = await value.slice(pos, pos + block).arrayBuffer()
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+      const checksum = Array.from(digest, (v) => v.toString(16).padStart(2, '0')).join('')
+      await api('import/' + token + '/' + name + '/' + pos / block, {
+        method: 'PUT',
+        headers: { 'X-Content-SHA256': checksum },
+        body: bytes,
+        signal,
+      })
+    }
+    if (name === 'file') meta.size = value.size
+    else {
+      meta.coverSize = value.size
+      meta.coverType = value.type
+    }
+  }
+  signal?.throwIfAborted()
+  const song = await send<T>('import/' + token + '/finish', meta)
+  void refreshBalance()
+  return song
 }
