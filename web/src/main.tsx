@@ -56,7 +56,12 @@ import {
   Languages,
 } from 'lucide-react'
 import Player, { type PlayerLayout } from './Player'
-import Requests, { RequestAttribution, requestLists, type RequestHistory } from './Requests'
+import Requests, {
+  RequestActions,
+  RequestAttribution,
+  requestLists,
+  type RequestHistory,
+} from './Requests'
 import { LibraryCredits, MusicContext, MusicPage, MusicResults } from './MusicLibrary'
 import { musicIndex } from './musicIndex'
 import { artists, pageRoute, playlistRoute, resolveModal, urlFor } from './navigation'
@@ -66,7 +71,7 @@ import { readPlayback } from './playbackResume'
 import { useNavigation } from './useNavigation'
 import type { PlayerSetup } from './players'
 import { useCoverTheme } from './CoverTheme'
-import { Preparation, estimate, queueStatus, stageLabel } from './Preparation'
+import { Preparation, estimate, queueStatus } from './Preparation'
 import {
   api,
   send,
@@ -1138,28 +1143,9 @@ function App({layout}: {layout?: LibraryLayout}) {
             cancel={cancel}
           />
         ) : (
-          <div className="between reqActions">
-            <span className={'flex state ' + s.status}>
-              <Clock3 />
-              {s.status === 'failed' ? t('Processing failed') : stageLabel(s.stage)}
-            </span>
-            <div className="flex">
-              {cancel}
-              <button className="btn compact" onClick={() => open({ type: 'import', song: s })}>
-                {t('Attach audio')}
-              </button>
-              {(canAcquire(s.externalId, s.catalogSource) || canRetrySource(s)) && (
-                <button
-                  className="btn compact light"
-                  onClick={() => open({ type: 'acquire', song: s })}
-                >
-                  {s.status === 'failed' ? t('Retry') : t('Retrieve')}
-                </button>
-              )}
-            </div>
-          </div>
+          <RequestActions song={s} cancel={cancel} open={open} />
         )}
-        {s.error && <p className="err">{tIfKnown(s.error)}</p>}
+        {showProgress && s.error && <p className="err">{tIfKnown(s.error)}</p>}
       </div>
     )
   }

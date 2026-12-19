@@ -1,4 +1,4 @@
-.requestEntry.preparing {
+.requestEntry {
   border-radius: 14px;
   padding: 11px 15px;
   border: 1px solid #ffffff0f;
@@ -9,17 +9,17 @@
   background: linear-gradient(110deg, #212521, #1a1b1e 74%);
   border-color: #c6fa7029;
 }
-.preparing .rowTitle {
+.requestEntry .rowTitle {
   gap: 11px;
 }
-.preparing .info strong {
+.requestEntry .info strong {
   font-size: 15px;
 }
-.preparing .thumb {
+.requestEntry .thumb {
   height: 44px;
   width: 44px;
 }
-.preparing .info small {
+.requestEntry .info small {
   margin-top: 1px;
   font-size: 12px;
 }
@@ -220,8 +220,42 @@
 .modal .btn.cancelRequest {
   color: #ffa799;
 }
+.reqActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 10px;
+}
+.reqStatus {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+.reqStatus strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.reqStatus .failed {
+  color: #ffab99;
+}
+.reqStatus p {
+  margin: 2px 0 0 22px;
+  font-size: 12px;
+  color: #c4c6cc;
+  text-wrap: pretty;
+}
 .reqActions > .flex {
   flex-wrap: wrap;
+  gap: 8px;
+}
+.reqActions .btn.suggested {
+  background: #c6fa7017;
+  color: var(--accent);
+}
+.reqActions .btn.suggested:hover {
+  background: #c6fa7029;
 }
 .cancelTitle {
   overflow-wrap: anywhere;
@@ -235,25 +269,32 @@
   color: #ffd598;
 }
 @media (min-width: 940px), (min-width: 730px) and (max-width: 860px) {
-  .requestEntry.preparing {
+  .requestEntry {
     display: grid;
     --track-width: max(236px, 29%);
     grid-template-columns: var(--track-width) minmax(0, 1fr) 35px;
     grid-template-rows: auto auto auto;
     align-items: center;
     gap: 3px 8px;
+    min-height: 76px;
+  }
+  .requestEntry.preparing {
     min-height: 94px;
   }
-  .preparing > :is(.between, .repairEntry, .prep) {
+  .requestEntry > :is(.between, .repairEntry, .prep) {
     display: contents;
   }
-  .preparing .rowTitle {
+  .requestEntry .rowTitle {
     grid-area: 1 / 1 / -1 / 2;
     margin-right: 10px;
   }
   .preparing:has(.prepFoot, .repairEntry) .rowTitle {
     grid-row: 1 / 3;
   }
+  .reqActions {
+    grid-row: 1 / -1;
+  }
+  .reqActions,
   .preparing .prepHeader,
   .preparing .prepSteps,
   .preparing .prepLine {
@@ -270,7 +311,7 @@
   .preparing .prepSteps {
     grid-row: 3;
   }
-  .preparing > .between .icon {
+  .requestEntry > .between .icon {
     grid-area: 1 / 3 / -1 / 4;
     justify-self: center;
   }
@@ -329,12 +370,21 @@
   margin-top: 20px;
 }
 @media (max-width: 580px) {
-  .requestEntry.preparing {
+  .requestEntry {
     padding: 10px 12px;
   }
-  .preparing .thumb {
+  .requestEntry .thumb {
     width: 40px;
     height: 40px;
+  }
+  .reqActions > .flex {
+    flex: 1 1 100%;
+  }
+  .reqActions .btn.compact {
+    flex: auto;
+    font-size: 12px;
+    min-height: 40px;
+    padding: 0 10px;
   }
   .prepHeader strong,
   .prepHeader span {
@@ -450,6 +500,9 @@
   }
 }
 @media (max-width: 360px) {
+  .reqActions .btn svg {
+    display: none;
+  }
   .requestTabs a {
     font-size: 12px;
     gap: 5px;

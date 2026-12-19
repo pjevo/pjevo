@@ -1,15 +1,76 @@
-import { t } from './i18n.ts'
+import { t, tIfKnown } from './i18n.ts'
 import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
-import { CircleCheck, FolderUp, Inbox } from 'lucide-react'
+import { CircleAlert, CircleCheck, Clock3, FolderUp, Inbox, RotateCcw } from 'lucide-react'
+import { canRetrySource, type Modal } from './api'
 import { urlFor, type Route } from './navigation'
 import type { Repair } from './Feedback'
-import { RepairPreparation } from './Preparation'
+import { RepairPreparation, stageLabel } from './Preparation'
+import { canAcquire } from './provider'
 import type { Requester, Song } from './types'
 
 export type RequestHistory = {
   songs: string[]
   repairs: Repair[]
   requesters?: Record<string, Requester[]>
+}
+
+function requestStatus({ status, stage, error }: Song, saved: boolean) {
+  // Give known worker failures a short headline and one next step.
+  if (status === 'failed' && error === 'Audio unavailable. Attach an authorized recording.')
+    return { label: t('Audio unavailable'), detail: t('Attach an authorized recording.') }
+  if (status === 'failed' && error === 'Processing failed. Retry this recording.')
+    return {
+      label: t('Processing failed'),
+      detail: saved ? t('Retry processing with the existing audio file.') : null,
+    }
+  return {
+    label: status === 'failed' ? t('Processing failed') : stageLabel(stage),
+    detail: error && tIfKnown(error),
+  }
+}
+
+export function RequestActions({
+  song,
+  cancel,
+  open,
+}: {
+  song: Song
+  cancel: ReactNode
+  open: (modal: Modal) => void
+}) {
+  const failed = song.status === 'failed'
+  const saved = canRetrySource(song)
+  const canProcess = saved || canAcquire(song.externalId, song.catalogSource)
+  const preferAttach = failed ? !saved : !canProcess
+  const { label, detail } = requestStatus(song, saved)
+  return (
+    <div className="reqActions" role="group" aria-label={song.title}>
+      <div className="reqStatus">
+        <strong className={failed ? 'failed' : undefined}>
+          {failed ? <CircleAlert size={16} /> : <Clock3 size={16} />}
+          {label}
+        </strong>
+        {detail && detail !== label && <p>{detail}</p>}
+      </div>
+      <div className="flex">
+        {cancel}
+        <button
+          className={'btn compact' + (preferAttach ? ' suggested' : '')}
+          onClick={() => open({ type: 'import', song })}
+        >
+          <FolderUp /> {t('Attach audio')}
+        </button>
+        {canProcess && (
+          <button
+            className={'btn compact' + (preferAttach ? '' : ' suggested')}
+            onClick={() => open({ type: 'acquire', song })}
+          >
+            {failed && <RotateCcw />} {failed ? t('Retry') : t('Retrieve')}
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 export function RequestAttribution({

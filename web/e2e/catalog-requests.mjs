@@ -179,6 +179,46 @@ async function run(browser, mobile) {
     await button('Play queue').click()
     await queued.nth(1).waitFor()
     assert.deepEqual(await queued.allTextContents(), ['Track 10', 'Track 9'])
+    await button('Close queue').click()
+
+    // Let polling replace both progress meters with the hosted failure states.
+    for (const song of songs) {
+      const hasSource = song.id === 'song10'
+      Object.assign(song, {
+        status: 'failed',
+        stage: 'Failed',
+        hasSource,
+        error: hasSource
+          ? 'Processing failed. Retry this recording.'
+          : 'Audio unavailable. Attach an authorized recording.',
+      })
+    }
+    const missing = page.getByRole('group', { name: 'Track 9' })
+    const saved = page.getByRole('group', { name: 'Track 10' })
+    await missing.getByText('Audio unavailable').waitFor()
+    await saved.getByText('Processing failed').waitFor()
+    if (mobile) {
+      await page.setViewportSize({ width: 320, height: 820 })
+      await button('Open menu').click()
+    }
+    await page.getByLabel('App language').selectOption('hr')
+    if (mobile) await page.getByRole('link', { name: /^Zahtjevi/ }).click()
+    await missing.getByText('Zvuk nije dostupan').waitFor()
+    await missing.getByText('Priloži snimku koju smiješ koristiti.').waitFor()
+    await saved.getByText('Obrada nije uspjela').waitFor()
+    await saved.getByText('Ponovno pokreni obradu s postojećom zvučnom datotekom.').waitFor()
+    assert.equal(await page.locator('.requestEntry .err').count(), 0)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+    const attach = missing.getByRole('button', { name: 'Priloži snimku' })
+    const retry = missing.getByRole('button', { name: 'Pokušaj ponovno' })
+    assert.equal((await attach.boundingBox()).y, (await retry.boundingBox()).y)
+    await attach.click()
+    const dialog = page.getByRole('dialog')
+    assert.equal(await dialog.getByLabel('Naslov', { exact: true }).inputValue(), 'Track 9')
+    await button('Zatvori dijalog').click()
+    await retry.click()
+    await dialog.getByText('Track 9').waitFor()
+    assert.ok(await button('Dohvati i obradi').isDisabled())
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ engine: browser.browserType().name(), mobile, pass: true }))
   } finally {

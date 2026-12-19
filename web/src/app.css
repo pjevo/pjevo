@@ -911,26 +911,6 @@ nav a span {
 .empty.smallEmpty {
   padding: 24px 12px;
 }
-.requestEntry {
-  border-bottom: 1px solid var(--border);
-  padding: 18px 0;
-}
-.reqActions {
-  margin: 10px 0 0 66px;
-}
-.state {
-  color: #ceced1;
-  font-size: 13px;
-}
-.state.processing {
-  color: var(--accent);
-}
-.state.failed {
-  color: #faa695;
-}
-.state svg {
-  width: 16px;
-}
 .err {
   margin: 12px 0;
   padding: 11px 14px;
@@ -1428,15 +1408,6 @@ nav a span {
   }
   .pills.searchFilters button {
     padding-inline: clamp(5px, calc(7vw - 18px), 12px);
-  }
-  .reqActions {
-    margin: 12px 0 0;
-    align-items: start;
-    gap: 12px;
-    flex-direction: column;
-  }
-  .state {
-    font-size: 13px;
   }
   .empty {
     padding: 38px 6px;

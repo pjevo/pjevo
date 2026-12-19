@@ -54,6 +54,11 @@ export default {
     'Dohvaćanje iz kataloga nije dostupno. Upotrijebi zbirku ili priloži snimku.',
   'Audio unavailable for this recording. Attach audio instead.':
     'Zvuk za ovu snimku nije dostupan. Priloži audiodatoteku.',
+  'Audio unavailable. Attach an authorized recording.':
+    'Zvuk nije dostupan. Priloži snimku koju smiješ koristiti.',
+  'Attach an authorized recording.': 'Priloži snimku koju smiješ koristiti.',
+  'Processing failed. Retry this recording.':
+    'Obrada nije uspjela. Pokušaj ponovno obraditi snimku.',
   'Confirm that you can retrieve this recording or attach local audio':
     'Potvrdi da smiješ dohvatiti ovu snimku ili priloži lokalnu audiodatoteku',
   'Only failed and pending requests can be retried':
