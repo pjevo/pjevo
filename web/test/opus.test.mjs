@@ -1,0 +1,219 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { OpusStream } from '../src/opus.ts'
+
+function buffer(numberOfChannels, length, sampleRate) {
+  const channels = Array.from({ length: numberOfChannels }, () => new Float32Array(length))
+  return { numberOfChannels, length, sampleRate, getChannelData: (i) => channels[i] }
+}
+
+function fixture(t, { duration = 21.51, high = 100, low = 60 } = {}) {
+  globalThis.location = new URL('https://pjevo.test/')
+  t.after(() => delete globalThis.location)
+  const count = 1 + Math.max(0, Math.ceil((duration - 1.5) / 4))
+  const tracks = ['instrumental', 'lead']
+  const pack = (size) =>
+    Object.fromEntries(
+      tracks.map((slot, i) => [
+        slot,
+        { offset: size * count * i, sizes: Array(count).fill(size) },
+      ]),
+    )
+  const manifest = {
+    v: 1,
+    frames: Math.round(duration * 48000),
+    low: pack(low),
+    high: pack(high),
+    urls: { low: '/media/low', high: '/media/high' },
+  }
+  const ctx = {
+    sampleRate: 48000,
+    createBuffer: buffer,
+    async decodeAudioData(bytes) {
+      const i = new Uint8Array(bytes)[0]
+      const start = i ? 72000 + 192000 * (i - 1) : 0
+      const end = Math.min(manifest.frames, 72000 + 192000 * i + 960)
+      const before = i ? 3840 : 0
+      const audio = buffer(2, end - start + before, 48000)
+      // Distinct levels expose incorrect trims and crossfade weights.
+      audio.getChannelData(0).fill(i + 1, before)
+      audio.getChannelData(1).fill(-i - 1, before)
+      return audio
+    },
+  }
+  const calls = []
+  const controller = new AbortController()
+  let now = 0
+  const network = { delay: 0 }
+  t.mock.method(performance, 'now', () => now)
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(opts.headers.get('X-Pjevo-Play'), 'grant')
+    assert.equal(opts.mode, 'same-origin')
+    assert.equal(opts.redirect, 'error')
+    opts.signal.throwIfAborted()
+    const tier = url.pathname.split('/').pop()
+    const size = tier === 'high' ? high : low
+    const [, a, b] = /^bytes=(\d+)-(\d+)$/.exec(opts.headers.get('Range'))
+    assert.equal(+a % size, 0)
+    assert.equal(+b - a + 1, size)
+    const index = +a / size
+    const i = index % count
+    calls.push([tier, tracks[Math.floor(index / count)], i])
+    const body = new Uint8Array(size).fill(i)
+    now += network.delay
+    return new Response(body, {
+      status: 206,
+      headers: { 'Content-Range': `bytes ${a}-${b}/${2 * count * size}` },
+    })
+  })
+  const stream = new OpusStream(manifest, 'grant', ctx)
+  const read = (a, b, slots = ['instrumental'], ahead = 0) =>
+    stream.read(slots, a, b, controller.signal, ahead)
+  return { stream, manifest, controller, calls, ctx, read, network }
+}
+
+test('loads only audible sections, blends across reads and reuses the overlap on seek', async (t) => {
+  const { stream, read, calls } = fixture(t)
+  assert.equal(stream.duration, 21.51)
+  assert.deepEqual(await read(0, 1.5, []), {})
+  const first = await read(0, 1.5)
+  assert.equal(first.instrumental.buffer.length, 72000)
+  assert.deepEqual(calls, [['high', 'instrumental', 0]])
+  const { instrumental, lead } = await read(1.5, 5.5, ['instrumental', 'lead'])
+  assert.deepEqual(calls.slice(1), [
+    ['high', 'instrumental', 1],
+    ['high', 'lead', 1],
+  ])
+  assert.equal(instrumental.start, 1.5)
+  assert.equal(instrumental.buffer.length, 192000)
+  const left = instrumental.buffer.getChannelData(0)
+  assert.equal(left[0], 1)
+  assert.equal(left[480], 1.5)
+  assert.equal(left[960], 2)
+  assert.equal(lead.buffer.getChannelData(0)[0], 2)
+  const seek = await read(1.51, 5.52)
+  assert.equal(seek.instrumental.start, 1.51)
+  const right = seek.instrumental.buffer.getChannelData(1)
+  assert.equal(right[0], -1.5)
+  assert.equal(right.at(-480), -2.5)
+  assert.deepEqual(calls.slice(3), [['high', 'instrumental', 2]])
+})
+
+test('a concurrent mix switch blends adjacent sections even if they arrive in reverse order', async (t) => {
+  const { ctx, calls, read } = fixture(t)
+  const decode = ctx.decodeAudioData
+  const opening = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  ctx.decodeAudioData = async (bytes) => {
+    if (new Uint8Array(bytes)[0] === 0) await opening.promise
+    else second.resolve()
+    return decode(bytes)
+  }
+  const first = read(0, 1.5)
+  const next = read(1.5, 5.5)
+  await second.promise
+  assert.equal(calls.length, 2)
+  opening.resolve()
+  const [, { instrumental }] = await Promise.all([first, next])
+  assert.equal(instrumental.buffer.getChannelData(0)[480], 1.5)
+})
+
+test('direct seek, short final tail and bounded cache eviction', async (t) => {
+  const { read, calls } = fixture(t)
+  const late = await read(21.49, 22)
+  assert.deepEqual(
+    calls.map((c) => c[2]),
+    [5, 6],
+  )
+  const samples = late.instrumental.buffer.getChannelData(0)
+  assert.equal(samples.length, 960)
+  assert.equal(samples[0], 6)
+  assert.equal(samples[720], 6.5)
+  await read(0, 1.5)
+  await read(1.5, 5.5)
+  await read(5.5, 9.5)
+  await read(21.49, 21.51)
+  assert.deepEqual(
+    calls.map((c) => c[2]),
+    [5, 6, 0, 1, 2, 5],
+  )
+})
+
+test('uses aggregate throughput, buffered lead and three good refills before upgrading', async (t) => {
+  const { read, network, calls } = fixture(t)
+  network.delay = 600
+  await read(0, 1.5)
+  network.delay = 10
+  // One high section would fit in 70% of the deadline, two would not.
+  await read(1.5, 5.5, ['instrumental', 'lead'], 1.5)
+  await read(5.5, 9.5, undefined, 4)
+  await read(9.5, 13.5, undefined, 4)
+  await read(13.5, 17.5, undefined, 4)
+  assert.deepEqual(
+    calls.map((c) => c[0]),
+    ['high', 'low', 'low', 'low', 'low', 'high'],
+  )
+})
+
+test('chooses low when it fits the 5 MB target', async (t) => {
+  const { calls, read } = fixture(t, { duration: 305, high: 67000, low: 50000 })
+  await read(0, 1.5)
+  assert.equal(calls[0][0], 'low')
+})
+
+test('respects Save-Data on the first request', async (t) => {
+  const { calls, read } = fixture(t)
+  Object.defineProperty(navigator, 'connection', {
+    configurable: true,
+    value: { saveData: true },
+  })
+  t.after(() => delete navigator.connection)
+  await read(0, 1.5)
+  assert.equal(calls[0][0], 'low')
+})
+
+test('a transient pack outage retries once at the other quality', async (t) => {
+  const { calls, read } = fixture(t)
+  globalThis.fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 503 }))
+  const { instrumental } = await read(0, 1.5)
+  assert.equal(instrumental.buffer.length, 72000)
+  assert.deepEqual(calls, [['low', 'instrumental', 0]])
+  assert.equal(globalThis.fetch.mock.callCount(), 2)
+})
+
+test('rejects foreign URLs, missing parts, invalid ranges, overlong and truncated bodies', async (t) => {
+  const { manifest, ctx, read, calls } = fixture(t)
+  manifest.urls.low = 'https://other.invalid/file'
+  assert.throws(() => new OpusStream(manifest, 'grant', ctx), /No local audio/)
+  await assert.rejects(read(0, 1.5, ['harmony']), /Missing Opus part/)
+  assert.equal(calls.length, 0)
+  for (const [status, range, size] of [
+    [200, 'bytes 0-99/1400', 100],
+    [206, 'bytes 1-100/1400', 100],
+    [206, 'bytes 0-99/1500', 100],
+    [206, 'bytes 0-99/1400', 99],
+    [206, 'bytes 0-99/1400', 101],
+  ]) {
+    globalThis.fetch.mock.mockImplementation(
+      async () =>
+        new Response(new Uint8Array(size), {
+          status,
+          headers: { 'Content-Range': range },
+        }),
+    )
+    await assert.rejects(read(0, 1.5), /Audio unavailable/)
+  }
+})
+
+test('skip during decode discards completed bytes and permits a fresh request', async (t) => {
+  const { ctx, read, controller, stream, calls } = fixture(t)
+  const decode = ctx.decodeAudioData
+  ctx.decodeAudioData = async (bytes) => {
+    controller.abort()
+    return decode(bytes)
+  }
+  await assert.rejects(read(0, 1.5), { name: 'AbortError' })
+  ctx.decodeAudioData = decode
+  await stream.read(['instrumental'], 0, 1.5, new AbortController().signal, 0)
+  assert.equal(calls.length, 2)
+})

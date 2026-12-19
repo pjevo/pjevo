@@ -1,12 +1,18 @@
 # Smaller audio transfers for Pjevo
 
-## Recommendation
+## Hosted playback
 
-Start with **one 128 kbps stereo Opus stream for Karaoke**. Render the instruments and combined backing together when the Mac processor prepares a song. Keep FLAC for repairs, analysis and fallback. The web player can continue to schedule short decoded sections on its shared audio clock.
+Pjevo stores the FLAC originals and stems for editing, analysis and fallback. The Mac processor creates two indexed packs per published version. Both use stereo 48 kHz Opus with constrained variable bitrate. Original, Guide, Karaoke and Instrumental use 96 or 128 kbps. Individual vocal streams use 48 or 64 kbps. Original is the sum of the published parts so approved repairs are audible. Guide adds lead at 25% to Karaoke. Recordings without stems use the original alone.
 
-The browser cache is a separate improvement. Today it can reuse previously requested FLAC ranges after the server authorizes a new play. The compressed renditions below are a proposal for reducing the first transfer.
+The player requests just the first 1.5 seconds, then up to four seconds per refill within its ten-second window. Each range contains an independently decodable Ogg stream. The encoder reuses packets from a continuous encode and the player blends a 20 ms overlap after up to 80 ms of decoder history. A seek can start directly in the target section. All parts use a shared clock, including on 44.1 kHz output devices.
 
-## Measurements
+The player uses actual pack sizes to favor a preset under 5 MB and respects Save-Data. A slow refill lowers the quality for the audible mix together. An upgrade requires three timely refills and enough headroom. The player reuses decoded sections when possible. A server error gets one attempt at the other quality. A browser without suitable Opus decoding can use the existing FLAC stream.
+
+A custom mix requests only audible channels, including upcoming automatic vocal cues. Harmony and doubles share the combined backing render while their gains match. A change of source keeps the old mix playing until the replacement is ready, then fades between aligned samples over 30 ms. Moving an already active fader adjusts gain directly. The play grant, listening counter and song clock stay in place.
+
+Audio URLs include the source version and pack generation. Browsers can store byte ranges privately. Each reuse must revalidate with a current play grant before the server may return a 304. Browser eviction and support for partial-response caching vary.
+
+## Pre-rollout measurements
 
 I tested [Bad Side by Rxbyn](https://www.jamendo.com/track/1556580/bad-side), a 216.56-second [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) demo from [JamendoLyrics](https://huggingface.co/datasets/jamendolyrics/jamendolyrics). The source was an MP3. I separated it locally with Pjevo, applied the processor’s 0.70 gain, encoded 24-bit FLAC and rendered the Karaoke mix at unity gain. The separator produced a lead, backing and instrumental track. The doubles detector found no additional track.
 
@@ -14,8 +20,8 @@ These are decimal MB of audio for one uninterrupted listen with an empty cache. 
 
 | Playback | Audio sent | MB |
 | --- | --- | ---: |
-| Current Karaoke | FLAC instruments and backing | 79.88 |
-| Current full mix | Three FLAC stems | 117.90 |
+| Legacy Karaoke | FLAC instruments and backing | 79.88 |
+| Legacy full mix | Three FLAC stems | 117.90 |
 | Karaoke, lower data use | Stereo Opus at 96 kbps | 2.73 |
 | Karaoke, recommended | Stereo Opus at 128 kbps | 3.63 |
 | Karaoke, higher quality setting | Stereo Opus at 160 kbps | 4.53 |
@@ -28,18 +34,11 @@ I used FFmpeg 4.4 with stereo 48 kHz PCM and `-c:a libopus -vbr constrained -b:a
 
 In Playwright Chromium 151 and WebKit 26.5, all 55 sections decoded to the expected lengths. Trimming the extra samples yielded 10,394,652 stereo frames in each browser. A separate four-second AAC/M4A test decoded in Chromium and failed in this WebKit build. This test measures size and timing. It cannot establish perceived quality, seamless live transitions or compatibility on every phone.
 
-## Choosing the stream
+## Limits and checks
 
-- **Presets** can each use a single render. Use the existing instrumental alone for Instrumental. For Original, use the source only when it matches the published mix. Render Guide with the lead at 25% or add the lead on demand over Karaoke.
-- **Custom mixer** can load the independent parts only when needed. Preserve stereo for backing vocals. Use the combined backing while harmony and doubles have equal gain. On a fader change, prepare the replacement at the current song position and crossfade on the shared clock. Avoid playing a premix and its component parts at full gain together.
-- **Adaptive quality** should use one total bandwidth budget for all audible streams. Start with 96 and 128 kbps preset versions. Drop a tier when a refill threatens to exhaust the buffer. Move up after several timely refills. Keep all versions aligned to the same sample boundaries. Consider 160 kbps once listening tests justify the extra storage.
-- **A strict 5 MB limit** requires checking the actual encoded sizes against duration. At 128 kbps, five minutes already needs 4.80 MB before packaging. Use a smaller rendition for longer songs and reserve space for overhead. Switching mixes, repeated seeks and four simultaneous stems can exceed the target. An arbitrary duration cannot have both a fixed byte ceiling and a guaranteed quality floor.
+Five minutes at 128 kbps already takes 4.80 MB before packaging. Long songs, repeated seeks, mix changes, several simultaneous parts and lossless fallback can exceed 5 MB. File sizes measure bandwidth. They do not establish perceived quality.
 
-## Delivery and rollout
-
-Pack each rendition into one private, versioned object with a small index of byte offsets, start samples and trim lengths. Fetch just the indexed sections with the existing grant and byte-range checks. Retain the rolling buffer and cancel unused parts. Independently decodable sections fit [Web Audio’s complete-file decoding requirement](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData). The [Ogg Opus specification](https://www.rfc-editor.org/rfc/rfc7845.html#section-4.6) describes decoder history for seeks.
-
-Pilot new recordings first and backfill popular versions after testing. Compare real devices, headphones and speakers using level-matched FLAC and compressed vocals, cymbals and dense choruses. Check clicks at joins, timing after seeks, unmute delay, bytes per play and stalls. Keep fallback available for older browsers and recordings.
+Run `node web/e2e/opus-mix.mjs` after building the web app with the processor Python environment active and Playwright installed. It creates separated test tones, runs the production encoder and measures output in Chromium and WebKit through preset changes, unmuting, split vocals, seek and fallback. The browser decodes complete Ogg sections as required by [Web Audio](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData). The [Ogg Opus specification](https://www.rfc-editor.org/rfc/rfc7845.html#section-4.6) describes decoder history for seeks.
 
 ## Industry references
 

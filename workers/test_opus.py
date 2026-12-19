@@ -5,12 +5,12 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
 import soundfile as sf
 
-from workers import native, opus
+from workers import backfill, native, opus
 
 
 class OpusDelivery(unittest.IsolatedAsyncioTestCase):
@@ -21,6 +21,16 @@ class OpusDelivery(unittest.IsolatedAsyncioTestCase):
         self.client = Mock(post=AsyncMock())
         self.job = dict(id="1" * 32, attempt="2" * 32, opus=1, inputs={"original": 10})
         self.attempt = native.Attempt(self.client, {}, self.job)
+
+    async def test_background_drains_only_opus_claims(self):
+        self.client.post.side_effect = [self.job, {"idle": True}, {"id": "1" * 32}]
+        with patch.object(native.Attempt, "run", new_callable=AsyncMock) as run:
+            await backfill.drain(self.client)
+            run.assert_awaited_once()
+            with self.assertRaises(ValueError):
+                await backfill.drain(self.client)
+            run.assert_awaited_once()
+        self.client.post.assert_called_with("opus/claim", opus=1)
 
     async def test_invalid_claim_never_opens_paths(self):
         for invalid in (dict(opus=2), dict(opus=True), dict(checkInstrumental=True),

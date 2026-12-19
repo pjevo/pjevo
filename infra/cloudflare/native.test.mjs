@@ -594,6 +594,27 @@ test("Only capable processors can backfill Opus, with atomic publication and pri
   assert.equal((await opusStatus(mf)).total, 0)
 })
 
+test("Explicit Opus backfills run beside foreground jobs with bounded concurrency", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  for (const name of ["First", "Second", "Third"]) await completeTrack(mf, a, name, {})
+  const background = () => json(processor(mf, "opus/claim", capable))
+  await json(processor(mf, "opus/claim", {}), 400)
+  const [one, two] = await Promise.all([background(), background()])
+  assert.equal(one.opus, 1)
+  assert.equal(two.opus, 1)
+  assert.notEqual(one.id, two.id)
+  assert.equal((await background()).idle, true)
+  assert.equal((await json(processor(mf, "claim", capable))).idle, true)
+  await completeTrack(mf, a, "Foreground", {})
+  assert.equal((await opusStatus(mf)).active, 2)
+  const base = opusBase(one)
+  await json(processor(mf, base + "finish", await putPacks(mf, base)))
+  assert.equal((await background()).opus, 1)
+  assert.equal((await opusStatus(mf)).ready, 1)
+})
+
 test("Opus retries are bounded, follow split stems and cannot publish across a version change", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const a = await browser(mf)

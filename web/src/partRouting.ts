@@ -51,7 +51,7 @@ export function bufferedRanges(
   route: PartRoute | null,
 ) {
   const ranges: { start: number; end: number }[] = []
-  for (const { start, end, channels } of blocks) {
+  for (const { start, end, channels, completeMix } of blocks) {
     const edges = new Set([start, end])
     for (const pieces of channels)
       for (const { from, until } of pieces) edges.add(from).add(until)
@@ -59,8 +59,10 @@ export function bufferedRanges(
     for (let j = 1; j < times.length; j++) {
       const from = times[j - 1]
       const until = times[j]
-      const required = channels.filter(
-        (_, i) => channels.length === 1 || needsChannel(route, i, levels[i], from, until),
+      const required = channels.filter((pieces, i) =>
+        completeMix
+          ? pieces.length > 0
+          : channels.length === 1 || needsChannel(route, i, levels[i], from, until),
       )
       if (
         !required.length ||

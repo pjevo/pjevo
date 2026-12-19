@@ -9,7 +9,7 @@ Pjevo has one production origin, `https://pjevo.com`. Anyone can load the app an
 | [Scheduler](cloudflare/jobs.ts) | Prepare up to three requests concurrently, prioritize repairs, interleave active play queues, manage retries and learn processing rates |
 | [Catalog](cloudflare/catalog.ts) | Discover optional services and retrieve authorized recordings, artwork and lyrics over private bindings |
 | [R2](cloudflare/objects.ts) | Hold private source audio, artwork and versioned lossless tracks. The Worker serves authorized byte ranges |
-| [Mac agent](../workers/native.py) | Decode locally, separate vocals, identify lead parts and doubles, run Whisper, repair songs and encode FLACs |
+| [Mac agent](../workers/native.py) | Decode locally, separate vocals, identify lead parts and doubles, run Whisper, repair songs and encode FLAC and Opus audio |
 
 **This starts a fresh cloud library.** The desktop database, existing media directories and older container checkpoints are separate. No startup code imports them. Preserve them and their backups. An existing container installation needs a separate data migration and verified reconciliation before any cutover. The older host and gateway tools are outside this release.
 
@@ -84,6 +84,14 @@ make remote-worker
 The agent connects to `/processor/v2/events` for wakeups, also checks once per minute and claims one job at a time. Every download, progress report and output checks the worker ID and current attempt. The lease lasts two minutes and renews every 25 seconds. Each extra machine needs its own ID and independent random token in `PROCESSORS`. Rotate or revoke credentials by releasing the updated secret. The earlier `/processor/v1` gateway remains available separately with `make legacy-remote-worker`.
 
 Keep `tools/instrumental.py` with the other model helpers when updating a standalone Mac processor. The agent checks recordings without lyric evidence after separation. When the request queue is empty, updated agents can also classify older recordings that have no lyrics. These checks read only the original, lead and backing FLACs under a short lease. They preserve the audio, version IDs, credit balances and play history. A concurrent edit invalidates the check.
+
+### Adaptive Opus delivery
+
+Install `workers/opus.py` with `workers/native.py`. Use the locked Python environment and FFmpeg with `libopus`. An updated processor advertises `opus: 1` when claiming work. It automatically encodes published recordings, including older songs and new repairs, when foreground work is unavailable. Each job only reads the current version’s FLACs. Publication checks the lease, version, both pack indexes, sizes and Opus headers together. A failed job leaves the FLAC version playable and stops retrying after three attempts on that version.
+
+For a large migration, run `nice -n 10 python -B -m workers.backfill` in the same configured processor environment. It claims only Opus work, allows foreground imports to continue and exits when no more jobs are available. The service limits the machine to two simultaneous Opus leases. Rerunning skips published packs.
+
+The authenticated processor endpoint `GET /processor/v2/opus/status` gives aggregate counts. `remaining` includes in-flight and exhausted attempts. `bytes` counts all published low and high packs for active versions. The nested `karaoke` sums compare one full listen to each encoded preset with the same recordings’ backing and instrumental FLACs. See [audio delivery](audio-delivery.md) for quality selection and limitations.
 
 ### Hardware acceleration for a background Mac processor
 

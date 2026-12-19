@@ -12,7 +12,13 @@ export type Track = {
 // A late unmute can split the current channel into a short opening and
 // the rest of the block. Each piece still uses absolute song times.
 export type Piece = Clip & { from: number; until: number }
-export type AudioBlock = { start: number; end: number; channels: Piece[][] }
+export type AudioBlock = {
+  start: number
+  end: number
+  channels: Piece[][]
+  // A rendered preset or combined vocal can cover several faders at once.
+  completeMix?: boolean
+}
 export function audioBlock(
   start: number,
   end: number,

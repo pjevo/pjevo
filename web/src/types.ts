@@ -79,6 +79,7 @@ export type Song = {
   error: string | null
 }
 export type Details = Song & {
+  opus?: import('./opus').OpusManifest
   audio: { original: string; lead?: string; backing?: string; instrumental?: string }
   vocalSplit?: { backing: string; doubles: string }
   singers?: {

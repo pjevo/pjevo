@@ -1,0 +1,66 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { layout, sameLayout, sectionEnd } from '../src/opusMix.ts'
+import { bufferedRanges, partRoute } from '../src/partRouting.ts'
+import { audioBlock } from '../src/audioStream.ts'
+
+const slots = (levels, count = 4) => layout(count, levels, null).slots.filter(Boolean)
+test('preset renders replace their parts, including legacy three-channel mixes', () => {
+  for (const [lead, preset] of [
+    [0, 'karaoke'],
+    [25, 'guide'],
+    [100, 'original'],
+  ]) {
+    assert.deepEqual(slots([lead, 100, 100, 100]), [preset])
+    assert.deepEqual(slots([lead, 100, 100, 0], 3), [preset])
+  }
+  assert.deepEqual(slots([0, 0, 100, 0]), ['instrumental'])
+  assert.deepEqual(slots([0, 0, 0, 0]), [])
+  assert.deepEqual(slots([0, 0, 0, 0], 1), ['original'])
+})
+
+test('custom faders reuse audible parts and separate doubles only for unequal levels', () => {
+  assert.deepEqual(slots([5, 80, 40, 80]), ['lead', 'backing', 'instrumental'])
+  assert.deepEqual(slots([0, 80, 0, 15]), ['harmony', 'doubles'])
+  assert.deepEqual(slots([0, 0, 0, 55]), ['doubles'])
+  assert.deepEqual(slots([0, 80, 0, 0]), ['harmony'])
+  const first = layout(4, [12, 34, 56, 78], null)
+  assert.ok(sameLayout(first, layout(4, [15, 35, 57, 79], null)))
+  assert.ok(!sameLayout(first, layout(4, [0, 35, 57, 79], null)))
+  assert.ok(!sameLayout(first, layout(4, [15, 35, 57, 35], null)))
+})
+
+test('solo and guide cues retain their vocal channel even with a zero fader', () => {
+  const segments = [
+    { start: 1, end: 3, singer: 1 },
+    { start: 3, end: 6, singer: 2, ensemble: true },
+  ]
+  const route = (singer, mode) => partRoute({ count: 2, segments }, { singer, mode })
+  const lead = layout(4, [0, 100, 100, 100], route(1, 'sing'))
+  const ensemble = layout(4, [0, 0, 0, 0], route(2, 'solo'))
+  assert.deepEqual(lead.slots.filter(Boolean), ['lead', 'backing', 'instrumental'])
+  assert.deepEqual(ensemble.slots.filter(Boolean), ['backing'])
+  assert.ok(!sameLayout(lead, layout(4, [0, 100, 100, 100], null)))
+})
+
+test('buffered bar counts rendered audio once and leaves intentional silence blank', () => {
+  const block = (start, clips) => ({
+    ...audioBlock(start, start + 4, clips),
+    completeMix: true,
+  })
+  const mix = [25, 100, 100, 100]
+  const parts = [
+    block(0, [null, null, {}, null]),
+    block(4, [{}, {}, {}, null]),
+    block(8, [null, null, null, null]),
+  ]
+  assert.deepEqual(bufferedRanges(parts, mix, null), [{ start: 0, end: 8 }])
+})
+
+test('seeks return to the section grid and avoid scheduling tiny opening slivers', () => {
+  assert.equal(sectionEnd(0, 20), 1.5)
+  assert.equal(sectionEnd(1.5, 20), 5.5)
+  assert.equal(sectionEnd(4.5, 20), 5.5)
+  assert.equal(sectionEnd(5.49, 20), 9.5)
+  assert.equal(sectionEnd(18.5, 20), 20)
+})

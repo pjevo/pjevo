@@ -1,0 +1,263 @@
+// Run from the repository root in the processor environment, after building web.
+// Capture synthetic tones at the actual Web Audio output in both browser engines.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { chromium, webkit } from 'playwright'
+
+const origin = 'http://127.0.0.1:53277'
+const root = path.resolve(process.env.BUNDLE || path.join(import.meta.dirname, '../dist'))
+const work = mkdtempSync(path.join(tmpdir(), 'pjevo-mix-'))
+const files = {}
+let opus
+try {
+  opus = JSON.parse(
+    execFileSync('python', [
+      '-B',
+      '-c',
+      `
+import asyncio,json,sys
+from pathlib import Path
+import numpy as np
+import soundfile as sf
+from workers import opus,native
+root = Path(sys.argv[1])
+t = np.arange(32 * 44100) * (2 * np.pi / 44100)
+def tone(hz):
+    return .08 * np.column_stack((np.sin(t * hz), np.cos(t * hz)))
+parts = dict(lead=tone(900), instrumental=tone(300), harmony=tone(500), doubles=tone(700))
+parts['backing'] = parts['harmony'] + parts['doubles']
+for name, data in parts.items():
+    sf.write(root / (name + '.flac'), data, 44100, subtype='PCM_24')
+print(json.dumps(asyncio.run(opus.encode(root, parts, native.codec))))
+`,
+      work,
+    ]),
+  )
+  for (const tier of ['low', 'high'])
+    files['/' + tier + '.opus'] = readFileSync(path.join(work, tier))
+  for (const name of ['lead', 'instrumental', 'harmony', 'doubles', 'backing'])
+    files['/' + name + '.flac'] = readFileSync(path.join(work, name + '.flac'))
+} finally {
+  rmSync(work, { recursive: true, force: true })
+}
+opus.urls = { low: '/low.opus', high: '/high.opus' }
+const song = {
+  id: 'first',
+  title: 'Fixture',
+  artist: 'Fixture',
+  status: 'ready',
+  stage: 'Ready',
+  duration: 32,
+  hasStems: true,
+  hasLyrics: false,
+  cover: null,
+}
+const details = {
+  ...song,
+  opus,
+  lyrics: [],
+  audio: {
+    original: '/original.flac',
+    lead: '/lead.flac',
+    instrumental: '/instrumental.flac',
+    backing: '/backing.flac',
+  },
+  vocalSplit: { backing: '/harmony.flac', doubles: '/doubles.flac' },
+}
+
+async function run(engine) {
+  const browser = await engine.launch({ headless: true })
+  try {
+    const page = await browser.newPage({ serviceWorkers: 'block', reducedMotion: 'reduce' })
+    page.setDefaultTimeout(7500)
+    const errors = []
+    const requests = []
+    let broken = false
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'mediaSession', { value: undefined })
+      window.samples = []
+      window.held = 0
+      window.cancelled = 0
+      const fetch = window.fetch
+      window.fetch = async (input, init) => {
+        if (window.hold && String(input).endsWith('.opus')) {
+          window.held++
+          await new Promise((resolve, reject) => {
+            init.signal.addEventListener(
+              'abort',
+              () => {
+                window.cancelled++
+                reject(init.signal.reason)
+              },
+              { once: true },
+            )
+          })
+        }
+        return fetch(input, init)
+      }
+      const connect = GainNode.prototype.connect
+      GainNode.prototype.connect = function (target, ...args) {
+        if (target !== this.context.destination) return connect.call(this, target, ...args)
+        const probe = this.context.createScriptProcessor(1024, 2, 2)
+        probe.onaudioprocess = ({ inputBuffer }) => {
+          const y = inputBuffer.getChannelData(0)
+          const strength = (hz) => {
+            let x = 0,
+              z = 0
+            for (let i = 0; i < y.length; i++) {
+              const t = (2 * Math.PI * hz * i) / inputBuffer.sampleRate
+              x += y[i] * Math.cos(t)
+              z += y[i] * Math.sin(t)
+            }
+            return (2 * Math.hypot(x, z)) / y.length
+          }
+          window.samples.push([300, 500, 700, 900].map(strength))
+        }
+        probe.connect(target)
+        return connect.call(this, probe)
+      }
+    })
+    await page.route('**/*', (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const p = url.pathname
+      if (url.origin !== origin) return route.abort()
+      const reply = (json) => route.fulfill({ json })
+      if (req.isNavigationRequest())
+        return route.fulfill({ path: path.join(root, 'index.html') })
+      if (p.startsWith('/assets/') || p === '/mark.svg' || p === '/spotlight.png')
+        return route.fulfill({ path: path.join(root, p.slice(1)) })
+      if (p === '/api/health') return reply({ offline: true })
+      if (p === '/api/songs') return reply([song])
+      if (p === '/api/songs/first') return reply(details)
+      if (p === '/api/repairs') return reply([])
+      if (p === '/api/queue/events' || p.endsWith('/played')) return reply({ ok: true })
+      const file = files[p]
+      if (!file) {
+        errors.push(p)
+        return route.abort()
+      }
+      const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(req.headers().range)
+      const start = +from,
+        end = Math.min(file.length, +to + 1)
+      const tier = p.slice(1).split('.')[0]
+      if (p.endsWith('.opus')) {
+        const [slot] = Object.entries(opus[tier]).find(
+          ([, part]) =>
+            start >= part.offset && end <= part.offset + part.sizes.reduce((a, b) => a + b),
+        )
+        requests.push({ tier, slot, size: end - start })
+        if (broken) return route.fulfill({ status: 503 })
+      } else requests.push({ slot: p, size: end - start })
+      return route.fulfill({
+        status: 206,
+        contentType: p.endsWith('.opus') ? 'audio/ogg' : 'audio/flac',
+        headers: { 'Content-Range': `bytes ${start}-${end - 1}/${file.length}` },
+        body: file.subarray(start, end),
+      })
+    })
+    const button = (name) => page.getByRole('button', { name, exact: true }).first()
+    const seek = page.locator('.cp-stage .cp-seek')
+    const listen = async (levels) => {
+      try {
+        await page.waitForFunction(
+          (levels) =>
+            window.samples.length > 3 &&
+            window.samples
+              .slice(-3)
+              .every((sample) =>
+                levels.every((level, i) => Math.abs(sample[i] - 0.064 * level) < 0.012),
+              ),
+          levels,
+        )
+      } catch (e) {
+        console.error(
+          'expected',
+          levels,
+          'recent samples',
+          await page.evaluate(() => window.samples.slice(-3)),
+          errors,
+          requests.slice(-4),
+        )
+        throw e
+      }
+    }
+    await page.goto(origin + '/sing/first?panel=mixer')
+    await button('Play').waitFor()
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].slot, 'karaoke')
+    assert.ok(requests[0].size < 30000)
+    await button('Play').click()
+    await listen([1, 1, 1, 0])
+    assert.ok(requests.every((x) => x.slot === 'karaoke'))
+    assert.ok(requests.length <= 3)
+    await page.waitForFunction(() =>
+      document
+        .querySelector('.cp-stage .cp-seek')
+        .style.getPropertyValue('--buffered')
+        .includes('--loaded'),
+    )
+    await page.evaluate(() => {
+      window.hold = true
+      window.samples = []
+    })
+    await button('Guide').click()
+    await page.waitForFunction(() => window.held > 0)
+    await page.waitForTimeout(300)
+    await listen([1, 1, 1, 0])
+    await page.evaluate(() => (window.hold = false))
+    await button('Original').click()
+    await page.waitForFunction(() => window.cancelled > 0)
+    await listen([1, 1, 1, 1])
+    await button('Guide').click()
+    await listen([1, 1, 1, 0.25])
+    await button('Instrumental').click()
+    await listen([1, 0, 0, 0])
+    assert.ok(
+      requests.every((x) => ['guide', 'instrumental', 'original', 'karaoke'].includes(x.slot)),
+    )
+    const set = (i, value) => page.locator('#cp-fader-' + i).fill(String(value))
+    await set(0, 45)
+    await listen([1, 0, 0, 0.45])
+    assert.ok(!requests.some((x) => ['harmony', 'backing', 'doubles'].includes(x.slot)))
+    await set(1, 70)
+    await listen([1, 0.7, 0, 0.45])
+    await set(3, 30)
+    await listen([1, 0.7, 0.3, 0.45])
+    await set(3, 70)
+    await listen([1, 0.7, 0.7, 0.45])
+    await button('Karaoke').click()
+    await listen([1, 1, 1, 0])
+    const gain = await page.evaluate(() => window.samples.map((row) => row[0]))
+    assert.ok(
+      gain.length > 15 && Math.min(...gain) > 0.035 && Math.max(...gain) < 0.095,
+      'continuity of common instrument ' +
+        JSON.stringify([gain.length, Math.min(...gain), Math.max(...gain)]),
+    )
+    assert.ok(requests.every((x) => x.tier))
+    await button('Pause').click()
+    await button('Original').click()
+    await seek.fill('20')
+    await button('Play').click()
+    await listen([1, 1, 1, 1])
+    assert.ok(+(await seek.inputValue()) >= 20)
+    broken = true
+    await button('Instrumental').click()
+    await listen([1, 0, 0, 0])
+    assert.ok(requests.some((r) => r.slot === '/instrumental.flac'))
+    assert.deepEqual(errors, [])
+    console.log(
+      engine.name(),
+      'passed, instrument amplitude range',
+      Math.min(...gain),
+      Math.max(...gain),
+    )
+  } finally {
+    await browser.close()
+  }
+}
+for (const engine of [chromium, webkit]) await run(engine)

@@ -16,6 +16,7 @@ type Job = {
   attempt: string
   attempts: number
   expires: number
+  background?: boolean
 }
 
 // Keep the section index off the listing and the range-serving hot path.
@@ -94,8 +95,12 @@ export function opusStatus(db: DB) {
 
 // Derive the backlog from active versions. This covers existing recordings,
 // new publications and repairs without a bulk rewrite or a second queue.
-export function claimOpus(db: DB, worker: string, now: number, leaseTime: number) {
+export function claimOpus(db: DB, worker: string, now: number, leaseTime: number, background = false) {
   const jobs = new Map(db.all<Job>("opusJob").map((j) => [j.songId, j]))
+  // An explicit backfill on the same machine can coexist with a foreground
+  // model job. Bound the total number of concurrent encodes per processor.
+  const active = [...jobs.values()].filter((j) => j.worker === worker && j.expires > now)
+  if (active.length >= (background ? 2 : 1)) return
   const ready = new Set(db.sql.exec("SELECT key FROM records WHERE scope='opusFiles'").toArray().map((r) => r.key))
   const pending = db.all("song").filter((s) => eligible(s) && !ready.has(s.version))
   pending.sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0))
@@ -113,7 +118,8 @@ export function claimOpus(db: DB, worker: string, now: number, leaseTime: number
     if (!inputs.every((k) => v.files[k])) continue
     const attempt = id()
     db.put<Job>("opusJob", s.id, {
-      songId: s.id, version: s.version, inputs, attempt, worker, expires: now + leaseTime, attempts: attempts + 1,
+      songId: s.id, version: s.version, inputs, attempt, worker, background,
+      expires: now + leaseTime, attempts: attempts + 1,
     })
     return {
       id: s.id, attempt, opus: 1,

@@ -3,6 +3,7 @@ import { LibraryCredits } from './MusicLibrary'
 import { AccountButton, AccountDock } from './AccountButton'
 import { account, accountHeaders, librarian } from './account'
 import { audioProgress, type AudioDownload, type AudioProgress } from './audioDownload'
+import { layout, sameLayout, sectionEnd, OpusPlayback, type Layout } from './opusMix'
 import {
   bufferSeconds,
   startSeconds,
@@ -249,6 +250,10 @@ class Transport {
   tracks: Stem[] = []
   blocks: AudioBlock[] = []
   bufferedUntil = 0
+  opus?: OpusPlayback
+  private transition?: { plan: Layout; request: AbortController }
+  private output?: GainNode
+  private fadeEnd = 0
   private pending?: AbortController
   private timer?: number
   onWaiting = () => {}
@@ -315,6 +320,10 @@ class Transport {
   }
   stop(flush = true, keepRefill = false) {
     clearTimeout(this.timer)
+    this.transition?.request.abort()
+    this.transition = undefined
+    this.output = undefined
+    this.fadeEnd = 0
     if (!keepRefill) {
       this.pending?.abort()
       this.pending = undefined
@@ -344,6 +353,7 @@ class Transport {
     this.recording = ''
     this.listenedMs = undefined
     this.tracks = []
+    this.opus = undefined
     this.failed.clear()
     this.blocks = []
     this.onBlock = () => {}
@@ -356,6 +366,26 @@ class Transport {
     this.mix = mix
     const t = this.ctx?.currentTime ?? 0
     this.bus?.gain.setTargetAtTime(volume, t, 0.008)
+    if (this.opus) {
+      if (!this.running) return
+      const plan = layout(this.tracks.length, mix, route)
+      if (this.transition && sameLayout(this.transition.plan, plan)) return
+      this.transition?.request.abort()
+      this.transition = undefined
+      if (!sameLayout(this.opus.active, plan)) {
+        const request = new AbortController()
+        this.transition = { plan, request }
+        void this.replaceMix(this.opus, plan, request.signal).catch(() => {
+          if (request.signal.aborted) return
+          request.abort()
+          this.transition = undefined
+          this.onPartError(true)
+        })
+        return
+      }
+      this.opus.active = plan
+      this.onPartError(false)
+    }
     this.tracks.forEach((track, i) => {
       track.cancelUnless((start, end) => this.needs(i, start, end))
       if (!this.needs(i, 0, this.duration) && this.failed.delete(i))
@@ -381,18 +411,22 @@ class Transport {
     const current = this.blocks[index]
     // Starting straight into a solo selected while paused must include its
     // first sample even when nothing in the old mix is audible anymore.
+    const plan = this.opus && layout(this.tracks.length, this.mix, this.route)
     const empty =
-      current &&
-      this.tracks.some(
-        (_, i) => !this.failed.has(i) && this.needs(i, this.offset, current.end),
-      ) &&
-      !current.channels.some(
-        (pieces, i) =>
-          pieces.length &&
-          pieces[0].from <= this.offset &&
-          this.needs(i, this.offset, current.end),
-      )
+      this.opus && plan
+        ? !sameLayout(this.opus.active, plan)
+        : current &&
+          this.tracks.some(
+            (_, i) => !this.failed.has(i) && this.needs(i, this.offset, current.end),
+          ) &&
+          !current.channels.some(
+            (pieces, i) =>
+              pieces.length &&
+              pieces[0].from <= this.offset &&
+              this.needs(i, this.offset, current.end),
+          )
     if (index < 0 || empty) {
+      if (this.opus && plan) this.opus.active = plan
       this.blocks = []
       this.onWaiting()
       // During a drag, only request the position the listener settles on.
@@ -404,15 +438,7 @@ class Transport {
     this.bus = ctx.createGain()
     this.bus.connect(this.devices.destination)
     this.started = ctx.currentTime + 0.025
-    const route = this.route
-    this.faders = this.tracks.map((_, i) => {
-      const gain = ctx.createGain()
-      gain.gain.value = this.tracks.length === 1 ? 1 : this.mix[i] / 100
-      gain.connect(this.bus!)
-      if (route && this.tracks.length > 1 && routesPart(route, i))
-        routeVocal(gain.gain, route, this.started, this.offset, this.mix[i])
-      return gain
-    })
+    this.connectMix(this.started, this.offset)
     this.bus.gain.setValueAtTime(0, this.started)
     this.bus.gain.linearRampToValueAtTime(this.volume, this.started + 0.008)
     for (const block of this.blocks) this.schedule(block)
@@ -422,12 +448,89 @@ class Transport {
     this.fill()
     return true
   }
-  private playClip(block: AudioBlock, clip: Piece, i: number, late = false) {
+  private connectMix(when: number, offset: number) {
+    const ctx = this.context()
+    const route = this.route
+    const output = ctx.createGain()
+    output.connect(this.bus!)
+    this.output = output
+    this.faders = this.tracks.map((_, i) => {
+      const gain = ctx.createGain()
+      gain.gain.value = this.tracks.length === 1 ? 1 : this.mix[i] / 100
+      gain.connect(output)
+      if (route && this.tracks.length > 1 && routesPart(route, i))
+        routeVocal(gain.gain, route, when, offset, this.mix[i])
+      return gain
+    })
+    return output
+  }
+  private async replaceMix(opus: OpusPlayback, plan: Layout, signal: AbortSignal) {
+    // Let the old mix refill normally while we prepare the current section
+    // and, close to a boundary, its successor. Don't wait for distant audio.
+    const ready = new Map<AudioBlock, AudioBlock>()
+    for (;;) {
+      const until = this.position() + startSeconds
+      const needed = this.blocks.filter((block) => block.start < until && !ready.has(block))
+      if (!needed.length) break
+      await Promise.all(
+        needed.map(async (block) => {
+          const next = await opus.read(block.start, block.end, signal, 0, plan)
+          ready.set(block, next)
+        }),
+      )
+      signal.throwIfAborted()
+    }
+    this.transition = undefined
+    this.pending?.abort()
+    this.pending = undefined
+    clearTimeout(this.timer)
+    this.onPartError(false)
+    opus.active = { ...plan, levels: this.mix }
+    // Refill the rest on the new layout. Already decoded parts are cached.
+    while (!ready.has(this.blocks.at(-1)!)) {
+      const block = this.blocks.pop()!
+      for (const node of this.sources.get(block)!) {
+        node.onended = null
+        node.stop()
+      }
+      this.sources.delete(block)
+    }
+    this.bufferedUntil = this.blocks.at(-1)!.end
+    // Both graphs share the transport clock and master volume. Linear
+    // weights preserve the level of material common to both mixes.
+    const when = Math.max(this.context().currentTime + 0.015, this.started, this.fadeEnd)
+    this.fadeEnd = when + 0.03
+    const old = this.output!
+    const output = this.connectMix(when, this.offset + when - this.started)
+    output.gain.setValueAtTime(0, when)
+    output.gain.linearRampToValueAtTime(1, this.fadeEnd)
+    old.gain.setValueAtTime(1, when)
+    old.gain.linearRampToValueAtTime(0, this.fadeEnd)
+    for (const block of this.blocks) {
+      // Keep the original silent clock and its end callback.
+      for (const node of this.sources.get(block)!.splice(1)) node.stop(this.fadeEnd)
+      const next = ready.get(block)!
+      block.channels = next.channels
+      block.completeMix = next.completeMix
+      block.channels.forEach((pieces, i) => {
+        for (const clip of pieces) this.playClip(block, clip, i, false, when)
+      })
+      this.onBlock({ ...block })
+    }
+    this.fill()
+  }
+  private playClip(
+    block: AudioBlock,
+    clip: Piece,
+    i: number,
+    late = false,
+    earliest = this.started,
+  ) {
     const nodes = this.sources.get(block)
     if (!nodes) return
     const ctx = this.context()
     const origin = this.started - this.offset
-    const scheduled = Math.max(origin + clip.from, this.started)
+    const scheduled = Math.max(origin + clip.from, earliest)
     const when = late ? Math.max(scheduled, ctx.currentTime + 0.015) : scheduled
     const start = when - origin
     if (start >= clip.until) return
@@ -483,6 +586,7 @@ class Transport {
   // Bring a newly audible channel up to the rolling window independently.
   // Existing stems can keep scheduling even if the new one is slow.
   private joinMissing() {
+    if (this.opus) return
     // When paused, only prepare the current block. A suspended paid turn
     // refreshes its play grant on Play before making any more requests.
     if (!this.running && (this.wanted || account())) return
@@ -521,7 +625,9 @@ class Transport {
   private fill() {
     if (this.pending || !this.running || this.bufferedUntil >= this.duration) return
     const ahead = this.bufferedUntil - this.position()
-    const seconds = Math.min(4, this.duration - this.bufferedUntil)
+    const seconds = this.opus
+      ? sectionEnd(this.bufferedUntil, this.duration) - this.bufferedUntil
+      : Math.min(4, this.duration - this.bufferedUntil)
     const wait = ahead + seconds - bufferSeconds
     if (wait > 0) {
       this.timer = window.setTimeout(() => this.fill(), Math.ceil(wait * 1000))
@@ -532,13 +638,18 @@ class Transport {
   private refill(start: number, seconds: number) {
     const request = new AbortController()
     this.pending = request
-    const end = Math.min(this.duration, start + seconds)
+    const end = this.opus
+      ? sectionEnd(start, this.duration)
+      : Math.min(this.duration, start + seconds)
     const active = this.tracks.map((track, i) =>
       this.needs(i, start, end) && !this.joining.has(i) && !this.failed.has(i)
         ? track
         : undefined,
     )
-    void readBlock(active, start, end, request.signal)
+    const load = this.opus
+      ? this.opus.read(start, end, request.signal, Math.max(0, start - this.position()))
+      : readBlock(active, start, end, request.signal)
+    void load
       .then((block) => {
         if (request.signal.aborted) return
         this.pending = undefined
@@ -1586,19 +1697,52 @@ export default function Player(props: PlayerProps) {
       }
       const { original, lead, backing, instrumental } = data.audio
       const split = data.vocalSplit
+      const separate =
+        split?.backing &&
+        split.doubles &&
+        split.backing !== backing &&
+        split.doubles !== backing &&
+        split.backing !== split.doubles
+      let opus: OpusPlayback | undefined
       let loaded: Awaited<ReturnType<typeof synchronized>> | undefined
-      if (lead && instrumental && (backing || split)) {
+      if (data.opus) {
+        const paths =
+          lead && instrumental && (backing || separate)
+            ? separate
+              ? [lead, split.backing, instrumental, split.doubles]
+              : [lead, backing!, instrumental]
+            : [original]
+        try {
+          const player = new OpusPlayback(
+            data.opus,
+            paths,
+            ticket,
+            ctx,
+            engine.mix,
+            engine.route,
+          )
+          const duration = player.stream.duration
+          const start = clamp(offset, 0, Math.max(0, duration - 0.02))
+          const block = await player.read(
+            start,
+            sectionEnd(start, duration),
+            signal,
+            0,
+            player.active,
+            true,
+          )
+          opus = player
+          loaded = { tracks: player.tracks, duration, block }
+        } catch {
+          signal.throwIfAborted()
+        }
+      }
+      if (!loaded && lead && instrumental && (backing || split)) {
         // Reuse the lead and instrument tracks if the optional pair fails.
         // Never mix the legacy combined backing with either of its components.
         const vocals = track(lead, 0),
           band = track(instrumental, 2)
-        if (
-          split?.backing &&
-          split.doubles &&
-          split.backing !== backing &&
-          split.doubles !== backing &&
-          split.backing !== split.doubles
-        ) {
+        if (separate) {
           try {
             loaded = await synchronized([
               vocals,
@@ -1638,6 +1782,7 @@ export default function Player(props: PlayerProps) {
       }
       engine.recovery = null
       engine.listenedMs = data.listenedMs
+      engine.opus = opus
       engine.tracks = tracks
       engine.blocks = [block]
       engine.onBlock = setPitchBlock

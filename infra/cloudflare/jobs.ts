@@ -272,7 +272,7 @@ export class Scheduler {
     const jobs = sorted(db)
     if (
       jobs.some((j) => j.worker === worker && j.phase === "leased") ||
-      db.all("opusJob").some((j) => j.worker === worker && j.expires > now) ||
+      db.all("opusJob").some((j) => j.worker === worker && !j.background && j.expires > now) ||
       db.all("instrumentalScan").some((j) => j.worker === worker && j.expires > now)
     ) return ok({ idle: true })
     const j = jobs.find(
@@ -342,6 +342,11 @@ export class Scheduler {
   async processor(req: Request, worker: string, path: string) {
     const db = this.db
     if (path === "opus/status" && req.method === "GET") return opusStatus(db)
+    if (path === "opus/claim" && req.method === "POST") {
+      check((await body(req, 4096)).opus === 1)
+      const pack = db.tx(() => claimOpus(db, worker, Date.now(), leaseTime, true))
+      return ok(pack || { idle: true })
+    }
     if (path === "events" && req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       const pair = new WebSocketPair()
       for (const old of this.ctx.getWebSockets(worker)) old.close(1000, "Reconnected")
