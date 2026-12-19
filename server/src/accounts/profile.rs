@@ -320,10 +320,6 @@ pub(super) fn merge(c: &Connection, guest: &User, id: &str) -> Result<()> {
     )?;
     c.execute("UPDATE user_playlists SET owner=? WHERE owner=?", [id, old])?;
     c.execute(
-        "UPDATE pending_requests SET owner=? WHERE owner=?",
-        [id, old],
-    )?;
-    c.execute(
         "UPDATE OR IGNORE issue_reports SET owner=? WHERE owner=?",
         [id, old],
     )?;

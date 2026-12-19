@@ -61,7 +61,9 @@ The media route checks the play ID, account, session and song before loading aud
 
 Matching catalog IDs and byte-identical plain uploads share one processing job. Each account that requests the recording while it is queued or processing reserves 10 credits once, including when a saved link matches an active job. Repeated submissions by the same account and automatic retries keep the existing hold. A request that stays saved for later or matches an already playable recording costs no processing credits.
 
-Readiness settles each hold. Terminal failure, cancellation, removal or a return to waiting for audio releases all holds to their original funding periods. A manual retry reserves credits for the account that starts it. Previous requesters are never charged again automatically. A refund never revives expired monthly credits.
+Readiness settles each hold. Terminal failure, removal or a return to waiting for audio releases all holds to their original funding periods. A manual retry reserves credits for the account that starts it. Previous requesters are never charged again automatically. A refund never revives expired monthly credits.
+
+Before processing starts, each requester can withdraw independently. Canceling releases only that account’s reservation, even when the first requester cancels. The job keeps its audio, priority and remaining reservations until the last requester cancels or processing finishes. Reviewers can also cancel a waiting request on someone else’s behalf when it has at most one requester.
 
 A repair may collect feedback from several people. Each issue records the version, reason, reporter and location. The earliest valid report earns the reward once. Rejecting a report allows the next eligible one to be reviewed. Repeated approvals and duplicate submissions cannot generate a second reward. Only a verified replacement of absent lyrics with non-draft timed lyrics qualifies automatically. Other cases use **Account → Review reports**, independently of repair completion. Contributors can see decisions under **Contributions**.
 

@@ -467,15 +467,17 @@ impl Library {
             && timing.decoding.as_ref() != Some(id)
             && timing.matching_ahead.as_ref() != Some(id)
     }
-    pub fn cancel_request(&self, id: &str) -> crate::Result<()> {
+    pub fn cancel_request(&self, id: &str, review: bool) -> crate::Result<()> {
         if !valid_id(id) {
             return Err(crate::ApiError::bad("Invalid ID"));
         }
         let mut c = self.conn.lock().unwrap();
         let d = find(&c, id)?.context("Song not found")?;
-        crate::accounts::authorize_cancel(&c, id)?;
         if !self.waiting_for_processing(&d.song) {
             return Err(crate::ApiError::cannot_cancel());
+        }
+        if !crate::accounts::cancel_last_request(&mut c, id, review)? {
+            return Ok(());
         }
         self.delete_locked(&mut c, id)?;
         self.timing.lock().unwrap().matched.remove(id);

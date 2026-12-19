@@ -66,13 +66,11 @@ pub fn schema(c: &Connection) -> anyhow::Result<()> {
              ON CONFLICT(owner,song) DO UPDATE SET requested=1;",
         )?;
     }
-    // Older queued recordings already have a reservation. Unfunded saved
-    // requests from before ownership was tracked remain administrator-only.
+    // Eligibility belongs to the job. Membership lives in personal_songs.
     if migrate_requests {
         tx.execute_batch(
-            "INSERT INTO pending_requests
-                SELECT s.id,r.owner FROM songs s LEFT JOIN credit_reservations r
-                ON r.song=s.id AND r.kind='request' AND r.state='held'
+            "INSERT INTO pending_requests(song)
+                SELECT s.id FROM songs s
                 WHERE json_extract(s.body,'$.status')='requested' OR
                      (json_extract(s.body,'$.status')='processing' AND json_extract(s.body,'$.stage')='Queued');",
         )?;
@@ -175,32 +173,60 @@ pub fn admin() -> Result<()> {
 }
 pub fn allow_cancellation(c: &Connection, song: &str) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT OR REPLACE INTO pending_requests(song,owner) VALUES(?,?)",
-        params![song, owner()],
+        "INSERT OR REPLACE INTO pending_requests(song) VALUES(?)",
+        [song],
     )?;
     Ok(())
 }
 
-pub fn controls_request(owner: Option<&str>) -> bool {
-    request_owner().is_none_or(|me| Some(me.as_str()) == owner)
+pub fn shared_request(c: &Connection, song: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT 1 FROM personal_songs WHERE song=? AND requested=1 LIMIT 1 OFFSET 1")?
+        .exists([song])
 }
 
-pub fn authorize_cancel(c: &Connection, song: &str) -> Result<()> {
+// Called with the library locked against new requests and worker claims.
+// Return true only if the caller should remove the job and release its hold.
+pub fn cancel_last_request(c: &mut Connection, song: &str, review: bool) -> Result<bool> {
+    if !c
+        .prepare_cached("SELECT 1 FROM pending_requests WHERE song=?")?
+        .exists([song])?
+    {
+        return Err(ApiError::cannot_cancel());
+    }
+    let shared = shared_request(c, song)?;
     if let Some(me) = current() {
         me.live(c)?;
+        let mine = c
+            .prepare_cached(
+                "SELECT 1 FROM personal_songs WHERE owner=? AND song=? AND requested=1",
+            )?
+            .exists(params![me.id, song])?;
+        // Never reinterpret a replayed personal withdrawal as a reviewer action.
+        if review {
+            if !me.reviewer() || mine {
+                return Err(forbidden());
+            }
+        } else if !mine {
+            return Err(ApiError::not_found());
+        } else if shared {
+            let tx = c.transaction()?;
+            tx.execute(
+                "UPDATE personal_songs SET requested=0 WHERE owner=? AND song=?",
+                params![me.id, song],
+            )?;
+            tx.execute(
+                "UPDATE credit_reservations SET state='released',closed=1
+                 WHERE owner=? AND song=? AND kind='request' AND state='held'",
+                params![me.id, song],
+            )?;
+            tx.commit()?;
+            return Ok(false);
+        }
     }
-    let allowed = c
-        .query_row(
-            "SELECT owner FROM pending_requests WHERE song=?",
-            [song],
-            |r| Ok(controls_request(r.get::<_, Option<String>>(0)?.as_deref())),
-        )
-        .optional()?;
-    match allowed {
-        Some(true) => Ok(()),
-        Some(false) => Err(forbidden()),
-        None => Err(ApiError::cannot_cancel()),
+    if shared {
+        return Err(ApiError::cannot_cancel());
     }
+    Ok(true)
 }
 pub(crate) fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))

@@ -38,9 +38,8 @@ function reserve(db: DB, a: Actor, key: string, cost: number, title: string, rea
   if (cost) entry(db, u, reason + " reserved", title, -cost)
   db.put<Hold>("holds", key, { user: u.id, key, month: u.month, monthly, earned, title, reason })
 }
-// The original hold stays at the job ID, including jobs queued before the
-// upgrade. Only that hold confers cancellation rights. Other holds share
-// its prefix and settle with it, even if the original account is deleted.
+// The first hold uses the job ID. Other holds share its prefix and can
+// settle independently even after the first requester leaves.
 function requestHolds(db: DB, job: string) {
   return db.sql
     .exec("SELECT value FROM records WHERE scope='holds' AND (key=? OR key GLOB ?)", job, job + ":*")
@@ -55,6 +54,9 @@ export function reserveRequest(db: DB, a: Actor, job: string, title: string, joi
 }
 export function settleRequest(db: DB, job: string, charge: boolean) {
   for (const h of requestHolds(db, job)) settle(db, h.key, charge)
+}
+export function releaseRequest(db: DB, job: string, owner: string) {
+  for (const h of requestHolds(db, job)) if (h.user === owner) settle(db, h.key, false)
 }
 // Release duplicate guest funding before transferring earned credits. Keep
 // the member's original funding split and the right to cancel the queue entry.

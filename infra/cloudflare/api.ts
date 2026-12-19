@@ -15,7 +15,7 @@ import {
   text,
 } from "./state.ts"
 import { account, identity, live, session } from "./accounts.ts"
-import { playback } from "./wallet.ts"
+import { playback, releaseRequest } from "./wallet.ts"
 import { Catalog, external } from "./catalog.ts"
 import {
   details,
@@ -31,6 +31,7 @@ import {
   joinProcessing,
   schedule,
   request,
+  sharedRequest,
   migrateRequests,
   requests,
   visibleRepairs,
@@ -38,7 +39,7 @@ import {
   suggestions,
 } from "./library.ts"
 import { MusicBrainz, clearMusic, queueMusic, withMusic } from "./musicbrainz.ts"
-import { Scheduler, cancellationStatus, listing } from "./jobs.ts"
+import { Scheduler, waitingForProcessing, listing } from "./jobs.ts"
 import { MAX, MB, upload, collect } from "./objects.ts"
 
 export class API {
@@ -233,16 +234,25 @@ export class API {
       check(section === "songs" && valid(key), "Unknown route", 404)
       const s = visibleSong(db, a, key)
       if (!action && get) return ok(details(db, s, a))
+      const personal = "personal:" + a.user.id
+      const history = db.get(personal, key) ?? { id: key, liked: false, playedAt: null, plays: 0 }
       if (action === "cancel" && post && !sub) {
         const job = db.all("jobs").find((j) => j.songId === key && !j.repair)
-        const status = cancellationStatus(db, s, job, a.user.id, a.reviewer)
-        check(status === 200, "This request can no longer be canceled.", status)
-        remove(db, s)
+        const error = "This request can no longer be canceled."
+        check(waitingForProcessing(s, job), error, 409)
+        // A replayed withdrawal by a reviewer must never cancel the remaining person's request.
+        const shared = sharedRequest(db, key)
+        if (p.review === true) {
+          check(a.reviewer && !history.requestedByMe, error, 403)
+          check(!shared, error, 409)
+        } else check(history.requestedByMe, error, 403)
+        if (shared) {
+          db.put(personal, key, { ...history, requestedByMe: false })
+          if (job) releaseRequest(db, job.id, a.user.id)
+        } else remove(db, s)
         return ok()
       }
       if (action === "feedback") return feedback(db, a, s, method, sub, p)
-      const personal = "personal:" + a.user.id
-      const history = db.get(personal, key) ?? { id: key, liked: false, playedAt: null, plays: 0 }
       // Personal plays count only once the listening threshold settles the hold.
       if (action === "played" && post) return ok(summary(withMusic(db, s), history))
       if (action === "listening" && post) {

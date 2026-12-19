@@ -168,7 +168,7 @@ async function run(browser, mobile) {
     await cancel(12).click()
     await button('Cancel request').click()
     await page.getByText('Request canceled', { exact: true }).waitFor()
-    assert.equal(await cancel(12).count(), 0)
+    await cancel(12).waitFor({ state: 'detached' })
     assert.equal(await page.locator('.requestEntry').count(), 2)
     await cancel(9).click()
     await button('Cancel request').click()

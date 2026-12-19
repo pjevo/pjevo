@@ -1,5 +1,5 @@
 import { plural, t, tIfKnown, type MessageKey } from './i18n.ts'
-import { librarian, metered, price } from './account'
+import { account, librarian, metered, price } from './account'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   X,
@@ -70,6 +70,7 @@ export default function Dialogs({
   remove,
 }: Props) {
   const song = 'song' in modal ? modal.song : undefined
+  const reviewCancel = account()?.reviewer && !song?.requestedByMe
   const preset = modal.type === 'import' && !song ? importPreset : undefined
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(''),
@@ -392,10 +393,20 @@ export default function Dialogs({
           <strong className="cancelTitle">{song.title}</strong>
           {song.canCancel ? (
             <>
-              <p>
-                {t('This removes the request for everyone and releases any reserved credits.')}
-                {song.hasSource && ' ' + t('The saved audio will also be deleted.')}
-              </p>
+              {reviewCancel ? (
+                <p>{t('You’re canceling this request as a library reviewer.')}</p>
+              ) : account() && (
+                <p>
+                  {song.status === 'requested'
+                    ? t('Anyone else who requested this song will keep it in their requests.')
+                    : t('If someone else requested this song, it stays queued for them.')}
+                  {song.status === 'processing' && metered() &&
+                    ' ' + t('Any credits reserved for your request will be released.')}
+                </p>
+              )}
+              {song.hasSource && (
+                <p>{t('Canceling the last request deletes the saved audio.')}</p>
+              )}
               <div className="two cancelActions">
                 <button className="btn" disabled={!!busy} onClick={close}>
                   {t('Keep request')}
@@ -406,7 +417,7 @@ export default function Dialogs({
                   aria-busy={!!busy}
                   onClick={() => run('Cancel', async () => {
                     try {
-                      await send('songs/' + encodeURIComponent(song.id) + '/cancel')
+                      await send('songs/' + encodeURIComponent(song.id) + '/cancel', { review: reviewCancel })
                     } catch (e) {
                       await refresh()
                       throw e

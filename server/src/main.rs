@@ -270,7 +270,7 @@ async fn songs(State(app): State<App>) -> Result<Json<Vec<eta::Row>>> {
     let mut q = c.prepare(
         "SELECT json_remove(body,'$.lyrics','$.audio','$.credit','$.partFix'), COALESCE(sequence,0),
                 COALESCE(total_ms,0), json_extract(body,'$.partFix.version'), acquisition.id IS NOT NULL,
-                json_extract(body,'$.lyricsDraft') IS TRUE, p.song IS NOT NULL, p.owner
+                json_extract(body,'$.lyricsDraft') IS TRUE, p.song IS NOT NULL
          FROM songs LEFT JOIN processing_priority USING(id) LEFT JOIN acquisition USING(id)
          LEFT JOIN pending_requests p ON p.song=songs.id
          LEFT JOIN (SELECT song AS id, SUM(elapsed_ms) AS total_ms FROM listening GROUP BY song)
@@ -285,8 +285,7 @@ async fn songs(State(app): State<App>) -> Result<Json<Vec<eta::Row>>> {
             r.get::<_, Option<String>>(3)?,
             r.get::<_, bool>(4)?,
             r.get::<_, bool>(5)?,
-            r.get::<_, bool>(6)?
-                && accounts::controls_request(r.get::<_, Option<String>>(7)?.as_deref()),
+            r.get::<_, bool>(6)?,
         ))
     })?;
     let mut out = vec![];
@@ -294,7 +293,11 @@ async fn songs(State(app): State<App>) -> Result<Json<Vec<eta::Row>>> {
         let (body, priority, listened_ms, fixed_version, authorized, draft, pending) = row?;
         let mut song = visible_song(serde_json::from_str::<Song>(&body)?);
         accounts::personalize(&c, &mut song)?;
-        song.can_cancel = pending && app.waiting_for_processing(&song);
+        song.can_cancel = pending
+            && app.waiting_for_processing(&song)
+            && (song.requested_by_me
+                || (accounts::request_owner().is_none()
+                    && !accounts::shared_request(&c, &song.id)?));
         song.listened_ms = Some(listened_ms);
         song.retry = limits.waiting(&app, &song, authorized);
         if song.status == "ready" {
@@ -513,8 +516,17 @@ async fn prioritize(State(app): State<App>, Path(id): Path<String>) -> Result<Js
     app.prioritize(&id)?;
     Ok(Json(json!({"ok":true})))
 }
-async fn cancel(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    app.cancel_request(&id)?;
+#[derive(Deserialize)]
+struct Cancel {
+    #[serde(default)]
+    review: bool,
+}
+async fn cancel(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    input: Option<Json<Cancel>>,
+) -> Result<Json<Value>> {
+    app.cancel_request(&id, input.is_some_and(|Json(s)| s.review))?;
     Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize, Default)]
@@ -1254,7 +1266,12 @@ mod tests {
         }
         let Json(rows) = songs(State(app.clone())).await.unwrap();
         assert!(rows[0].song.can_cancel);
-        let blocked = || assert_eq!(app.cancel_request(&id).unwrap_err().0, StatusCode::CONFLICT);
+        let blocked = || {
+            assert_eq!(
+                app.cancel_request(&id, false).unwrap_err().0,
+                StatusCode::CONFLICT
+            )
+        };
         app.timing.lock().unwrap().decoding_ahead(Some(id.clone()));
         blocked();
         app.timing.lock().unwrap().decoding_ahead(None);
@@ -1268,7 +1285,7 @@ mod tests {
         let app = Library::open(&folder.0)?;
         let Json(rows) = songs(State(app.clone())).await.unwrap();
         assert!(!rows[0].song.can_cancel);
-        assert!(app.cancel_request(&id).is_err());
+        assert!(app.cancel_request(&id, false).is_err());
         assert!(app.get(&id).is_ok());
         Ok(())
     }

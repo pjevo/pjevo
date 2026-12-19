@@ -210,9 +210,12 @@ async fn cancellation_follows_the_requester_and_releases_the_hold_once() {
             .any(|r| r.song.id == saved.id && r.song.can_cancel)
     };
     assert!(visible(allowed(owner.clone()).await.unwrap()));
+    assert!(visible(allowed(other.clone()).await.unwrap()));
+    let cancel = |user| PRINCIPAL.sync_scope(user, || app.cancel_request(&saved.id, false));
+    cancel(other.clone()).unwrap();
+    assert_eq!(cancel(other.clone()).unwrap_err().0, StatusCode::NOT_FOUND);
+    assert!(visible(allowed(owner.clone()).await.unwrap()));
     assert!(!visible(allowed(other.clone()).await.unwrap()));
-    let cancel = |user| PRINCIPAL.sync_scope(user, || app.cancel_request(&saved.id));
-    assert_eq!(cancel(other.clone()).unwrap_err().0, StatusCode::FORBIDDEN);
     cancel(owner.clone()).unwrap();
     let Json(again) = submit(owner.clone(), "abcdefghijk").await.unwrap();
     assert_ne!(saved.id, again.id);
@@ -250,17 +253,53 @@ async fn cancellation_follows_the_requester_and_releases_the_hold_once() {
     assert!(app.delete(id).is_err());
     assert!(
         PRINCIPAL
-            .sync_scope(other.clone(), || app.cancel_request(id))
+            .sync_scope(owner.clone(), || app.cancel_request(id, true))
             .is_err()
     );
     PRINCIPAL
-        .sync_scope(owner.clone(), || app.cancel_request(id))
+        .sync_scope(owner.clone(), || app.cancel_request(id, false))
+        .unwrap();
+    assert!(dir.join("source").exists());
+    assert_eq!(app.next().unwrap().as_ref(), Some(id));
+    assert!(
+        PRINCIPAL
+            .sync_scope(owner.clone(), || app.cancel_request(id, false))
+            .is_err()
+    );
+    assert!(
+        !allowed(owner.clone())
+            .await
+            .unwrap()
+            .0
+            .iter()
+            .any(|r| r.song.id == *id)
+    );
+    assert!(
+        allowed(other.clone())
+            .await
+            .unwrap()
+            .0
+            .iter()
+            .any(|r| r.song.id == *id && r.song.can_cancel)
+    );
+    {
+        let c = app.conn.lock().unwrap();
+        assert_eq!(balance(&c, &owner)["reserved"], 0);
+        assert_eq!(balance(&c, &owner)["available"], 100);
+        assert_eq!(balance(&c, &other)["reserved"], 10);
+        assert_eq!(balance(&c, &other)["available"], 90);
+    }
+    PRINCIPAL
+        .sync_scope(other.clone(), || app.cancel_request(id, false))
         .unwrap();
     assert!(!dir.exists());
     assert!(app.next().unwrap().is_none());
-    assert_eq!(app.cancel_request(id).unwrap_err().0, StatusCode::NOT_FOUND);
     assert_eq!(
-        app.cancel_request(&ready.song.id).unwrap_err().0,
+        app.cancel_request(id, false).unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.cancel_request(&ready.song.id, false).unwrap_err().0,
         StatusCode::CONFLICT
     );
     let c = app.conn.lock().unwrap();

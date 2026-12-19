@@ -50,9 +50,9 @@ Playback time is measured from the audio clock across repeats. Pauses, jumps and
 
 **Requests → Active** shows your requests, imports and repairs in processing order. Each card shows the current step, overall progress, milestones and any available wait estimate. Hover over a milestone to see its status. On a shared installation, counts and positions include only your requests. Wait estimates include all work ahead of you.
 
-When two people request the same recording before it is ready, Pjevo processes it once. Both can follow its progress. Each account reserves 10 credits when it starts or joins processing. Repeat requests from the same account cost nothing extra. Pjevo settles the charges when the song is ready and releases both reservations if processing fails or the request is canceled.
+When two people request the same recording before it is ready, Pjevo processes it once. Both can follow its progress. Each account reserves 10 credits when it starts or joins processing. Repeat requests from the same account cost nothing extra. Pjevo settles the charges when the song is ready and releases both reservations if processing fails.
 
-Choose **Cancel request** on a waiting song and confirm its title to remove the request for everyone. Pjevo also removes any attached audio and releases reserved credits. You can cancel a request you saved for later or a new job you queued. Reviewers can cancel any waiting request. Once the processor starts, cancellation is unavailable, even if progress still reads 0%.
+Choose **Cancel request** on a saved or queued song and confirm its title. This releases any credits reserved for your request. If someone else requested the same recording, it stays in their requests and remains queued for processing. Canceling the last request removes the song and any attached audio. Once the processor starts, cancellation is unavailable, even if progress still reads 0%.
 
 Each active percentage moves between worker updates using recent progress and the estimated speed of that step. Estimates ease near the end and stop at 99% or earlier if the worker stops reporting. A completed step briefly shows 100% before the check mark takes over. A finished request shows 100% before leaving **Active**. You can play the song as soon as the server confirms it is ready.
 

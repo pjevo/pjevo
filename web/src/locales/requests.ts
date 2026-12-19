@@ -139,9 +139,16 @@ export default {
   'Cancel request · {title}': 'Otkaži zahtjev · {title}',
   'Cancel request?': 'Otkazati zahtjev?',
   'Keep request': 'Zadrži zahtjev',
-  'This removes the request for everyone and releases any reserved credits.':
-    'Zahtjev će se ukloniti za sve korisnike, a rezervirani krediti osloboditi.',
-  'The saved audio will also be deleted.': 'Izbrisat će se i spremljena snimka.',
+  'You’re canceling this request as a library reviewer.':
+    'Ovaj zahtjev otkazuješ kao administrator zbirke.',
+  'Anyone else who requested this song will keep it in their requests.':
+    'Ako je još netko zatražio ovu pjesmu, ona će ostati u njegovim zahtjevima.',
+  'If someone else requested this song, it stays queued for them.':
+    'Ako je još netko zatražio pjesmu, ona ostaje u redu za obradu.',
+  'Any credits reserved for your request will be released.':
+    'Oslobodit će se krediti rezervirani za tvoj zahtjev.',
+  'Canceling the last request deletes the saved audio.':
+    'Otkazivanjem posljednjeg zahtjeva briše se spremljena snimka.',
   'Request canceled': 'Zahtjev je otkazan',
   'This request can no longer be canceled.': 'Ovaj zahtjev više nije moguće otkazati.',
   'May finish after its turn': 'Obrada možda neće završiti prije nego što pjesma dođe na red',

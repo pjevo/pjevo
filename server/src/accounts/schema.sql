@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS personal_songs(
  liked INTEGER NOT NULL DEFAULT 0, played INTEGER, plays INTEGER NOT NULL DEFAULT 0,
  requested INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(owner,song));
+CREATE INDEX IF NOT EXISTS personal_by_song ON personal_songs(song);
 CREATE TABLE IF NOT EXISTS user_playlists(
  playlist TEXT PRIMARY KEY REFERENCES playlists ON DELETE CASCADE,
  owner TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE);
@@ -75,8 +76,7 @@ END;
 -- Only first submissions can be canceled. Claiming the separator removes
 -- this row permanently, even if a retry later returns the song to Queued.
 CREATE TABLE IF NOT EXISTS pending_requests(
- song TEXT PRIMARY KEY REFERENCES songs ON DELETE CASCADE,
- owner TEXT REFERENCES accounts ON DELETE SET NULL);
+ song TEXT PRIMARY KEY REFERENCES songs ON DELETE CASCADE);
 CREATE TRIGGER IF NOT EXISTS finish_pending_request AFTER UPDATE OF body ON songs
 WHEN json_extract(NEW.body,'$.status') IN ('failed','ready')
  BEGIN DELETE FROM pending_requests WHERE song=NEW.id; END;

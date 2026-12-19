@@ -70,6 +70,7 @@ export type Song = {
   progressRate?: number
   processingPosition?: number
   canPrioritize?: boolean
+  requestedByMe?: boolean
   canCancel?: boolean
   hasSource?: boolean
   hasDecoded?: boolean

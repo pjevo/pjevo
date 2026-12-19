@@ -62,6 +62,12 @@ function rememberRequest(db: DB, owner: string, key: string) {
     requestedByMe: true,
   })
 }
+export function sharedRequest(db: DB, key: string) {
+  return db.sql.exec(
+    "SELECT 1 FROM records WHERE key=? AND scope GLOB 'personal:*' AND json_extract(value,'$.requestedByMe')=1 LIMIT 1 OFFSET 1",
+    key,
+  ).toArray().length > 0
+}
 export function migrateRequests(db: DB) {
   if (db.get("migrations", "requests")) return
   db.tx(() => {
@@ -239,7 +245,7 @@ export async function suggestions(db: DB, a: Actor, catalog: Catalog, q: URLSear
 export function schedule(db: DB, a: Actor, s: Doc) {
   const job = id()
   reserveRequest(db, a, job, s.title)
-  db.del("savedRequests", s.id)
+  db.del("savedRequests", s.id) // Legacy single-owner record.
   db.put("jobs", job, {
     id: job,
     songId: s.id,
@@ -337,11 +343,7 @@ export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset,
     }
   }
   if (source || p.acquire === true) schedule(db, a, s)
-  else {
-    // Saved requests have no credit hold. Keep ownership out of public song data.
-    db.put("savedRequests", s.id, { user: a.user.id })
-    db.put("song", s.id, s)
-  }
+  else db.put("song", s.id, s)
   return summary(s, personal)
 }
 function parseLrc(value: string) {
