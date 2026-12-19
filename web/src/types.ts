@@ -3,11 +3,45 @@ export type Retry = {
   retryAt: number
   attempt: number
 }
+export type ArtistCredit = {
+  name: string
+  id?: string
+  aliases?: string[]
+  type?: string
+}
+export type AlbumTrack = {
+  title: string
+  recordingId?: string
+  artist?: string
+  disc: number
+  track: number
+}
+export type MusicMetadata = {
+  disambiguation?: string
+  recordingId?: string
+  title?: string
+  artist?: string
+  artists?: ArtistCredit[]
+  album?: string
+  albumArtist?: string
+  releaseId?: string
+  releaseGroupId?: string
+  year?: number
+  disc?: number
+  track?: number
+  tracks?: AlbumTrack[]
+  duration?: number
+  manual?: boolean
+}
 export type Song = {
   id: string
   title: string
   artist: string
+  artists?: string[]
   album: string
+  music?: MusicMetadata
+  musicRevision?: string
+  musicStatus?: 'matched' | 'unmatched' | 'manual' | 'retry'
   duration: number
   cover: string | null
   catalogSource?: 'video'
@@ -70,6 +104,8 @@ export type SearchResult = Popularity & {
   externalId: string
   title: string
   artist: string
+  artists?: string[]
+  album?: string
   cover: string | null
   duration: number | null
 }

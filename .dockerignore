@@ -10,7 +10,10 @@
 !server/Cargo.lock
 !server/src/**
 !server/gateway.py
-# Only the model recipe fingerprints are needed by the hosted Rust API.
+# Model recipe fingerprints and the isolated MusicBrainz client.
+!tools/musicbrainz/*.py
+tools/musicbrainz/*_test.py
+!tools/rate_limits.py
 !tools/align_lyrics.py
 !tools/singers.py
 !tools/split_vocals.py

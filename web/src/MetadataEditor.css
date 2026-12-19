@@ -1,0 +1,56 @@
+.metadataEditor fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+}
+.metadataEditor .two {
+  row-gap: 0;
+}
+.metadataNumbers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.metadataActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.metadataActions .link {
+  padding: 0;
+}
+.metadataActions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.metadataChoices {
+  max-height: min(32vh, 300px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.metadataChoices button {
+  text-align: left;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  background: #101113;
+  gap: 4px 12px;
+  padding: 12px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.metadataChoices .link {
+  grid-column: 2;
+  grid-row: 1/3;
+  align-self: center;
+}
+.metadataChoices button:hover,
+.metadataChoices button:focus-visible {
+  background: #26282c;
+}

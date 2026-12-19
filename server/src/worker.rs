@@ -244,6 +244,8 @@ async fn download_one(app: &App, song: &Song, folder: &Path) -> Result<()> {
         d.song.cover = song.cover.clone();
         d.song.duration = song.duration;
         d.song.artist = song.artist.clone();
+        d.song.artists = song.artists.clone();
+        d.song.album = song.album.clone();
         d.song.title = song.title.clone();
     }
     let field = |k: &str| meta[k].as_str().unwrap_or_default().trim();
@@ -265,7 +267,13 @@ async fn download_one(app: &App, song: &Song, folder: &Path) -> Result<()> {
         }
         .to_string();
     }
-    d.song.album = field("album").to_string();
+    if let Some(album) = crate::clean(Some(field("album").to_owned())) {
+        d.song.album = album;
+    }
+    let artists = crate::providers::clean_artists(&meta["artists"]);
+    if !artists.is_empty() {
+        d.song.artists = artists;
+    }
     save(&tx, &mut d)?;
     let target = folder.join("source");
     fs::rename(&source, &target)?;
@@ -510,7 +518,7 @@ async fn decode_source(app: &App, id: &str) -> Result<()> {
             "-format_whitelist",
             FORMATS,
             "-show_entries",
-            "format=duration:format_tags=title,artist,album",
+            "format=duration:format_tags=title,artist,album,album_artist,albumartist,track,disc,date,year",
             "-of",
             "json",
             "source",
@@ -605,6 +613,24 @@ async fn decode_source(app: &App, id: &str) -> Result<()> {
         {
             d.song.album = v;
         }
+        let number = |name| {
+            tag(name)?
+                .split('/')
+                .next()?
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|n| *n > 0)
+        };
+        let mut tags = crate::music::Metadata::default();
+        tags.album_artist = tag("album_artist").or_else(|| tag("albumartist"));
+        tags.track = number("track");
+        tags.disc = number("disc");
+        tags.year = tag("date")
+            .or_else(|| tag("year"))
+            .and_then(|v| v.get(..4)?.parse().ok());
+        // A replacement upload must not inherit the old file's track position.
+        d.song.music = (tags != Default::default()).then_some(tags);
         if folder.join("use-title-tag").exists()
             && let Some(v) = tag("title")
         {
@@ -1205,6 +1231,69 @@ impl Drop for Scratch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn embedded_album_tags_survive_decode_without_a_provider() -> Result<()> {
+        let root = env::temp_dir().join(uid());
+        let _cleanup = Scratch(&root);
+        let app = Library::open(&root)?;
+        let mut d = Details::fresh();
+        d.song.artist = "Unknown artist".into();
+        let id = d.song.id.clone();
+        let folder = app.dir.join(&id);
+        fs::create_dir(&folder)?;
+        fs::write(folder.join("use-title-tag"), [])?;
+        save(&app.conn.lock().unwrap(), &mut d)?;
+        let status = Command::new("ffmpeg")
+            .current_dir(&folder)
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc",
+                "-t",
+                "1",
+                "-metadata",
+                "ARTIST=Guest",
+                "-metadata",
+                "ALBUM_ARTIST=Band",
+                "-metadata",
+                "TITLE=Sunrise",
+                "-metadata",
+                "ALBUM=Daybreak",
+                "-metadata",
+                "TRACK=02/9",
+                "-metadata",
+                "DISC=1/2",
+                "-metadata",
+                "DATE=2003-05-04",
+                "-f",
+                "flac",
+                "source",
+            ])
+            .status()
+            .await?;
+        ensure!(status.success());
+        decode_source(&app, &id).await?;
+        let song = app.get(&id)?.song;
+        assert_eq!(
+            (
+                song.title.as_str(),
+                song.artist.as_str(),
+                song.album.as_str()
+            ),
+            ("Sunrise", "Guest", "Daybreak")
+        );
+        let tags = song.music.unwrap();
+        assert_eq!(tags.album_artist.as_deref(), Some("Band"));
+        assert_eq!(
+            (tags.year, tags.disc, tags.track),
+            (Some(2003), Some(1), Some(2))
+        );
+        Ok(())
+    }
 
     #[test]
     fn device_reports_are_exact_and_scoped_to_the_child() {

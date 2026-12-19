@@ -4,7 +4,7 @@ export const origin = "https://app.example.org"
 export const credentials = "Basic " + btoa("pjevo:preview-password")
 
 export async function preview(t, provider, reviewer, service = {}, outboundService, serviceBindings) {
-  const mf = new Miniflare(
+  const options = async () =>
     convertV4MiniflareOptions({
       cf: false,
       modules: [
@@ -45,8 +45,13 @@ export async function preview(t, provider, reviewer, service = {}, outboundServi
       },
       durableObjects: { LIBRARY_DO: { className: "Library", useSQLite: true } },
       r2Buckets: ["LIBRARY"],
-    }),
-  )
+    })
+  const mf = new Miniflare(await options())
+  // Restart the same fixture with new bindings, keeping SQLite and R2.
+  mf.reconfigure = async (overrides) => {
+    service = { ...service, ...overrides }
+    await mf.setOptions(await options())
+  }
   t.after(() => mf.dispose())
   return mf
 }

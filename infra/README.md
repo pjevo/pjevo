@@ -50,6 +50,14 @@ The GitHub environment `production` must allow only the main branch. Keep these 
 
 For a fresh installation generate credentials once outside the checkout with `python3 infra/cloudflare/credentials.py https://pjevo.com "$HOME/.config/pjevo/core"`. Transfer individual fields to GitHub over stdin and give the Mac only its token. Retain the protected originals. The exact origin is fixed. App passkeys and sessions remain separate from the gate. The default grants no reviewer permissions.
 
+## MusicBrainz metadata
+
+The hosted library checks existing and newly prepared songs in the background. The Durable Object sends only titles, artists, an optional duration range and recording or release IDs to MusicBrainz. Its scheduler shares a rate limit between automatic matching and reviewer searches. The Worker never forwards session data or provider credentials to MusicBrainz.
+
+Set the optional production variable `PJEVO_MUSICBRAINZ=0` before building to disable external metadata lookups. Local browsing, stored matches and reviewer edits remain available. On the first authenticated visit after enabling lookups the Worker queues ready songs from the existing library.
+
+The optional production secret `PJEVO_REVIEWER_ID` identifies the registered reviewer by the 32-character ID in Account → Profile. Only that account may correct shared metadata. This is the existing full reviewer role, including library administration and unlimited credits. Leave it unset to grant no reviewer privileges.
+
 ## Terraform release
 
 For the initial installation the core release token also needs R2 Storage write to create the buckets and lifecycle policy. Replace that permission with R2 Storage Metadata read after provisioning. Keep the bucket-specific S3 keys separate from the release token.

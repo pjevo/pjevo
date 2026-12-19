@@ -108,6 +108,8 @@ Every operation below uses a bearer-authenticated JSON POST of at most 16 KiB in
 
 Search and resolution return arrays of recording rows. A row contains an `externalId` of 1–96 ASCII letters, digits, underscores or hyphens, plus `title` and `artist`. Optional fields include `duration` in seconds, `viewCount` and `countKind` (`plays` or `views`). Set `catalogSource` to `video` for video alternatives and omit it for songs. When an alternate succeeds, Pjevo retains the original ID as `requestedExternalId` for future lookups.
 
+Private and browser catalog rows may include `album` (title) and `artists` (an ordered array of up to 16 credited names). Keep `artist` as the display credit for all clients. Use one string per performer or band, including any punctuation within the name. These hints can be supplied independently. Missing or malformed optional fields leave the recording usable.
+
 The audio response consists of LF-terminated JSON frames. After zero or more `{"progress":42}` frames the service sends a single `{"externalId":"abcdefghijk","size":12345,"meta":{"vcodec":"none","ext":"webm"}}` frame followed by exactly that many raw bytes. A terminal error frame contains `error` with `unavailable`, `rate_limited` or `failed` and no audio. HTTP 429 or a rate limit frame can carry a retry delay. A busy service, network error or invalid transfer never triggers an alternate recording search.
 
 For a matched lyric sheet, return `lyrics` as an ordered array of lines with `start`, `end` and `text`, plus a `credit` identifying the source. Times are in seconds and cannot exceed the recording duration. For example, a short timed result could be
@@ -151,7 +153,9 @@ Return an array or an object containing `items`. Resolution must return a single
     "externalId": "example0001",
     "surface": "music",
     "title": "Sample song",
-    "artist": "Sample artist",
+    "artist": "Sample artist feat. Guest",
+    "artists": ["Sample artist", "Guest"],
+    "album": "Sample album",
     "duration": 215,
     "viewCount": 12000,
     "countKind": "plays"

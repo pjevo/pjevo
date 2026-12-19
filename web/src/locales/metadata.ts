@@ -1,0 +1,33 @@
+export default {
+  Album: 'Album',
+  'Album artist': 'Izvođač albuma',
+  Year: 'Godina',
+  Disc: 'Disk',
+  'Track number': 'Broj pjesme',
+  'Individual artists': 'Pojedinačni izvođači',
+  'Separate names with a semicolon': 'Odvoji imena točkom sa zarezom',
+  'Use the artist above': 'Koristi gore navedenog izvođača',
+  'Search MusicBrainz': 'Pretraži MusicBrainz',
+  'Choose a recording to replace these details. Your audio and lyrics stay the same.':
+    'Odaberi snimku za zamjenu podataka. Zvuk i tekst pjesme ostaju isti.',
+  'No matches. Try a shorter title or change the artist, or save the details yourself.':
+    'Nema rezultata. Skrati naslov, promijeni izvođača ili ručno spremi podatke.',
+  'Use match': 'Odaberi',
+  'Manual details are protected from automatic updates.': 'Ručno uneseni podaci zaštićeni su od automatskih izmjena.',
+  'Artist identified. Choose a recording to confirm the album.': 'Izvođač je prepoznat. Odaberi snimku za potvrdu albuma.',
+  'Matched automatically.': 'Snimka je automatski prepoznata.',
+  'No confident match. Original details retained.': 'Snimka nije pouzdano prepoznata. Zadržani su izvorni podaci.',
+  'MusicBrainz is unavailable. Pjevo will retry automatically.': 'MusicBrainz nije dostupan. Pjevo će automatski pokušati ponovno.',
+  'Save your own details to keep them during future lookups.': 'Spremi svoje podatke kako bi se zadržali pri budućim pretragama.',
+  'Restore original details': 'Vrati izvorne podatke',
+  'Resume automatic matching': 'Nastavi automatsko prepoznavanje',
+  'Song details changed. Reopen the song and try again.': 'Podaci o pjesmi su se promijenili. Ponovno otvori pjesmu i pokušaj opet.',
+  'MusicBrainz lookup is disabled.': 'Pretraživanje baze MusicBrainz je isključeno.',
+  'MusicBrainz is temporarily unavailable. Try again later.': 'MusicBrainz trenutačno nije dostupan. Pokušaj kasnije.',
+  'Enter a song title.': 'Unesi naslov pjesme.',
+  'Use up to 16 artists.': 'Unesi najviše 16 izvođača.',
+  'Choose a recording.': 'Odaberi snimku.',
+  'This match is no longer available.': 'Ova snimka više nije dostupna.',
+  'Pjevo looks up song titles and artists on MusicBrainz to fill in missing details.':
+    'Pjevo traži naslove pjesama i izvođače u bazi MusicBrainz kako bi dopunio podatke.',
+} as const

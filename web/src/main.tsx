@@ -24,6 +24,8 @@ import {
   BookmarkPlus,
   BookmarkCheck,
   Library,
+  Disc3,
+  Users,
   Heart,
   House,
   Plus,
@@ -56,6 +58,8 @@ import {
 import Player, { type PlayerLayout } from './Player'
 import Requests from './Requests'
 import Soundtrack from './Soundtrack'
+import { LibraryCredits, MusicContext, MusicPage, MusicResults } from './MusicLibrary'
+import { musicIndex } from './musicIndex'
 import { artists, pageRoute, playlistRoute, resolveModal, urlFor } from './navigation'
 import { PlaylistContext, usePlaylistStore } from './usePlaylists'
 import { PlaylistDialog, PlaylistLinks, PlaylistPage } from './PlaylistLibrary'
@@ -101,10 +105,13 @@ const tabs = [
   ['Explore', Compass],
   ['Requests', Inbox],
   ['Songs', Library],
+  ['Artists', Users],
+  ['Albums', Disc3],
   ['Liked songs', Heart],
   ['Recently played', History],
   ['Crno-bijeli svijet', ListMusic],
 ] as const
+type ImportPreset = Pick<Song, 'artist' | 'title'> & { album?: string }
 function pageTitle(page: Page) {
   return page === 'Crno-bijeli svijet' ? page : t(page)
 }
@@ -242,6 +249,7 @@ function App({layout}: {layout?: LibraryLayout}) {
   const language = useLanguage()
   const [catalog, setCatalog] = useState<Provider>({ mode: 'disabled' })
   const [hosted, setHosted] = useState(false)
+  const [musicBrainz, setMusicBrainz] = useState(false)
   const localOnly = catalog.mode === 'disabled'
   const music = supportsCatalog('search', 'music')
   const videos = supportsCatalog('search', 'video')
@@ -257,7 +265,7 @@ function App({layout}: {layout?: LibraryLayout}) {
   const { route, navigate } = useNavigation()
   const { page, q, genre, scope, sort } = route
   const modal = useMemo(() => resolveModal(route, songs), [route, songs])
-  const [importPreset, setImportPreset] = useState<Pick<Song, 'artist' | 'title'>>()
+  const [importPreset, setImportPreset] = useState<ImportPreset>()
   const [drawer, setDrawer] = useState(false)
   const [token, setToken] = useState(0),
     [playing, setPlaying] = useState(false)
@@ -320,6 +328,7 @@ function App({layout}: {layout?: LibraryLayout}) {
           astra?: boolean
           queuePriority?: boolean
           playlists?: boolean
+          musicBrainz?: boolean
         }>('health'),
         api<Repair[]>('repairs')
           .then((jobs) => (Array.isArray(jobs) ? jobs : []))
@@ -330,6 +339,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         setPlaylistSupport(health.playlists === true)
         const provider = configureProvider(providerFromHealth(health))
         setHosted(health.hosted === true)
+        setMusicBrainz(health.musicBrainz === true)
         setCatalog(provider)
         setAstra(!health.offline && health.astra !== false)
         setSongs(items)
@@ -378,13 +388,15 @@ function App({layout}: {layout?: LibraryLayout}) {
     }
   }, [route, linked, loaded, modal, navigate])
   const playlistName = library.playlists.find((p) => p.id === route.playlist)?.name
+  const index = useMemo(() => musicIndex(songs, language), [songs, language])
+  const collectionName = index.collection(page, route.collection)?.name
   useEffect(() => {
     setDrawer(false)
   }, [route])
   useEffect(() => {
-    const title = linked?.title || (q ? t('Search') : (playlistName ?? pageTitle(page)))
+    const title = linked?.title || (q ? t('Search') : (playlistName ?? collectionName ?? pageTitle(page)))
     document.title = (route.queue ? t('Queue') + ' · ' : '') + title + ' · Pjevo'
-  }, [route, linked?.title, playlistName, language])
+  }, [route, linked?.title, playlistName, collectionName, language])
   const byId = (id: string) => ready.find((s) => s.id === id)
   const queuedSongs = queue
     .map((id) => songs.find((s) => s.id === id))
@@ -587,7 +599,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       true,
     )
   }
-  function open(m: Modal, preset?: Pick<Song, 'artist' | 'title'>) {
+  function open(m: Modal, preset?: ImportPreset) {
     setImportPreset(preset)
     setDrawer(false)
     if (m.type === 'queue') {
@@ -714,7 +726,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     const extra = ids.filter((id) => !current.includes(id))
     if (!extra.length) return
     if (current.length + extra.length > 1000)
-      return notify('Make room in Up next before adding this playlist.')
+      return notify('Make room in Up next before adding more songs.')
     updateQueue([...current, ...extra], 'add', extra.at(-1))
     notify(() => plural(extra.length, 'Added {count} song to the queue', 'Added {count} songs to the queue'))
   }
@@ -776,6 +788,8 @@ function App({layout}: {layout?: LibraryLayout}) {
       }
       upload.set('title', r.title)
       upload.set('artist', r.artist)
+      if (r.album) upload.set('album', r.album)
+      if (r.artists?.length) upload.set('artists', JSON.stringify(r.artists))
     }
     pending.current.add(id)
     setBusy(new Set(pending.current))
@@ -833,23 +847,19 @@ function App({layout}: {layout?: LibraryLayout}) {
   function art(s: Song) {
     const on = isPlaying(s)
     return (
-      <button
-        className="record"
-        key={s.id}
-        onClick={() => play(s)}
-        aria-label={t('Sing {title}', { title: s.title })}
-        aria-current={on || undefined}
-      >
-        <div className="tileArt">
-          <Cover item={s} />
-          <div className="tilePlay">
-            <Play fill="currentColor" />
+      <div className="record" key={s.id} aria-current={on || undefined}>
+        <button className="music-play" onClick={() => play(s)} aria-label={t('Sing {title}', { title: s.title })}>
+          <div className="tileArt">
+            <Cover item={s} />
+            <div className="tilePlay">
+              <Play fill="currentColor" />
+            </div>
+            <span className="duration">{runtime(s.duration)}</span>
           </div>
-          <span className="duration">{runtime(s.duration)}</span>
-        </div>
-        {songTitle(s.title, on)}
-        <Byline track={s} />
-      </button>
+          {songTitle(s.title, on)}
+        </button>
+        <Byline track={s} credits={<LibraryCredits song={s} artistsOnly />} />
+      </div>
     )
   }
   function row(s: Song, job?: Repair) {
@@ -863,20 +873,23 @@ function App({layout}: {layout?: LibraryLayout}) {
         key={s.id}
         aria-current={on || undefined}
       >
-        <button className="grow rowTitle" onClick={() => (canPlay ? play(s) : details())}>
+        <div className="grow rowTitle music-playable">
           <div className="thumb">
             <Cover item={s} />
             {canPlay && <Play className="hov" fill="white" />}
           </div>
           <div className="info">
-            {songTitle(s.title, on)}
+            <button className="music-play" onClick={() => (canPlay ? play(s) : details())}>
+              {songTitle(s.title, on)}
+            </button>
             <Byline
               track={s}
+              credits={<LibraryCredits song={s} artistsOnly={page === 'Albums' && !!route.collection && !searching} />}
               status={canPlay ? undefined : queueStatus(s)}
               listenedMs={searching ? s.listenedMs : undefined}
             />
           </div>
-        </button>
+        </div>
         {job ? (
           <div className="repairInfo">
             <b className={'repairState ' + job.status}>
@@ -963,6 +976,7 @@ function App({layout}: {layout?: LibraryLayout}) {
             {songTitle(r.title, on)}
             <Byline
               track={r}
+              credits={<LibraryCredits song={found?.status === 'ready' ? found : r} />}
               catalog={catalogName(r.externalId, r.catalogSource)}
               listenedMs={searching ? found?.listenedMs : undefined}
               status={
@@ -1150,7 +1164,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               </div>
               <h1>{feature.title}</h1>
               <div className="artist">
-                {feature.artist}
+                <span className="truncate"><LibraryCredits song={feature} artistsOnly /></span>
                 <i /> {runtime(feature.duration)}
               </div>
               <div className="flex actions">
@@ -1277,6 +1291,7 @@ function App({layout}: {layout?: LibraryLayout}) {
           {(searchLibrary || scope === 'All') && (
             <>
               <h2>{t('In your library')}</h2>
+              <MusicResults index={index} term={term} />
               {filtered.length ? (
                 filtered.map((song) => row(song))
               ) : (
@@ -1293,6 +1308,23 @@ function App({layout}: {layout?: LibraryLayout}) {
             </>
           )}
         </>
+      )
+    if (page === 'Artists' || page === 'Albums')
+      return (
+        <MusicPage
+          page={page}
+          selected={route.collection}
+          index={index}
+          activeId={active?.id}
+          upcoming={upcoming}
+          row={row}
+          play={(first, order) => order.length > 1001
+            ? notify('Make room in Up next before adding more songs.')
+            : play(first, true, false, order)}
+          append={appendPlaylist}
+          search={music || videos ? search : undefined}
+          importAudio={(track) => open({ type: 'import' }, track)}
+        />
       )
     if (page === 'Playlist')
       return (
@@ -1355,7 +1387,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       )
     if (!explore && page === 'Explore')
       return (
-        <Empty icon={HardDrive} title={hosted ? t('Catalog unavailable') : t('Offline mode')}>
+        <Empty icon={HardDrive} title={hosted || musicBrainz ? t('Catalog unavailable') : t('Offline mode')}>
           <button className="btn" onClick={() => go('Songs')}>
             {t('View songs')}
           </button>
@@ -1513,6 +1545,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     ) : (
       modal && (
         <Dialogs
+          musicBrainz={musicBrainz}
           astra={astra}
           repair={
             modal.type === 'details' ? repairs.find((r) => r.songId === modal.song.id) : undefined
@@ -1542,18 +1575,17 @@ function App({layout}: {layout?: LibraryLayout}) {
         />
       )
     )
+  const searchLabel = !links
+    ? t(index.Albums.length ? 'Search songs, artists and albums' : 'Search songs and artists')
+    : t('Search songs, artists, albums or paste a link')
   const searchField = (
     <label className="search">
       <Search />
       <input
-        placeholder={
-          !links ? t('Search songs and artists') : narrow
-            ? t('Search or paste a song link')
-            : t('Search songs, artists or paste a song link')
-        }
+        placeholder={links && narrow ? t('Search or paste a song link') : searchLabel}
         ref={input}
         value={q}
-        aria-label={links ? t('Search songs, artists or paste a song link') : t('Search songs and artists')}
+        aria-label={searchLabel}
         maxLength={1024}
         onChange={(e) => search(e.target.value)}
       />
@@ -1610,15 +1642,20 @@ function App({layout}: {layout?: LibraryLayout}) {
       onLyricsSaved={() => void refresh()}
     />
   )
-  if (layout) return (
+  const withLibrary = (children: ReactNode) => (
     <PlaylistContext value={library}>
-      <div style={theme.style}>
-        {loaded && layout({
-          route, content, search: searchField, spotlight, dialog, toast, playToken: token,
-          player, local, songs, row, requestRow, repairs, play,
-        })}
-      </div>
+      <MusicContext value={{ index, open: (next) => navigate(next, 'push', true) }}>
+        {children}
+      </MusicContext>
     </PlaylistContext>
+  )
+  if (layout) return withLibrary(
+    <div style={theme.style}>
+      {loaded && layout({
+        route, content, search: searchField, spotlight, dialog, toast, playToken: token,
+        player, local, songs, row, requestRow, repairs, play,
+      })}
+    </div>
   )
   const app = (
     <div className={'app ' + (active ? 'hasPlayer' : '')} style={theme.style}>
@@ -1685,7 +1722,7 @@ function App({layout}: {layout?: LibraryLayout}) {
           <LanguagePicker />
           <button className="local" onClick={() => open({ type: 'about' })}>
             <HardDrive size={19} />
-            <span>{hosted ? t('Hosted library') : localOnly && loaded ? t('Offline mode') : t('Local library')}</span>
+            <span>{hosted ? t('Hosted library') : localOnly && loaded && !musicBrainz ? t('Offline mode') : t('Local library')}</span>
             <i className={offline ? 'red' : ''} />
           </button>
         </div>
@@ -1730,7 +1767,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       )}
     </div>
   )
-  return <PlaylistContext value={library}>{app}</PlaylistContext>
+  return withLibrary(app)
 }
 function StartupError({ error }: { error: unknown }) {
   useLanguage()

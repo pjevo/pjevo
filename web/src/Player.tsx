@@ -1,4 +1,5 @@
 import { t, plural, tIfKnown, useLanguage, type MessageKey } from './i18n.ts'
+import { LibraryCredits } from './MusicLibrary'
 import { AccountButton, AccountDock } from './AccountButton'
 import { account, accountHeaders, librarian } from './account'
 import {
@@ -1672,7 +1673,7 @@ export default function Player(props: PlayerProps) {
                 ? t('Loading audio…')
                 : warning
                   ? t(warning)
-                  : song.artist)}
+                  : expanded ? <LibraryCredits song={song} artistsOnly /> : song.artist)}
         </span>
       </span>
     </>
@@ -1958,7 +1959,7 @@ export default function Player(props: PlayerProps) {
     <div className="cp-empty">
       {artwork}
       <h3>{song.title}</h3>
-      <p>{song.artist}</p>
+      <p><LibraryCredits song={song} /></p>
       {active !== 'feedback' && active !== 'editor' && editLyrics}
     </div>
   )

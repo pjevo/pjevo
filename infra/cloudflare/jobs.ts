@@ -1,11 +1,31 @@
+import { musicList, queueMusic } from "./musicbrainz.ts"
 import { type Doc, DB, check, id, valid, ok, body, song, lines, text, Problem } from "./state.ts"
-import { type Catalog, Retry } from "./catalog.ts"
+import { type Catalog, Retry, artistNames, musicText } from "./catalog.ts"
 import { type Asset, type Files, upload, collect, download, MB, publish, keys } from "./objects.ts"
 import { type Version, version, publishVersion, decision, summary } from "./library.ts"
 import { settle } from "./wallet.ts"
 
 const leaseTime = 120000
 const outputs = ["original", "lead", "backing", "instrumental", "harmony", "doubles"]
+// Only these display fields may come from the source file. Do not copy
+// arbitrary processor data, MusicBrainz IDs or matching status onto a song.
+function applyTags(s: Doc, tags?: Doc) {
+  if (!tags) return
+  if (s.title === "Recording") s.title = musicText(tags.title) || s.title
+  if (!s.artist) s.artist = musicText(tags.artist)
+  if (!s.album) s.album = musicText(tags.album)
+  const albumArtist = musicText(tags.album_artist) || musicText(tags.albumartist)
+  const position = (v: unknown) => Number(/^(\d{1,4})(?:\/\d+)?$/.exec(musicText(v))?.[1])
+  const year = Number(/^(\d{4})/.exec(musicText(tags.date) || musicText(tags.year))?.[1])
+  const track = position(tags.track), disc = position(tags.disc)
+  if (albumArtist || year || track || disc)
+    s.music = {
+      albumArtist: albumArtist || undefined,
+      year: year || undefined,
+      track: track || undefined,
+      disc: disc || undefined,
+    }
+}
 function current(db: DB, j: Doc) {
   const fresh = db.get("jobs", j.id)
   return fresh && fresh.attempt === j.attempt && fresh.phase === j.phase ? fresh : undefined
@@ -67,7 +87,7 @@ export function listing(db: DB, owner: string, admin: boolean) {
         progressRate: 100 / seconds,
       })
   }
-  return items
+  return musicList(db, items)
 }
 function retry(db: DB, j: Doc, error?: Retry, phase = "prepare") {
   if (j.attempt) db.del("parts:" + j.attempt)
@@ -175,11 +195,17 @@ export class Scheduler {
             s.requestedExternalId = s.externalId
             s.externalId = result.recording.externalId
             s.catalogSource = result.recording.catalogSource
+            s.title = result.recording.title
+            s.artist = result.recording.artist || s.artist
+            s.album = result.recording.album || ""
+            s.artists = result.recording.artists
+            s.duration = result.recording.duration || s.duration
             s.cover = "/api/artwork/" + s.externalId
             db.put("recordings", s.externalId, s.id)
           }
           if (!s.artist) s.artist = text(result.meta.artist || result.meta.uploader)
-          if (!s.album) s.album = text(result.meta.album)
+          s.album = musicText(result.meta.album) || s.album
+          s.artists = artistNames(result.meta.artists) ?? s.artists
           if (s.title === "Recording") s.title = text(result.meta.track || result.meta.title) || s.title
           db.put("source", s.id, result.file)
           publish(db, { source: result.file })
@@ -329,6 +355,7 @@ export class Scheduler {
       check(!j.repair && Number.isFinite(p.duration) && p.duration > 0 && p.duration <= 1200)
       const s = song(db, j.songId)
       s.duration = p.duration
+      applyTags(s, p.tags)
       db.put("song", s.id, s)
       const cached = db.get("sheet", s.id)
       if (cached?.lyricsEdited) return ok({ sheet: cached })
@@ -457,6 +484,8 @@ export class Scheduler {
       }
     }
     if (!prev) {
+      // The decoded callback is skipped for pre-timed uploads and known durations.
+      applyTags(s, p.tags)
       if (original?.length) {
         v.catalogLyrics = original
         v.credit = sheet!.credit
@@ -476,6 +505,7 @@ export class Scheduler {
         mixStage: "done",
       })
       publishVersion(db, s, v)
+      queueMusic(db, s)
       settle(db, j.id, true)
       const old = db.get("speed", j.worker)?.ratio,
         newRate = Math.max(0.01, Math.min(10, (Date.now() - j.started) / 1000 / duration))

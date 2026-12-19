@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import sys
 import tempfile
 
 from aiohttp import ClientSession, DummyCookieJar
@@ -13,6 +14,15 @@ from infra.host.test_storage import MemoryBucket
 
 
 async def check():
+    # Verify the packaged client and all of its imports without contacting
+    # MusicBrainz. Empty artist information must produce an offline miss.
+    helper = await asyncio.create_subprocess_exec(
+        sys.executable, "-B", "tools/musicbrainz/service.py", "--stdio",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+    )
+    answer, _ = await asyncio.wait_for(helper.communicate(b'{"title":"Test"}\n'), 10)
+    assert helper.returncode == 0 and json.loads(answer) == {"match": None}
+
     bucket = MemoryBucket()
     start.Bucket = lambda: bucket
     origin = "https://private.example.org"

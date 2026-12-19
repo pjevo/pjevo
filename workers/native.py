@@ -83,6 +83,36 @@ async def codec(folder, *args):
             await child.wait()
 
 
+async def recording_tags(folder):
+    """Read only display tags from the original, before the stem encoder strips them."""
+    try:
+        child = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file",
+            "-format_whitelist", FORMATS, "-show_entries",
+            "format_tags=title,artist,album,album_artist,albumartist,track,disc,date,year",
+            "-of", "json", "source", cwd=folder, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+        try:
+            async with asyncio.timeout(15):
+                data = bytearray()
+                while chunk := await child.stdout.read(8192):
+                    data.extend(chunk)
+                    if len(data) > 65536:
+                        return {}
+                if await child.wait():
+                    return {}
+        finally:
+            if child.returncode is None:
+                child.kill()
+                await child.wait()
+        tags = json.loads(data).get("format", {}).get("tags", {})
+        return {key.lower(): value.strip()[:250] for key, value in tags.items()
+                if isinstance(value, str) and value.strip()}
+    except (OSError, ValueError, TimeoutError):
+        # A missing probe or malformed tags must not block an otherwise playable file.
+        return {}
+
+
 class Attempt:
     def __init__(self, client, models, job):
         for key in ("id", "attempt"):
@@ -148,8 +178,9 @@ class Attempt:
                         "-ar", "44100", "-c:a", "pcm_f32le", "original.wav")
             duration = sf.info(folder / "original.wav").duration
             transfer.check(0 < duration <= 1200)
+            tags = await recording_tags(folder)
             if not sheet.get("lyricsEdited") and abs(self.job.get("duration", 0) - duration) > 0.1:
-                lookup = await self.client.post(self.base + "decoded", duration=duration)
+                lookup = await self.client.post(self.base + "decoded", duration=duration, tags=tags)
                 if lookup.get("deferred"):
                     return
                 sheet = lookup["sheet"]
@@ -181,7 +212,7 @@ class Attempt:
                 transcript = work.create_task(speech())
                 for name in STEMS:
                     work.create_task(encode(name))
-            fields = dict(transcript.result(), duration=duration)
+            fields = dict(transcript.result(), duration=duration, tags=tags)
             if (out / "singers.json").is_file():
                 fields["singers"] = json.loads((out / "singers.json").read_text())
             if (out / "doubles.flac").is_file():

@@ -1,7 +1,8 @@
+import { clearMusic, withMusic } from "./musicbrainz.ts"
 import { type Doc, type Actor, DB, admin, check, id, valid, lines, ok, text, song } from "./state.ts"
 import { settle, reserve, reward } from "./wallet.ts"
 import { type Asset, type Files, download, keys, publish } from "./objects.ts"
-import { type Catalog, external } from "./catalog.ts"
+import { type Catalog, artistNames, external, musicText } from "./catalog.ts"
 
 export type Version = {
   id: string
@@ -41,7 +42,7 @@ export function summary(s: Doc, personal?: Doc) {
   return { liked: false, plays: 0, playedAt: null, listenedMs: 0, ...song, ...personal }
 }
 export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
-  const info = summary(s, a ? db.get("personal:" + a.user.id, s.id) : undefined)
+  const info = summary(withMusic(db, s), a ? db.get("personal:" + a.user.id, s.id) : undefined)
   if (!v) return { ...info, lyrics: [], audio: {} }
   const { files, id: key, songId, ...record } = version(db, s, v)
   const url = (slot: string) => "/media/" + s.id + "/" + key + "-" + slot + ".flac"
@@ -223,14 +224,14 @@ export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset,
     db.get("song", existing)?.hasSource &&
     db.get("song", existing)?.status === "failed"
   )
-    return summary(song(db, existing))
+    return summary(withMusic(db, song(db, existing)))
   const s: Doc = existing
     ? song(db, existing)
     : {
         id: id(),
         title: text(p.title) || "Recording",
-        artist: text(p.artist),
-        album: text(p.album),
+        artist: musicText(p.artist),
+        album: musicText(p.album),
         duration: Number.isFinite(p.duration) && p.duration > 0 && p.duration <= 1200 ? p.duration : 0,
         cover: key ? "/api/artwork/" + key : null,
         externalId: key,
@@ -244,8 +245,20 @@ export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset,
         error: null,
       }
   if (s.status === "ready" || s.status === "processing" || (existing && !source && !p.acquire))
-    return summary(s)
+    return summary(withMusic(db, s))
   check(key || source)
+  // An attachment can supply corrections to a saved request. Never retain
+  // credits from the old artist when the user has replaced the byline.
+  if (source && existing) {
+    s.title = text(p.title) || s.title
+    const artist = musicText(p.artist)
+    if (artist && artist !== s.artist) {
+      s.artist = artist
+      delete s.artists
+    }
+  }
+  if (source || !s.album) s.album = musicText(p.album) || s.album
+  if (source || !s.artists?.length) s.artists = artistNames(p.artists) ?? s.artists
   if (key) db.put("recordings", key, s.id)
   if (source) {
     check(!s.hasSource, "Source already saved", 409)
@@ -288,6 +301,7 @@ function parseLrc(value: string) {
   return lines(rows.map((row, i) => ({ ...row, end: rows[i + 1]?.start ?? Math.min(row.start + 5, 1200) })))
 }
 export function remove(db: DB, s: Doc) {
+  clearMusic(db, s.id)
   const files: Files = {}
   for (const name of ["cover", "source"]) {
     const file = db.get<Asset>(name, s.id)

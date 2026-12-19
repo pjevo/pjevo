@@ -8,7 +8,7 @@ const plugins = services(env.PJEVO_PROVIDER_SERVICES)
 if (plugins.length && (provider.browser || provider.api))
   throw new Error("Choose either the private registry or a standalone catalog")
 const enabled = plugins.filter(p => p.enabled)
-const reviewer = env.PJEVO_REVIEWER_ID
+const reviewer = env.PJEVO_REVIEWER_ID || undefined
 if (reviewer !== undefined && !/^[0-9a-f]{32}$/.test(reviewer))
   throw new Error("PJEVO_REVIEWER_ID must be the 32-character ID from Account → Profile")
 export default defineConfig({
@@ -24,6 +24,7 @@ export default defineConfig({
       ASSETS: bindings.assets(),
       LIBRARY: bindings.r2({ name: "pjevo-library" }),
       PJEVO_PUBLIC_ORIGIN: bindings.secret(),
+      PJEVO_MUSICBRAINZ: bindings.text(env.PJEVO_MUSICBRAINZ === "0" ? "0" : "1"),
       PJEVO_PROVIDER_ORIGIN: provider.browser ? bindings.text(provider.browser) : undefined,
       PJEVO_PROVIDER_API: provider.api ? bindings.text(provider.api) : undefined,
       ...Object.fromEntries(enabled.map(({worker, binding}) =>

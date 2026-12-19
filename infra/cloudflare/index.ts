@@ -36,7 +36,9 @@ export class Library extends DurableObject<Env> {
     }
   }
   async alarm() {
-    await this.api.scheduler.alarm()
+    // Let audio work proceed while the external metadata service responds.
+    const jobs = this.api.scheduler.alarm()
+    await Promise.all([jobs, this.api.music.alarm()])
   }
   webSocketMessage(socket: WebSocket) {
     socket.close(1008, "Receive only")

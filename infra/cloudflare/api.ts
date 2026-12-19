@@ -33,16 +33,19 @@ import {
   publicRepair,
   suggestions,
 } from "./library.ts"
+import { MusicBrainz, clearMusic, queueMusic, withMusic } from "./musicbrainz.ts"
 import { Scheduler, listing } from "./jobs.ts"
 import { MAX, MB, upload, collect } from "./objects.ts"
 
 export class API {
   catalog: Catalog
   scheduler: Scheduler
+  music: MusicBrainz
   constructor(
     public db: DB,
     ctx: DurableObjectState,
   ) {
+    this.music = new MusicBrainz(db)
     this.catalog = new Catalog(db)
     this.scheduler = new Scheduler(db, this.catalog, ctx)
   }
@@ -67,6 +70,7 @@ export class API {
         playlists: true,
         provider: await this.catalog.health(),
         offline: false,
+        musicBrainz: this.music.enabled,
         astra: false,
         queuePriority: true,
         resumableUpdates: true,
@@ -81,6 +85,7 @@ export class API {
     if (post && path === "/api/account/session") return session(db, req)
     const a = await identity(db, req)
     check(a, "Sign in", 401)
+    this.music.start()
     const [, root, section, key = "", action = "", sub = "", ...extra] = path.split("/")
     if (root === "media" && (get || method === "HEAD") && valid(section) && !action)
       return media(db, a, req, song(db, section), key)
@@ -129,11 +134,24 @@ export class API {
       }
       check(valid(key) && action === "finish")
       this.importOwner(a, key)
+      // The shared browser encodes this one multipart field as a JSON list.
+      if (typeof p.artists === "string") {
+        check(p.artists.length <= 32768)
+        try {
+          p.artists = JSON.parse(p.artists)
+        } catch {
+          throw new Problem(400, "Invalid request")
+        }
+      }
       if (p.catalogLink) {
         const [row] = await this.catalog.search(text(p.catalogLink, 2048))
         check(row, "Recording unavailable")
         p.catalogId = row.externalId
         p.catalogSource = row.catalogSource
+        if (!text(p.title)) p.title = row.title
+        if (!text(p.artist)) p.artist = row.artist
+        if (!p.artists && p.artist === row.artist) p.artists = row.artists
+        if (!text(p.album)) p.album = row.album
       }
       const group = "import:" + key
       const source = collect(db, group, "file", "application/octet-stream", p.size)
@@ -149,6 +167,7 @@ export class API {
           {
             title: p.title,
             artist: p.artist,
+            artists: p.artists,
             album: p.album,
             requestId: p.requestId,
             catalogId: p.catalogId,
@@ -181,6 +200,8 @@ export class API {
           catalogSource: p.catalogSource,
           title: p.title,
           artist: p.artist,
+          artists: p.artists,
+          album: p.album,
           duration: p.duration,
           acquire: p.acquire === true,
         }),
@@ -201,6 +222,8 @@ export class API {
           .sort((x, y) => y.createdAt - x.createdAt)
           .map(publicRepair),
       )
+    if (section === "songs" && valid(key) && action === "metadata" && post && !sub)
+      return this.music.edit(a, key, p)
     if (section === "songs" && !key && get) return ok(listing(db, a.user.id, a.reviewer))
     const result = db.tx(() => {
       if (section === "playlists")
@@ -214,7 +237,7 @@ export class API {
       const personal = "personal:" + a.user.id
       const history = db.get(personal, key) ?? { id: key, liked: false, playedAt: null, plays: 0 }
       // Personal plays count only once the listening threshold settles the hold.
-      if (action === "played" && post) return ok(summary(s, history))
+      if (action === "played" && post) return ok(summary(withMusic(db, s), history))
       if (action === "listening" && post) {
         check(
           typeof p.session === "string" &&
@@ -237,7 +260,7 @@ export class API {
           check(s.hasSource || (s.externalId && p.acquire === true), "Attach audio first")
           schedule(db, a, s)
         }
-        return ok(summary(s, history))
+        return ok(summary(withMusic(db, s), history))
       }
       if (!action && method === "PATCH" && typeof p.liked === "boolean" && Object.keys(p).length === 1) {
         db.put(personal, key, { ...history, liked: p.liked })
@@ -251,11 +274,17 @@ export class API {
         return ok()
       }
       if (!action && method === "PATCH") {
+        const before = [s.title, s.artist]
         if (p.title !== undefined) {
           check(text(p.title))
           s.title = text(p.title)
         }
         if (p.artist !== undefined) s.artist = text(p.artist)
+        if (before[1] !== s.artist) delete s.artists
+        if (before[0] !== s.title || before[1] !== s.artist) {
+          clearMusic(db, s.id)
+          queueMusic(db, s)
+        }
         if (p.lyrics !== undefined) {
           const v = version(db, s)
           publishVersion(db, s, {

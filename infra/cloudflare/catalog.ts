@@ -20,6 +20,18 @@ const owns = (p: Plugin, k: string) => !!k && scope(p, k.split("~").pop()!) === 
 const cover = (key: string) => "/api/artwork/" + key
 const surface = (s: Doc) => (s.catalogSource === "video" ? "video" : "music")
 const fields = (s: Doc) => ({ title: s.title, artist: s.artist, album: s.album, duration: s.duration })
+export const musicText = (value: unknown) =>
+  typeof value === "string" ? value.replace(/\p{Cc}/gu, "").trim().slice(0, 250) : ""
+export function artistNames(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return
+  const names: string[] = []
+  for (const entry of value) {
+    const name = musicText(entry)
+    if (name) names.push(name)
+    if (names.length === 16) break
+  }
+  return names.length ? names : undefined
+}
 const strings = (v: any): v is string[] =>
   Array.isArray(v) && v.every((s) => typeof s === "string" && s.length < 256)
 async function json(res: Response, max = 768 * 1024) {
@@ -177,7 +189,9 @@ export class Catalog {
     return {
       externalId,
       title: text(row.title),
-      artist: text(row.artist),
+      artist: musicText(row.artist),
+      artists: artistNames(row.artists),
+      album: musicText(row.album) || undefined,
       cover: p.capabilities.includes("artwork") ? cover(externalId) : null,
       duration: Number.isFinite(row.duration) && row.duration > 0 ? row.duration : null,
       catalogSource: video || row.catalogSource === "video" ? "video" : undefined,
