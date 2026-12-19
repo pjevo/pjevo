@@ -140,12 +140,21 @@ def deploy(tmp):
         backend(STATE)
     release(STATE, tmp / "state.tfplan", bootstrap=bootstrap)
     backend(APP)
-    managed = tf(APP, "state", "list").splitlines()
+    state = json.loads(tf(APP, "state", "pull") or "{}")
+    managed = {}
+    for resource in state.get("resources", []):
+        for instance in resource["instances"]:
+            address = resource["type"] + "." + resource["name"]
+            if "index_key" in instance:
+                address += f'[{instance["index_key"]}]'
+            managed[address] = instance.get("status", "ready")
     for exists, address in [
         ("pjevo-library" in buckets, "cloudflare_r2_bucket.library"),
         ("pjevo" in scripts, "terraform_data.release[0]"),
         (bool(live), "cloudflare_workers_custom_domain.app[0]"),
     ]:
+        if not exists and address == "terraform_data.release[0]" and managed.get(address) == "tainted":
+            continue
         require(exists == (address in managed), "Resource ownership mismatch for " + address)
     release(APP, tmp / "production.tfplan")
     visibility = api(base + "workers/scripts/pjevo/subdomain")
