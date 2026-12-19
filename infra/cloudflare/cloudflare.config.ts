@@ -34,7 +34,6 @@ export default defineConfig({
       PJEVO_PROVIDER_TOKEN: provider.api ? bindings.secret() : undefined,
       PJEVO_IMPORT_LYRICS: env.PJEVO_IMPORT_LYRICS === "1" ? bindings.text("1") : undefined,
       PJEVO_REVIEWER_ID: reviewer ? bindings.text(reviewer) : undefined,
-      PREVIEW_PASSWORD: bindings.secret(),
       PROCESSORS: bindings.secret(),
     },
     exports: {

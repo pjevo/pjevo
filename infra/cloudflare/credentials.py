@@ -18,7 +18,6 @@ folder.mkdir(parents=True, exist_ok=False)
 token = secrets.token_hex(32)
 credentials = {
     "PJEVO_PUBLIC_ORIGIN": origin,
-    "PREVIEW_PASSWORD": secrets.token_urlsafe(32),
     "PROCESSORS": json.dumps({"mac": token}),
 }
 (folder / "mac.token").write_text(token + "\n")

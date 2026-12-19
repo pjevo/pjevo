@@ -1,24 +1,35 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { preview, origin, credentials } from "./runtime.mjs"
-test("Private APIs and worker endpoints require their own credentials", async (t) => {
+import { preview, origin } from "./runtime.mjs"
+
+test("Public pages and protected routes never prompt for a browser password", async (t) => {
   const mf = await preview(t)
-  assert.equal((await mf.dispatchFetch(origin + "/api/account")).status, 401)
-  assert.equal(
-    (await mf.dispatchFetch(origin + "/processor/v2/claim", { headers: { Authorization: credentials } }))
-      .status,
-    401,
-  )
-  const health = await mf.dispatchFetch(origin + "/api/health", { headers: { Authorization: credentials } })
+  for (const [path, status] of [
+    ["/", 200],
+    ["/assets/app.js", 200],
+    ["/api/account", 401],
+    ["/media/file", 401],
+    ["/processor/v2/claim", 401],
+  ]) {
+    const res = await mf.dispatchFetch(origin + path)
+    assert.equal(res.status, status, path)
+    assert.equal(res.headers.has("WWW-Authenticate"), false, path)
+  }
+  const health = await mf.dispatchFetch(origin + "/api/health")
   assert.equal(health.status, 200, await health.clone().text())
   assert.equal((await health.json()).accounts, true)
+
+  // Browsers may keep sending cached credentials after the challenge is removed.
+  const headers = { Authorization: "Basic " + btoa("pjevo:stale") }
+  assert.equal((await mf.dispatchFetch(origin + "/", { headers })).status, 200)
+  assert.equal((await mf.dispatchFetch(origin + "/api/account", { headers })).status, 401)
+  assert.equal((await mf.dispatchFetch(origin + "/processor/v2/claim", { headers })).status, 401)
 })
 
 for (const provider of [undefined, "https://catalog.example.org:8443"]) {
   test("Static headers and direct links with " + (provider ?? "no provider"), async (t) => {
     const mf = await preview(t, provider)
-    const headers = { Authorization: credentials }
-    const res = await mf.dispatchFetch(origin + "/songs", { headers })
+    const res = await mf.dispatchFetch(origin + "/songs")
     assert.equal(res.status, 200)
     assert.equal(await res.text(), "app")
     assert.equal(res.headers.get("etag"), '"abc"')
@@ -30,7 +41,7 @@ for (const provider of [undefined, "https://catalog.example.org:8443"]) {
       res.headers.get("content-security-policy"),
       `default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:${extra}; connect-src 'self'${extra}; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'`,
     )
-    const external = { ...headers, "Sec-Fetch-Site": "cross-site" }
+    const external = { "Sec-Fetch-Site": "cross-site" }
     assert.equal((await mf.dispatchFetch(origin + "/asset.js", { headers: external })).status, 403)
     const link = { ...external, "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate" }
     assert.equal((await mf.dispatchFetch(origin + "/songs", { headers: link })).status, 200)
@@ -50,7 +61,7 @@ test("Invalid and same-origin catalog settings fail closed", async (t) => {
     "https://catalog.test; connect-src *",
   ]) {
     const mf = await preview(t, provider)
-    const res = await mf.dispatchFetch(origin + "/", { headers: { Authorization: credentials } })
+    const res = await mf.dispatchFetch(origin + "/")
     assert.equal(res.status, 503)
   }
 })
@@ -63,16 +74,11 @@ const json = { method: "POST", headers: { "Content-Type": "application/json" }, 
 
 test("Provider credentials stay private", async (t) => {
   const mf = await preview(t, undefined, "a".repeat(32), privateSettings)
-  const asset = await mf.dispatchFetch(origin + "/songs", { headers: { Authorization: credentials } })
+  const asset = await mf.dispatchFetch(origin + "/songs")
   assert.equal(asset.status, 200)
   const page = JSON.stringify([...asset.headers]) + (await asset.text())
   for (const value of [api, relay, token]) assert.ok(!page.includes(value))
-  assert.equal((await mf.dispatchFetch(origin + "/v1/audio", json)).status, 401)
-  const publicRequest = await mf.dispatchFetch(origin + "/v1/audio", {
-    ...json,
-    headers: { ...json.headers, Authorization: credentials },
-  })
-  assert.equal(publicRequest.status, 403)
+  assert.equal((await mf.dispatchFetch(origin + "/v1/audio", json)).status, 403)
 })
 
 test("An incomplete provider stays disabled and incompatible settings fail closed", async (t) => {
@@ -89,7 +95,7 @@ test("An incomplete provider stays disabled and incompatible settings fail close
     { PJEVO_PROVIDER_API: "http://invalid.test" },
   ]) {
     const mf = await preview(t, undefined, undefined, { ...privateSettings, ...bad })
-    const res = await mf.dispatchFetch(origin + "/", { headers: { Authorization: credentials } })
+    const res = await mf.dispatchFetch(origin + "/")
     assert.equal(res.status, 503)
   }
 })
@@ -262,6 +268,6 @@ test("Missing bindings and invalid registries fail closed", async (t) => {
     },
   ]) {
     const invalid = await preview(t, undefined, undefined, { ...registry, ...bad })
-    assert.equal((await invalid.dispatchFetch(origin, { headers: { Authorization: credentials } })).status, 503)
+    assert.equal((await invalid.dispatchFetch(origin)).status, 503)
   }
 })

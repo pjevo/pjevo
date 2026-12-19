@@ -1,7 +1,6 @@
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 
 export const origin = "https://app.example.org"
-export const credentials = "Basic " + btoa("pjevo:preview-password")
 
 export async function preview(t, provider, reviewer, service = {}, outboundService, serviceBindings) {
   const options = async () =>
@@ -37,7 +36,6 @@ export async function preview(t, provider, reviewer, service = {}, outboundServi
       serviceBindings,
       bindings: {
         PJEVO_PUBLIC_ORIGIN: origin,
-        PREVIEW_PASSWORD: "preview-password",
         PROCESSORS: "{}",
         ...(provider === undefined ? {} : { PJEVO_PROVIDER_ORIGIN: provider }),
         ...(reviewer === undefined ? {} : { PJEVO_REVIEWER_ID: reviewer }),

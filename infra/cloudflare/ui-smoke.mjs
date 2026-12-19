@@ -1,4 +1,4 @@
-import { preview, origin, credentials } from "./runtime.mjs"
+import { preview, origin } from "./runtime.mjs"
 import assert from "node:assert/strict"
 const { chromium } = await import(process.env.PLAYWRIGHT || "playwright")
 import { test } from "node:test"
@@ -34,11 +34,9 @@ test("Hosted UI account, passkey and import", async (t) => {
       const asset = path.startsWith("/assets/") || path.includes(".") ? path : "/index.html"
       return route.fulfill({ path: "../../web/dist" + asset })
     }
-    const headers = await req.allHeaders()
-    headers.authorization = credentials
     const response = await mf.dispatchFetch(req.url(), {
       method: req.method(),
-      headers,
+      headers: await req.allHeaders(),
       body: req.postDataBuffer() ?? undefined,
     })
     const data = Buffer.from(await response.arrayBuffer())

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { randomBytes, createHash, generateKeyPairSync, sign } from "node:crypto"
 import { isoCBOR } from "@simplewebauthn/server/helpers"
 import { setTimeout as delay } from "node:timers/promises"
-import { preview, origin, credentials } from "./runtime.mjs"
+import { preview, origin } from "./runtime.mjs"
 
 const key = "a".repeat(64),
   worker = { Authorization: "Bearer mac." + key }
@@ -18,7 +18,7 @@ async function json(response, status = 200) {
   return JSON.parse(raw)
 }
 async function browser(mf) {
-  const headers = { Authorization: credentials, Origin: origin, "Content-Type": "application/json" }
+  const headers = { Origin: origin, "Content-Type": "application/json" }
   async function send(path, p, code = 200, method = p === undefined ? "GET" : "POST") {
     const response = await mf.dispatchFetch(origin + "/api/" + path, {
       method,

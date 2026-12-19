@@ -97,14 +97,13 @@ def deploy(tmp):
             and ENV.get("GITHUB_REF") == "refs/heads/main"
             and ENV.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch"), "Production main only")
     for name in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID", "CLOUDFLARE_API_TOKEN",
-                 "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "PREVIEW_PASSWORD", "PROCESSORS",
+                 "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "PROCESSORS",
                  "GITHUB_SHA", "GITHUB_RUN_ID", "PJEVO_PROVIDER_SERVICES"):
         require(ENV.get(name), "Missing " + name)
     account, zone = ENV["CLOUDFLARE_ACCOUNT_ID"], ENV["CLOUDFLARE_ZONE_ID"]
     require(all(re.fullmatch("[0-9a-f]{32}", value) for value in (account, zone)), "Invalid account or zone")
     require(re.fullmatch("[0-9a-f]{40}", ENV["GITHUB_SHA"]), "Invalid revision")
-    payload = {"PJEVO_PUBLIC_ORIGIN": ORIGIN, "PREVIEW_PASSWORD": ENV.pop("PREVIEW_PASSWORD"),
-               "PROCESSORS": ENV.pop("PROCESSORS")}
+    payload = {"PJEVO_PUBLIC_ORIGIN": ORIGIN, "PROCESSORS": ENV.pop("PROCESSORS")}
     tokens = ENV.pop("PJEVO_PROVIDER_TOKENS_JSON", "")
     if tokens:
         payload["PJEVO_PROVIDER_TOKENS_JSON"] = tokens
@@ -169,7 +168,7 @@ def deploy(tmp):
     visibility = api(base + "workers/scripts/pjevo/subdomain")
     require(visibility["enabled"] is False and visibility["previews_enabled"] is False, "Unexpected public URL")
     run(APP, "node", "verify-live.mjs")
-    print("HTTPS, gate, assets, processor isolation, health, catalog configuration and revision verified")
+    print("HTTPS, public assets, session and processor isolation, health, catalog configuration and revision verified")
 
 
 if __name__ == "__main__":

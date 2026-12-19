@@ -1,10 +1,10 @@
 # Pjevo on Cloudflare
 
-Pjevo has one production origin, `https://pjevo.com`. The private access gate stays enabled. The hosted app runs on Cloudflare Workers, Static Assets, a SQLite-backed Durable Object and a private R2 bucket. A Mac runs one outbound processing agent. No container, Docker registry, public Mac address or shared filesystem is required.
+Pjevo has one production origin, `https://pjevo.com`. Anyone can load the app and its static assets. Pjevo issues guest sessions and uses passkeys for registered accounts. The hosted app runs on Cloudflare Workers, Static Assets, a SQLite-backed Durable Object and a private R2 bucket. A Mac runs one outbound processing agent. No container, Docker registry, public Mac address or shared filesystem is required.
 
 | Component | Responsibility |
 | --- | --- |
-| [Worker](cloudflare/index.ts) and Static Assets | Serve the built React app, check the exact HTTPS origin, gate browser access and authenticate processors separately |
+| [Worker](cloudflare/index.ts) and Static Assets | Serve the built React app, check the exact HTTPS origin, restrict cross-site requests and authenticate processors separately |
 | [Library](cloudflare/api.ts) Durable Object named `main` | Own accounts, passkeys, balances, playlists, recording versions, reports, leases and queue order in SQLite |
 | [Scheduler](cloudflare/jobs.ts) | Prepare up to three requests concurrently, prioritize repairs, interleave active play queues, manage retries and learn processing rates |
 | [Catalog](cloudflare/catalog.ts) | Discover optional services and retrieve authorized recordings, artwork and lyrics over private bindings |
@@ -13,7 +13,7 @@ Pjevo has one production origin, `https://pjevo.com`. The private access gate st
 
 **This starts a fresh cloud library.** The desktop database, existing media directories and older container checkpoints are separate. No startup code imports them. Preserve them and their backups. An existing container installation needs a separate data migration and verified reconciliation before any cutover. The older host and gateway tools are outside this release.
 
-Check [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [Durable Objects usage](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [R2 rates](https://developers.cloudflare.com/r2/pricing/) against actual traffic. The design removes the container dependency. Local tests cannot establish the production CPU, request, database or storage budget. The browser gate runs even on asset requests. Multiple FLACs per song, repeated polling, processor progress and the optional services all contribute to usage.
+Check [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [Durable Objects usage](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [R2 rates](https://developers.cloudflare.com/r2/pricing/) against actual traffic. The design removes the container dependency. Local tests cannot establish the production CPU, request, database or storage budget. The Worker runs on every asset request. Multiple FLACs per song, repeated polling, processor progress and the optional services all contribute to usage.
 
 ## Verify locally
 
@@ -44,11 +44,11 @@ The GitHub environment `production` must allow only the main branch. Keep these 
 | Variables `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | Exact owner and zone of pjevo.com |
 | Secret `CLOUDFLARE_API_TOKEN` | Workers Scripts write and R2 Storage Metadata read on the target account, DNS and Workers Routes read on the target zone |
 | Secrets `STATE_ACCESS_KEY_ID`, `STATE_SECRET_ACCESS_KEY` | R2 object read and write confined to the core state bucket |
-| Secrets `PREVIEW_PASSWORD`, `PROCESSORS` | HTTP Basic password for username pjevo and a JSON map of processor IDs to distinct lowercase hex tokens |
+| Secret `PROCESSORS` | JSON map of processor IDs to distinct lowercase hex tokens |
 | Secret `PROVIDER_SERVICES` | External non-secret routing JSON, kept private even in build logs. Use an explicit empty object for uploads only |
 | Secret `PROVIDER_TOKENS` | JSON map with one separate 32–128 character URL-safe bearer credential per enabled service. Omit for uploads only |
 
-For a fresh installation generate credentials once outside the checkout with `python3 infra/cloudflare/credentials.py https://pjevo.com "$HOME/.config/pjevo/core"`. Transfer individual fields to GitHub over stdin and give the Mac only its token. Retain the protected originals. The exact origin is fixed. App passkeys and sessions remain separate from the gate. The default grants no reviewer permissions.
+For a fresh installation generate credentials once outside the checkout with `python3 infra/cloudflare/credentials.py https://pjevo.com "$HOME/.config/pjevo/core"`. Transfer individual fields to GitHub over stdin and give the Mac only its token. Retain the protected originals. The exact origin is fixed. The default grants no reviewer permissions.
 
 ## MusicBrainz metadata
 
@@ -64,7 +64,7 @@ For the initial installation the core release token also needs R2 Storage write 
 
 On the first push only, set the environment variable `BOOTSTRAP_STATE=true` in GitHub after checking DNS, Workers, subscriptions and storage. The runner creates the two private state buckets with [Terraform](state/main.tf), migrates the infrastructure state to R2, then initializes the app state under a separate key. Clear the variable after initialization. Both roots use S3 native lock files. Service credentials have their own bucket. Never discard an existing state file or force-unlock while a job is active. If bootstrap is interrupted before migration, inspect both buckets and reconcile ownership via a reviewed recovery workflow before retrying.
 
-[Production checks](production.py) reject unexpected changes to existing storage and domains. Terraform applies a saved plan, invoking the pinned CLI for the tested Worker, Static Assets, service bindings and SQLite Durable Object. The custom domain depends on a successful release. Each root must produce an empty follow-up plan. [HTTPS checks](cloudflare/verify-live.mjs) require the gate, exact revision, catalog discovery and matching asset bytes. Plans, provider output, runtime secrets and generated configuration stay on the ephemeral runner. Do not upload them as artifacts.
+[Production checks](production.py) reject unexpected changes to existing storage and domains. Terraform applies a saved plan, invoking the pinned CLI for the tested Worker, Static Assets, service bindings and SQLite Durable Object. The custom domain depends on a successful release. Each root must produce an empty follow-up plan. [HTTPS checks](cloudflare/verify-live.mjs) verify public access to the app and health endpoint, the exact revision, catalog discovery and matching asset bytes. They also check that the account and processor endpoints reject anonymous requests without a browser password prompt. Plans, provider output, runtime secrets and generated configuration stay on the ephemeral runner. Do not upload them as artifacts.
 
 ## Private catalog services
 

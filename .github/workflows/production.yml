@@ -70,7 +70,6 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.STATE_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.STATE_SECRET_ACCESS_KEY }}
           BOOTSTRAP_STATE: ${{ vars.BOOTSTRAP_STATE }}
-          PREVIEW_PASSWORD: ${{ secrets.PREVIEW_PASSWORD }}
           PROCESSORS: ${{ secrets.PROCESSORS }}
           PJEVO_PROVIDER_SERVICES: ${{ secrets.PROVIDER_SERVICES }}
           PJEVO_PROVIDER_TOKENS_JSON: ${{ secrets.PROVIDER_TOKENS }}

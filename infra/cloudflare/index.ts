@@ -90,13 +90,14 @@ export default {
     } catch {
       return new Response(null, { status: 503 })
     }
-    const auth = req.headers.get("Authorization") ?? ""
     const headers = new Headers(req.headers)
+    headers.delete("Authorization")
     headers.delete("X-Pjevo-Client-IP")
     const peer = req.headers.get("CF-Connecting-IP")
     if (peer) headers.set("X-Pjevo-Client-IP", peer)
     if (url.pathname.startsWith("/processor/")) {
       if (!url.pathname.startsWith("/processor/v2/")) return new Response(null, { status: 401 })
+      const auth = req.headers.get("Authorization") ?? ""
       const match = /^Bearer ([a-z0-9_-]{1,48})\.([a-f0-9]{64})$/.exec(auth)
       const keys = JSON.parse(env.PROCESSORS)
       if (
@@ -109,12 +110,8 @@ export default {
       )
         return new Response(null, { status: 401 })
       headers.delete("Cookie")
-      headers.delete("Authorization")
       headers.set("X-Worker-ID", match[1])
     } else {
-      if (!env.PREVIEW_PASSWORD || !(await equal(auth, "Basic " + btoa("pjevo:" + env.PREVIEW_PASSWORD))))
-        return new Response(null, { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Pjevo"' } })
-      headers.delete("Authorization")
       const origin = req.headers.get("Origin")
       const asset = !url.pathname.startsWith("/api/") && !url.pathname.startsWith("/media/")
       const document =
