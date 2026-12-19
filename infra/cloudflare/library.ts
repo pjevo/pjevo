@@ -1,6 +1,6 @@
 import { clearMusic, withMusic } from "./musicbrainz.ts"
 import { type Doc, type Actor, DB, admin, check, id, valid, lines, ok, text, song } from "./state.ts"
-import { settle, reserve, reward } from "./wallet.ts"
+import { settle, reserveRequest, settleRequest, reward } from "./wallet.ts"
 import { type Asset, type Files, download, keys, publish } from "./objects.ts"
 import { type Catalog, artistNames, external, musicText } from "./catalog.ts"
 
@@ -47,8 +47,8 @@ export function summary(s: Doc, personal?: Doc, reviewer = false) {
   }
   return { liked: false, plays: 0, playedAt: null, listenedMs: 0, ...song, ...personal }
 }
-// A recording can have several requesters but only one credit reservation.
-// Keep membership with personal data so it survives settlement and guest login.
+// Request history survives settlement and guest login. A reservation lasts
+// only for the current processing job.
 function rememberRequest(db: DB, owner: string, key: string) {
   const scope = "personal:" + owner
   const history = db.get(scope, key)
@@ -238,8 +238,7 @@ export async function suggestions(db: DB, a: Actor, catalog: Catalog, q: URLSear
 }
 export function schedule(db: DB, a: Actor, s: Doc) {
   const job = id()
-  db.throttle("request:" + a.user.id, 30)
-  reserve(db, a, job, 10, s.title, "request")
+  reserveRequest(db, a, job, s.title)
   db.del("savedRequests", s.id)
   db.put("jobs", job, {
     id: job,
@@ -258,6 +257,11 @@ export function schedule(db: DB, a: Actor, s: Doc) {
     retry: undefined,
   })
   db.put("song", s.id, s)
+}
+export function joinProcessing(db: DB, a: Actor, s: Doc) {
+  const job = db.all("jobs").find((j) => !j.repair && j.songId === s.id)
+  check(job, "Missing job", 409)
+  reserveRequest(db, a, job.id, s.title, true)
 }
 export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset, digest?: string) {
   const key = p.catalogId || p.externalId || null
@@ -289,6 +293,7 @@ export function request(db: DB, a: Actor, p: Doc, source?: Asset, cover?: Asset,
         stage: "Waiting for audio",
         error: null,
       }
+  if (s.status === "processing") joinProcessing(db, a, s)
   const personal = rememberRequest(db, a.user.id, s.id)
   if (
     s.status === "ready" ||
@@ -370,7 +375,7 @@ export function remove(db: DB, s: Doc) {
     db.del("version", String(row.key))
   }
   for (const j of db.all("jobs").filter((j) => j.songId === s.id)) {
-    settle(db, j.id, false)
+    settleRequest(db, j.id, false)
     db.del("jobs", j.id)
   }
   // Imported songs have a checksum receipt in the migrated scope.

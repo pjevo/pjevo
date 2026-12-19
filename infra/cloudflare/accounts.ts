@@ -18,7 +18,7 @@ import {
   text,
   Problem,
 } from "./state.ts"
-import { balance, member, settle, entry } from "./wallet.ts"
+import { balance, member, settle, entry, releaseDuplicateRequests } from "./wallet.ts"
 
 const cookie = "__Host-pjevo",
   day = 86400000
@@ -99,6 +99,7 @@ function keys(db: DB, user: string) {
 function purge(db: DB, u: string, into?: User) {
   const active = db.get("active", u)
   if (active) settle(db, active.id, false)
+  if (into) releaseDuplicateRequests(db, u, into.id)
   const guest = member(db, u)
   if (into) {
     check(!guest.registered)

@@ -216,6 +216,10 @@ async fn cancellation_follows_the_requester_and_releases_the_hold_once() {
     cancel(owner.clone()).unwrap();
     let Json(again) = submit(owner.clone(), "abcdefghijk").await.unwrap();
     assert_ne!(saved.id, again.id);
+    assert_eq!(
+        submit(other.clone(), "abcdefghijk").await.unwrap().0.id,
+        again.id
+    );
     let id = &again.id;
     let dir = app.dir.join(id);
     std::fs::create_dir(&dir).unwrap();
@@ -230,11 +234,23 @@ async fn cancellation_follows_the_requester_and_releases_the_hold_once() {
             .unwrap();
         assert_eq!(balance(&c, &owner)["reserved"], 10);
     });
+    assert_eq!(balance(&app.conn.lock().unwrap(), &other)["reserved"], 0);
+    for _ in 0..2 {
+        let response = PRINCIPAL
+            .scope(
+                other.clone(),
+                crate::retry(State(app.clone()), axum::extract::Path(id.clone()), None),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.0.id, *id);
+    }
+    assert_eq!(balance(&app.conn.lock().unwrap(), &other)["reserved"], 10);
     app.prioritize(id).unwrap();
     assert!(app.delete(id).is_err());
     assert!(
         PRINCIPAL
-            .sync_scope(other, || app.cancel_request(id))
+            .sync_scope(other.clone(), || app.cancel_request(id))
             .is_err()
     );
     PRINCIPAL
@@ -259,6 +275,7 @@ async fn cancellation_follows_the_requester_and_releases_the_hold_once() {
     let b = balance(&c, &owner);
     assert_eq!(b["reserved"], 0);
     assert_eq!(b["available"], 100);
+    assert_eq!(balance(&c, &other)["available"], 100);
 }
 
 #[tokio::test]
@@ -279,27 +296,83 @@ async fn request_settles_once_survives_delay_and_refunds_on_failure() {
     d.queue();
     save(&c, &mut d).unwrap();
     charge(user.clone()).unwrap();
-    assert!(charge(other.clone()).is_err());
-    assert_eq!(balance(&c, &other)["available"], 100);
+    charge(other.clone()).unwrap();
+    charge(other.clone()).unwrap();
+    assert_eq!(balance(&c, &other)["available"], 90);
     d.song.stage = "Retry later".into();
     save(&c, &mut d).unwrap();
     assert_eq!(balance(&c, &user)["reserved"], 10);
+    assert_eq!(balance(&c, &other)["reserved"], 10);
     d.song.status = "failed".into();
     save(&c, &mut d).unwrap();
     assert_eq!(balance(&c, &user)["available"], 100);
+    assert_eq!(balance(&c, &other)["available"], 100);
+    assert_eq!(balance(&c, &other)["reserved"], 0);
     d.queue();
     save(&c, &mut d).unwrap();
     charge(user.clone()).unwrap();
+    charge(other.clone()).unwrap();
     d.ready();
     for _ in 0..2 {
         save(&c, &mut d).unwrap();
     }
     assert_eq!(balance(&c, &user)["available"], 90);
     assert_eq!(balance(&c, &user)["reserved"], 0);
+    assert_eq!(balance(&c, &other)["available"], 90);
+    assert_eq!(balance(&c, &other)["reserved"], 0);
     assert!(
         c.execute("UPDATE credit_ledger SET monthly=999", [])
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn joining_an_existing_job_charges_once_per_account_after_schema_upgrade() {
+    let (_temp, app, mut d) = setup();
+    let (a, b, guest) = {
+        let c = app.conn.lock().unwrap();
+        let a = create(&c, true);
+        d.song.external_id = Some("abcdefghijk".into());
+        d.queue();
+        save(&c, &mut d).unwrap();
+        c.execute_batch(
+            "DROP INDEX pending_song_owner;
+            CREATE UNIQUE INDEX pending_song ON credit_reservations(song)
+            WHERE kind='request' AND state='held';",
+        )
+        .unwrap();
+        PRINCIPAL
+            .sync_scope(a.clone(), || request(&c, &d.song.id))
+            .unwrap();
+        schema(&c).unwrap();
+        (a, create(&c, true), create(&c, false))
+    };
+    let submit = |user| {
+        let body = serde_json::from_value(json!({"externalId":"abcdefghijk"})).unwrap();
+        PRINCIPAL.scope(user, crate::request(State(app.clone()), Ok(Json(body))))
+    };
+    assert_eq!(
+        submit(guest.clone()).await.err().unwrap().0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    for who in [&a, &b, &b] {
+        let Json(song) = submit(who.clone()).await.unwrap();
+        assert_eq!(song.id, d.song.id);
+        assert!(song.requested_by_me);
+        assert_eq!(balance(&app.conn.lock().unwrap(), who)["reserved"], 10);
+    }
+    {
+        let c = app.conn.lock().unwrap();
+        assert!(require_visible(&c, &guest.id, &d.song.id).is_err());
+        d.ready();
+        save(&c, &mut d).unwrap();
+        for who in [&a, &b] {
+            assert_eq!(balance(&c, who)["available"], 90);
+            assert_eq!(balance(&c, who)["reserved"], 0);
+        }
+    }
+    assert_eq!(submit(guest.clone()).await.unwrap().0.id, d.song.id);
+    assert_eq!(balance(&app.conn.lock().unwrap(), &guest)["available"], 5);
 }
 
 #[test]
@@ -499,6 +572,31 @@ fn self_review_requires_a_local_opt_in_and_rewards_once() {
         assert_eq!(balance(&c, &me)["monthly"], 100);
         assert_eq!(reports::list(&c, &me.id, true).unwrap(), json!([]));
     });
+}
+
+#[test]
+fn merging_two_requesters_keeps_only_the_members_hold() {
+    let (_temp, app, mut d) = setup();
+    let c = app.conn.lock().unwrap();
+    let guest = create(&c, false);
+    let member = create(&c, true);
+    c.execute("INSERT INTO credit_ledger(id,owner,at,period,reason,monthly,earned) VALUES('reward',?,0,'','Test',0,8)", [&guest.id]).unwrap();
+    d.queue();
+    save(&c, &mut d).unwrap();
+    let tx = c.unchecked_transaction().unwrap();
+    for who in [&guest, &member] {
+        PRINCIPAL
+            .sync_scope(who.clone(), || request(&tx, &d.song.id))
+            .unwrap();
+    }
+    profile::merge(&tx, &guest, &member.id).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(balance(&c, &member)["reserved"], 10);
+    assert_eq!(balance(&c, &member)["available"], 98);
+    d.ready();
+    save(&c, &mut d).unwrap();
+    assert_eq!(balance(&c, &member)["reserved"], 0);
+    assert_eq!(balance(&c, &member)["available"], 98);
 }
 
 #[test]

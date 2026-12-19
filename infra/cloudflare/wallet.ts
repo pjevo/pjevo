@@ -25,7 +25,7 @@ export function entry(db: DB, u: User, reason: string, title: string, amount: nu
   const key = id()
   db.put("ledger:" + u.id, key, { id: key, at: Date.now(), reason, title, amount })
 }
-export function reserve(db: DB, a: Actor, key: string, cost: number, title: string, reason: string) {
+function reserve(db: DB, a: Actor, key: string, cost: number, title: string, reason: string) {
   check(!db.get("holds", key), "Already reserved", 409)
   const u = member(db, a.user.id)
   if (a.reviewer) cost = 0
@@ -37,6 +37,39 @@ export function reserve(db: DB, a: Actor, key: string, cost: number, title: stri
   db.put("users", u.id, u)
   if (cost) entry(db, u, reason + " reserved", title, -cost)
   db.put<Hold>("holds", key, { user: u.id, key, month: u.month, monthly, earned, title, reason })
+}
+// The original hold stays at the job ID, including jobs queued before the
+// upgrade. Only that hold confers cancellation rights. Other holds share
+// its prefix and settle with it, even if the original account is deleted.
+function requestHolds(db: DB, job: string) {
+  return db.sql
+    .exec("SELECT value FROM records WHERE scope='holds' AND (key=? OR key GLOB ?)", job, job + ":*")
+    .toArray()
+    .map((row) => JSON.parse(String(row.value)) as Hold)
+    .filter((h) => h.reason === "request")
+}
+export function reserveRequest(db: DB, a: Actor, job: string, title: string, joining = false) {
+  if (joining && requestHolds(db, job).some((h) => h.user === a.user.id)) return
+  db.throttle("request:" + a.user.id, 30)
+  reserve(db, a, joining ? job + ":" + id() : job, 10, title, "request")
+}
+export function settleRequest(db: DB, job: string, charge: boolean) {
+  for (const h of requestHolds(db, job)) settle(db, h.key, charge)
+}
+// Release duplicate guest funding before transferring earned credits. Keep
+// the member's original funding split and the right to cancel the queue entry.
+export function releaseDuplicateRequests(db: DB, guest: string, member: string) {
+  for (const h of db.all<Hold>("holds")) {
+    if (h.reason !== "request" || h.user !== guest) continue
+    const job = h.key.split(":")[0]
+    const kept = requestHolds(db, job).find((other) => other.user === member)
+    if (!kept) continue
+    settle(db, h.key, false)
+    if (h.key === job) {
+      db.del("holds", kept.key)
+      db.put("holds", job, { ...kept, key: job })
+    }
+  }
 }
 export function settle(db: DB, key: string, charge: boolean) {
   const h = db.get<Hold>("holds", key)

@@ -1,5 +1,5 @@
 import { plural, t, tIfKnown, type MessageKey } from './i18n.ts'
-import { librarian, price } from './account'
+import { librarian, metered, price } from './account'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   X,
@@ -301,6 +301,7 @@ export default function Dialogs({
             </label>
             <p>
               {t('Save the request now and attach your own recording later.')}
+              {!check && metered() && ' ' + t('If this recording is queued or processing, your request costs 10 credits.')}
               {download && ' ' + t('To start retrieval immediately, confirm permission below.')}
             </p>
             {download && rights}

@@ -531,6 +531,15 @@ async fn retry(
     let c = conn.transaction()?;
     let mut d = find(&c, &id)?.context("Song not found")?;
     let acquire = input.is_some_and(|Json(s)| s.acquire);
+    // Another requester may have started this saved song since the last poll.
+    if d.song.status == "processing" {
+        accounts::personalize(&c, &mut d.song)?;
+        if d.song.requested_by_me {
+            accounts::request(&c, &id)?;
+            c.commit()?;
+            return Ok(Json(visible_song(d.song)));
+        }
+    }
     let missing_source = !worker::has_audio_source(&app.dir.join(&id));
     if acquire || missing_source {
         require_provider()?;
@@ -649,6 +658,16 @@ async fn artwork(State(app): State<App>, Path(id): Path<String>) -> Result<Respo
     Ok(([("content-type", content_type)], image).into_response())
 }
 
+// A duplicate submission joins the existing job in the same transaction
+// as its reservation. Already playable recordings incur no request charge.
+fn join_request(c: &rusqlite::Connection, song: &mut Song) -> Result<()> {
+    if song.status == "processing" {
+        accounts::request(c, &song.id)?;
+    }
+    accounts::remember_request(c, song)?;
+    Ok(())
+}
+
 async fn request(State(app): State<App>, body: Incoming<NewRequest>) -> Result<Json<Song>> {
     let Json(p) = body?;
     let title = clean(p.title);
@@ -662,7 +681,7 @@ async fn request(State(app): State<App>, body: Incoming<NewRequest>) -> Result<J
     let mut d = if let Some(mut d) = find_video(&c, &id)? {
         // Repeated request submissions are idempotent. Only Retry may restart a failure.
         if !p.acquire || d.song.status != "requested" {
-            accounts::remember_request(&c, &mut d.song)?;
+            join_request(&c, &mut d.song)?;
             music::project(&c, &mut d.song)?;
             c.commit()?;
             return Ok(Json(visible_song(d.song)));
@@ -1008,7 +1027,7 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
         {
             let mut found = find(&c, &id)?.context("Song not found")?;
             if !matches!(found.song.status.as_str(), "requested" | "failed") {
-                accounts::remember_request(&c, &mut found.song)?;
+                join_request(&c, &mut found.song)?;
                 music::project(&c, &mut found.song)?;
                 c.commit()?;
                 return Ok(Json(visible_song(found.song)));
@@ -1029,7 +1048,7 @@ async fn import(State(app): State<App>, mut form: Multipart) -> Result<Json<Song
         if catalog_link.is_some() && d.song.status == "processing" && accounts::owner().is_some() {
             accounts::personalize(&c, &mut d.song)?;
             if !d.song.requested_by_me {
-                accounts::remember_request(&c, &mut d.song)?;
+                join_request(&c, &mut d.song)?;
                 c.commit()?;
                 return Ok(Json(visible_song(d.song)));
             }

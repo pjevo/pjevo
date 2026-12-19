@@ -236,21 +236,65 @@ test("Only the owner can cancel a saved request, including after a guest merge",
   assert.notEqual((await a.send("requests", recording)).id, saved.id)
 })
 
-test("Canceling a queued upload releases the hold once and permits a fresh import", async (t) => {
+test("Signing in combines holds for the same job without losing earned credits or cancellation rights", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const reviewer = await browser(mf), member = await browser(mf), guest = await browser(mf)
+  await register(reviewer)
+  const login = await register(member)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: reviewer.guest.id })
+  const upload = async (client, title) => {
+    const bytes = Buffer.from(title)
+    const { token } = await client.send("import", {})
+    await put(mf, "/api/import/" + token + "/file/0", client.headers, bytes)
+    return client.send("import/" + token + "/finish", { title, size: bytes.length })
+  }
+  const sample = await upload(reviewer, "Sample")
+  const job = await claim(mf)
+  const base = job.id + "/" + job.attempt + "/"
+  const files = await putOutputs(mf, base)
+  await json(processor(mf, base + "finish", { files, duration: 20 }))
+  await guest.send("songs/" + sample.id + "/feedback", {
+    rating: "bad", reasons: ["early", "wrong_words", "artifacts"],
+  })
+  for (const { id } of (await reviewer.send("account")).inbox)
+    await reviewer.send("account/review", { id, approve: true })
+  assert.equal((await guest.send("account/balance")).available, 11)
+
+  const shared = await upload(guest, "Shared")
+  assert.equal((await upload(member, "Shared")).id, shared.id)
+  assert.equal((await guest.send("account/balance")).reserved, 10)
+  assert.equal((await member.send("account/balance")).reserved, 10)
+  await login(guest)
+  const merged = await member.send("account/balance")
+  assert.equal(merged.reserved, 10)
+  assert.equal(merged.available, 96)
+  await member.send("songs/" + shared.id + "/cancel", {})
+  assert.equal((await member.send("account/balance")).available, 106)
+})
+
+test("Canceling a shared queued upload releases every hold once and permits a fresh import", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const a = await browser(mf), other = await browser(mf)
   await register(a)
-  const add = async () => {
+  const add = async (client = a, status = 200) => {
     const bytes = Buffer.from("queued input")
-    const { token } = await a.send("import", {})
-    await put(mf, "/api/import/" + token + "/file/0", a.headers, bytes)
-    return a.send("import/" + token + "/finish", { title: "Queued", size: bytes.length })
+    const { token } = await client.send("import", {})
+    await put(mf, "/api/import/" + token + "/file/0", client.headers, bytes)
+    return client.send("import/" + token + "/finish", { title: "Queued", size: bytes.length }, status)
   }
   const first = await add()
   const path = "songs/" + first.id + "/cancel"
   assert.equal((await a.send("songs"))[0].canCancel, true)
   assert.deepEqual(await other.send("songs"), [])
   await other.send(path, {}, 404)
+  await add(other, 402)
+  assert.deepEqual(await other.send("requests"), { songs: [], repairs: [] })
+  await register(other)
+  assert.equal((await add(other)).id, first.id)
+  assert.equal((await add(other)).id, first.id)
+  assert.equal((await other.send("account/balance")).reserved, 10)
+  assert.equal((await other.send("songs"))[0].canCancel, false)
+  await other.send(path, {}, 403)
   await a.send("songs/" + first.id, {}, 403, "DELETE")
   assert.equal((await a.send("account/balance")).reserved, 10)
   await a.send(path, {})
@@ -260,6 +304,8 @@ test("Canceling a queued upload releases the hold once and permits a fresh impor
   const balance = await a.send("account/balance")
   assert.equal(balance.available, 100)
   assert.equal(balance.reserved, 0)
+  assert.equal((await other.send("account/balance")).available, 100)
+  assert.equal((await other.send("account/balance")).reserved, 0)
   const again = await add()
   assert.notEqual(again.id, first.id)
   await claim(mf)
@@ -376,7 +422,7 @@ test("Chunked upload, lease isolation, commit, media ranges, credits and repair"
   assert.equal((await a.send("songs/" + s.id + "/feedback")).job.id, repair.id)
 })
 
-test("Private catalog, acquisition, timed lyrics, no duplicate reservation and lease retry", async (t) => {
+test("One catalog job and one reservation per requester through progress, retries and completion", async (t) => {
   const secret = "q".repeat(40)
   const calls = []
   const services = {
@@ -420,19 +466,45 @@ test("Private catalog, acquisition, timed lyrics, no duplicate reservation and l
   assert.equal(first.id, second.id)
   const guest = await browser(mf)
   assert.deepEqual(await guest.send("songs"), [])
-  assert.equal((await guest.send("requests", { ...s, acquire: true })).id, first.id)
-  assert.equal((await guest.send("songs"))[0].requestedByMe, true)
+  await guest.send("requests", { ...s, acquire: true }, 402)
+  assert.deepEqual(await guest.send("requests"), { songs: [], repairs: [] })
+  assert.deepEqual(await guest.send("songs"), [])
   assert.equal((await guest.send("account/balance")).reserved, 0)
   const job = await claim(mf)
   assert.equal(job.sheet.lyrics[0].text, "Line")
   assert.equal(job.inputs.source, 4)
-  assert.equal((await a.send("account/balance")).reserved, 10)
+  await json(processor(mf, job.id + "/" + job.attempt + "/progress", { stage: "Separating", progress: 42 }))
+  const b = await browser(mf)
+  await register(b)
+  const joins = await Promise.all([1, 2].map(() => b.send("requests", { ...s, acquire: true })))
+  assert.deepEqual(joins.map((r) => r.id), [first.id, first.id])
+  for (const client of [a, b]) {
+    assert.deepEqual(await client.send("requests"), { songs: [first.id], repairs: [] })
+    assert.equal((await client.send("songs"))[0].progress, 42)
+    assert.equal((await client.send("account/balance")).reserved, 10)
+  }
   await json(processor(mf, job.id + "/" + job.attempt + "/fail"))
   const again = await claim(mf)
   assert.equal(again.id, job.id)
   assert.notEqual(again.attempt, job.attempt)
   assert.equal(calls.filter((v) => v === "audio").length, 1)
   await json(processor(mf, job.id + "/" + job.attempt + "/progress"), 409)
+  const base = again.id + "/" + again.attempt + "/"
+  const files = await putOutputs(mf, base)
+  await json(processor(mf, base + "finish", { files, duration: 20 }))
+  assert.equal((await json(processor(mf, "claim"))).idle, true)
+  for (const client of [a, b]) {
+    assert.deepEqual(await client.send("requests"), { songs: [first.id], repairs: [] })
+    assert.equal((await client.send("songs"))[0].status, "ready")
+    const balance = await client.send("account/balance")
+    assert.equal(balance.available, 90)
+    assert.equal(balance.reserved, 0)
+    const { ledger } = await client.send("account")
+    for (const reason of ["request reserved", "request spent"])
+      assert.equal(ledger.filter((row) => row.reason === reason).length, 1)
+  }
+  assert.equal((await guest.send("requests", { ...s, acquire: true })).id, first.id)
+  assert.equal((await guest.send("account/balance")).available, 5)
 })
 
 test("Catalog credits survive search, suggestions, link imports and alternate selection", async (t) => {
@@ -892,6 +964,16 @@ test("Processor acquisition requires a matching lease and saves the source exact
   const supported = { acquisitionProviders: ["studio"] }
   const base = (job) => job.id + "/" + job.attempt + "/"
   const canceled = await add("one")
+  const other = await browser(mf)
+  await register(other)
+  const saved = await other.send("requests", { externalId: "studio~saved" })
+  await add("saved")
+  assert.equal((await other.send("account/balance")).reserved, 0)
+  for (let i = 0; i < 2; i++)
+    await other.send("songs/" + saved.id + "/retry", { acquire: true })
+  assert.equal((await other.send("account/balance")).reserved, 10)
+  await a.send("songs/" + saved.id + "/cancel", {})
+  assert.equal((await other.send("account/balance")).available, 100)
   await a.send("songs/" + canceled.id + "/cancel", {})
   const first = await add("one")
   assert.notEqual(first.id, canceled.id)
@@ -932,7 +1014,13 @@ test("Processor acquisition requires a matching lease and saves the source exact
   await a.send("songs/" + first.id + "/cancel", {}, 409)
   const unapproved = await add("two")
   const denied = await claim(mf, supported)
+  const joiner = await browser(mf)
+  await register(joiner)
+  assert.equal((await joiner.send("requests", { externalId: "studio~two" })).id, unapproved.id)
+  assert.equal((await joiner.send("account/balance")).reserved, 10)
   await json(processor(mf, base(denied) + "acquisition-error", { error: "denied" }))
+  assert.equal((await joiner.send("account/balance")).reserved, 0)
+  assert.equal((await joiner.send("account/balance")).available, 100)
   assert.equal((await a.send("songs/" + unapproved.id)).status, "failed")
   const visitor = await browser(mf)
   assert.deepEqual((await visitor.send("songs")).map((s) => s.id), [first.id])

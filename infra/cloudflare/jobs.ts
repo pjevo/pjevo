@@ -3,7 +3,7 @@ import { type Doc, DB, check, id, valid, ok, body, song, lines, text, Problem } 
 import { type Catalog, Retry, artistNames, musicText } from "./catalog.ts"
 import { type Asset, type Files, upload, collect, download, MAX, MB, publish, keys } from "./objects.ts"
 import { type Version, version, publishVersion, decision, summary } from "./library.ts"
-import { settle } from "./wallet.ts"
+import { settleRequest } from "./wallet.ts"
 
 const leaseTime = 120000
 const outputs = ["original", "lead", "backing", "instrumental", "harmony", "doubles"]
@@ -118,7 +118,7 @@ function retry(db: DB, j: Doc, error?: Retry, phase = "prepare", failure?: strin
       retry: undefined,
     })
     db.del("jobs", j.id)
-    settle(db, j.id, false)
+    settleRequest(db, j.id, false)
     return
   }
   const readyAt = error?.until ?? Date.now() + 1000 * Math.min(300, 2 ** attempts)
@@ -573,7 +573,7 @@ export class Scheduler {
       })
       publishVersion(db, s, v)
       queueMusic(db, s)
-      settle(db, j.id, true)
+      settleRequest(db, j.id, true)
       const old = db.get("speed", j.worker)?.ratio,
         newRate = Math.max(0.01, Math.min(10, (Date.now() - j.started) / 1000 / duration))
       db.put("speed", j.worker, { worker: j.worker, ratio: old ? 0.7 * old + 0.3 * newRate : newRate })

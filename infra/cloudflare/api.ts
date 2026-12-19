@@ -28,6 +28,7 @@ import {
   event,
   remove,
   media,
+  joinProcessing,
   schedule,
   request,
   migrateRequests,
@@ -262,7 +263,10 @@ export class API {
         return ok({ listenedMs: s.listenedMs ?? 0 })
       }
       if (action === "retry" && post) {
-        if (!["ready", "processing"].includes(s.status)) {
+        // Two people can both choose to retrieve the same saved recording.
+        if (s.status === "processing") {
+          if (history.requestedByMe) joinProcessing(db, a, s)
+        } else if (s.status !== "ready") {
           check(s.hasSource || (s.externalId && p.acquire === true), "Attach audio first")
           schedule(db, a, s)
         }

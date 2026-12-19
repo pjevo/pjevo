@@ -46,7 +46,7 @@ On upgrade, the hosted library can link in-flight jobs through their credit rese
 | --- | --- |
 | Monthly allowance | 5 for guests, 100 for members. Registration replaces the guest allowance. |
 | Play | Reserve 1 at start. Settle at 10 seconds of listening or completion of a shorter track. An early skip or load failure releases the hold. |
-| Request or import new audio | Reserve 10 when processing is accepted. Settle on readiness. A later play costs 1. |
+| Request or import audio | Reserve 10 per requester when processing starts or they join a queued or running job. Settle on readiness. A later play costs 1. |
 | Reviewer plays, requests and imports | Unlimited (∞). The usual session, rate limits and request ownership still apply. |
 | First approved report for a distinct issue | Earn 2 permanent credits. |
 | Browse, queue, pause, seek, change mix, report an issue | Free. |
@@ -59,7 +59,9 @@ The unique play ID survives a reload in the same tab. A new performance requires
 
 The media route checks the play ID, account, session and song before loading audio. The mixer decodes full tracks in the browser. Elapsed listening time relies on client checkpoints, so these checks cannot prevent a modified client from retaining audio it already received.
 
-The first accepted request for a recording owns the hold. Existing and in-progress recordings incur no second hold. Catalog IDs and byte-identical plain uploads support deduplication. Automatic retries retain the reservation. Terminal failure, removal or a return to waiting for audio releases it to the original funding period. A manually resubmitted failed job starts a fresh reservation. A refund never revives expired monthly credits.
+Matching catalog IDs and byte-identical plain uploads share one processing job. Each account that requests the recording while it is queued or processing reserves 10 credits once, including when a saved link matches an active job. Repeated submissions by the same account and automatic retries keep the existing hold. A request that stays saved for later or matches an already playable recording costs no processing credits.
+
+Readiness settles each hold. Terminal failure, cancellation, removal or a return to waiting for audio releases all holds to their original funding periods. A manual retry reserves credits for the account that starts it. Previous requesters are never charged again automatically. A refund never revives expired monthly credits.
 
 A repair may collect feedback from several people. Each issue records the version, reason, reporter and location. The earliest valid report earns the reward once. Rejecting a report allows the next eligible one to be reviewed. Repeated approvals and duplicate submissions cannot generate a second reward. Only a verified replacement of absent lyrics with non-draft timed lyrics qualifies automatically. Other cases use **Account → Review reports**, independently of repair completion. Contributors can see decisions under **Contributions**.
 

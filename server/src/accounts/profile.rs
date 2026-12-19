@@ -264,6 +264,14 @@ pub(super) async fn preferences(
 pub(super) fn merge(c: &Connection, guest: &User, id: &str) -> Result<()> {
     let old = &guest.id;
     ledger::close(c, &guest.session)?;
+    // Both accounts may have requested the same running job. Keep the
+    // member's hold and return the guest's earned credits before merging.
+    c.execute(
+        "UPDATE credit_reservations SET state='released',closed=1
+         WHERE owner=? AND kind='request' AND state='held' AND song IN
+         (SELECT song FROM credit_reservations WHERE owner=? AND kind='request' AND state='held')",
+        [old, id],
+    )?;
     let b = ledger::balance(c, old, now())?;
     let earned = b["earned"].as_i64().unwrap();
     if earned > 0 {

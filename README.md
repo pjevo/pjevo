@@ -48,7 +48,9 @@ Catalog results display rounded **plays** or **views** when available. The brows
 
 Playback time is measured from the audio clock across repeats. Pauses, jumps and the position restored on reload add no time. Every ten seconds and at playback boundaries the browser reports cumulative milliseconds for this recording and page session to the local library. Repeated or late reports cannot double-count time. Past play counts stay intact and are never converted into estimated listening time.
 
-**Requests → Active** shows your requests, imports and repairs in processing order. Each card shows the current step, overall progress, milestones and any available wait estimate. Hover over a milestone to see its status. On a shared installation, counts and positions include only your requests. Wait estimates include all work ahead of you. If two people request the same recording, both can follow its progress.
+**Requests → Active** shows your requests, imports and repairs in processing order. Each card shows the current step, overall progress, milestones and any available wait estimate. Hover over a milestone to see its status. On a shared installation, counts and positions include only your requests. Wait estimates include all work ahead of you.
+
+When two people request the same recording before it is ready, Pjevo processes it once. Both can follow its progress. Each account reserves 10 credits when it starts or joins processing. Repeat requests from the same account cost nothing extra. Pjevo settles the charges when the song is ready and releases both reservations if processing fails or the request is canceled.
 
 Choose **Cancel request** on a waiting song and confirm its title to remove the request for everyone. Pjevo also removes any attached audio and releases reserved credits. You can cancel a request you saved for later or a new job you queued. Reviewers can cancel any waiting request. Once the processor starts, cancellation is unavailable, even if progress still reads 0%.
 

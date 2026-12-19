@@ -38,7 +38,9 @@ CREATE TABLE IF NOT EXISTS credit_reservations(
  created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'held' CHECK(state IN ('held','spent','released')),
  period TEXT NOT NULL, monthly INTEGER NOT NULL, earned INTEGER NOT NULL, purchased INTEGER NOT NULL,
  session TEXT, elapsed INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
-CREATE UNIQUE INDEX IF NOT EXISTS pending_song ON credit_reservations(song) WHERE kind='request' AND state='held';
+-- Upgrade the single-payer index without disturbing in-flight holds.
+DROP INDEX IF EXISTS pending_song;
+CREATE UNIQUE INDEX IF NOT EXISTS pending_song_owner ON credit_reservations(song,owner) WHERE kind='request' AND state='held';
 CREATE UNIQUE INDEX IF NOT EXISTS active_play ON credit_reservations(owner) WHERE kind='play' AND closed=0;
 CREATE INDEX IF NOT EXISTS held_by_account ON credit_reservations(owner,state);
 -- Replace the legacy pair in the schema transaction. Zero-price reviewer

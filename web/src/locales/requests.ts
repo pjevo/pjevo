@@ -21,6 +21,8 @@ export default {
   'Paste a link from your catalog': 'Zalijepi poveznicu iz svog kataloga',
   'Save the request now and attach your own recording later.':
     'Spremi zahtjev sada, a svoju snimku priloži kasnije.',
+  'If this recording is queued or processing, your request costs 10 credits.':
+    'Ako snimka već čeka na obradu ili je obrada u tijeku, tvoj zahtjev košta 10 kredita.',
   'To start retrieval immediately, confirm permission below.':
     'Za početak dohvaćanja odmah potvrdi dopuštenje u nastavku.',
   'Request and retrieve': 'Zatraži i dohvati',

@@ -11,7 +11,7 @@ import {
   useLanguageSettings,
   type MessageKey,
 } from './i18n.ts'
-import { account, bootstrap, price } from './account'
+import { account, bootstrap, metered, price } from './account'
 import { AccountButton } from './AccountButton'
 import { readyToPlay } from './creditPlay'
 import { createRoot } from 'react-dom/client'
@@ -1262,13 +1262,18 @@ function App({layout}: {layout?: LibraryLayout}) {
           {resolved ? (
             <>
               <div className="linkResult">{online(resolved)}</div>
-              {canAcquire(resolved.externalId, resolved.catalogSource) && <button
-                className="btn compact"
-                disabled={busy.has(resolved.externalId)}
-                onClick={() => request(resolved, false)}
-              >
-                {t('Save request only')}
-              </button>}
+              {canAcquire(resolved.externalId, resolved.catalogSource) && (
+                <>
+                  <button
+                    className="btn compact"
+                    disabled={busy.has(resolved.externalId)}
+                    onClick={() => request(resolved, false)}
+                  >
+                    {t('Save request only')}
+                  </button>
+                  {metered() && <p>{t('If this recording is queued or processing, your request costs 10 credits.')}</p>}
+                </>
+              )}
             </>
           ) : (
             resultsList([])

@@ -83,6 +83,11 @@ fn reserve(c: &Connection, me: &User, kind: &str, id: &str, song: &str) -> Resul
 pub fn request(c: &Connection, song: &str) -> Result<()> {
     if let Some(me) = current() {
         me.live(c)?;
+        if c.prepare_cached(
+            "SELECT 1 FROM credit_reservations WHERE song=? AND owner=? AND kind='request' AND state='held'",
+        )?.exists(params![song, me.id])? {
+            return Ok(());
+        }
         limit(c, &format!("request:{}", me.id), 30, 60_000)?;
         reserve(c, &me, "request", &uid(), song)?;
     }
