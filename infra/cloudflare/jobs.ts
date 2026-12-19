@@ -341,7 +341,7 @@ export class Scheduler {
   }
   async processor(req: Request, worker: string, path: string) {
     const db = this.db
-    if (path === "opus/status" && req.method === "GET") return opusStatus(db)
+    if (path === "opus/status" && req.method === "GET") return opusStatus(db, req.headers.get("X-Pjevo-Since"))
     if (path === "opus/claim" && req.method === "POST") {
       check((await body(req, 4096)).opus === 1)
       const pack = db.tx(() => claimOpus(db, worker, Date.now(), leaseTime, true))

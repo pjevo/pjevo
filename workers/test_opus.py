@@ -32,6 +32,15 @@ class OpusDelivery(unittest.IsolatedAsyncioTestCase):
             run.assert_awaited_once()
         self.client.post.assert_called_with("opus/claim", opus=1)
 
+    async def test_unavailable_service_during_failure_does_not_cancel_sibling(self):
+        outage = RuntimeError("Processor HTTP 500")
+        self.client.post.side_effect = [self.job, outage, outage, {"idle": True}]
+        with patch.object(native.Attempt, "run", side_effect=outage), patch.object(
+                backfill.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            await backfill.drain(self.client)
+        self.assertEqual(sleep.await_count, 2)
+        self.assertEqual(self.client.post.await_count, 4)
+
     async def test_invalid_claim_never_opens_paths(self):
         for invalid in (dict(opus=2), dict(opus=True), dict(checkInstrumental=True),
                         dict(inputs={"../original": 2}), dict(inputs={"original": -1}),

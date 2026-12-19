@@ -93,7 +93,7 @@ Install `workers/opus.py` with `workers/native.py`. Use the locked Python enviro
 
 For a large migration, run `nice -n 10 python -B -m workers.backfill` in the same configured processor environment. It claims only Opus work, allows foreground imports to continue and exits when no more jobs are available. The service limits the machine to two simultaneous Opus leases. Rerunning skips published packs.
 
-The authenticated processor endpoint `GET /processor/v2/opus/status` gives aggregate counts. `remaining` includes in-flight and exhausted attempts. `bytes` counts all published low and high packs for active versions. The nested `karaoke` sums compare one full listen to each encoded preset with the same recordings’ backing and instrumental FLACs. See [audio delivery](audio-delivery.md) for quality selection and limitations.
+The authenticated processor endpoint `GET /processor/v2/opus/status` gives aggregate counts. Include `X-Pjevo-Since` with a Unix timestamp in milliseconds to check Opus coverage for recently completed songs and see how many foreground jobs are queued or processing. `remaining` includes in-flight and exhausted attempts. `bytes` counts all published low and high packs for active versions. The nested `karaoke` sums compare one full listen to each encoded preset with the same recordings’ backing and instrumental FLACs. See [audio delivery](audio-delivery.md) for quality selection and limitations.
 
 ### Hardware acceleration for a background Mac processor
 

@@ -628,7 +628,10 @@ test("Idle processors can classify previously untagged stems once without changi
   assert.equal((await a.send(path)).lyricsStage, "ready")
 })
 
-const opusStatus = (mf) => json(mf.dispatchFetch(origin + "/processor/v2/opus/status", { headers: worker }))
+const opusStatus = (mf, since, code = 200) =>
+  json(mf.dispatchFetch(origin + "/processor/v2/opus/status", {
+    headers: since === undefined ? worker : { ...worker, "X-Pjevo-Since": String(since) },
+  }), code)
 const opusBase = (job) => job.id + "/" + job.attempt + "/"
 const capable = { opus: 1 }
 const slots = ["original", "karaoke", "guide", "instrumental", "lead", "backing"]
@@ -748,6 +751,9 @@ test("Explicit Opus backfills run beside foreground jobs with bounded concurrenc
   const a = await browser(mf)
   await register(a)
   for (const name of ["First", "Second", "Third"]) await completeTrack(mf, a, name, {})
+  const since = Math.max(...(await a.send("songs")).map((s) => s.completedAt)) + 1
+  const recent = async () => (await opusStatus(mf, since)).recent
+  for (const bad of ["-1", "1.5", "1e9", "NaN", "9007199254740992"]) await opusStatus(mf, bad, 400)
   const background = () => json(processor(mf, "opus/claim", capable))
   await json(processor(mf, "opus/claim", {}), 400)
   const [one, two] = await Promise.all([background(), background()])
@@ -756,12 +762,41 @@ test("Explicit Opus backfills run beside foreground jobs with bounded concurrenc
   assert.notEqual(one.id, two.id)
   assert.equal((await background()).idle, true)
   assert.equal((await json(processor(mf, "claim", capable))).idle, true)
-  await completeTrack(mf, a, "Foreground", {})
+  const { token } = await a.send("import", {})
+  await put(mf, "/api/import/" + token + "/file/0", a.headers, Buffer.from("Foreground"))
+  const foreground = await a.send("import/" + token + "/finish", { title: "Foreground", size: 10 })
+  assert.deepEqual(await recent(), {
+    since, total: 0, ready: 0, pending: 0, active: 0, failed: 0,
+    newestCompletedAt: null, newestPublishedCompletedAt: null,
+    jobs: { queued: 1, processing: 0, failedImports: 0 },
+  })
+  const job = opusBase(await claim(mf, capable))
+  assert.deepEqual((await recent()).jobs, { queued: 0, processing: 1, failedImports: 0 })
+  const files = await putOutputs(mf, job)
+  await json(processor(mf, job + "finish", { files, duration: 20 }))
+  const { completedAt } = await a.send("songs/" + foreground.id)
+  const pending = {
+    since, total: 1, ready: 0, pending: 1, active: 0, failed: 0,
+    newestCompletedAt: completedAt, newestPublishedCompletedAt: null,
+    jobs: { queued: 0, processing: 0, failedImports: 0 },
+  }
+  assert.deepEqual(await recent(), pending)
   assert.equal((await opusStatus(mf)).active, 2)
   const base = opusBase(one)
   await json(processor(mf, base + "finish", await putPacks(mf, base)))
-  assert.equal((await background()).opus, 1)
+  const fresh = await background()
+  assert.equal(fresh.id, foreground.id)
+  assert.deepEqual(await recent(), { ...pending, pending: 0, active: 1 })
   assert.equal((await opusStatus(mf)).ready, 1)
+  const current = opusBase(fresh)
+  await json(processor(mf, current + "finish", await putPacks(mf, current)))
+  const done = { ...pending, pending: 0, ready: 1, newestPublishedCompletedAt: completedAt }
+  assert.deepEqual(await recent(), done)
+  assert.deepEqual((await opusStatus(mf, completedAt)).recent, { ...done, since: completedAt })
+  assert.equal((await opusStatus(mf, completedAt + 1)).recent.total, 0)
+  await mf.reconfigure(env)
+  assert.deepEqual(await recent(), done)
+  assert.equal((await opusStatus(mf)).ready, 2)
 })
 
 test("Opus retries are bounded, follow split stems and cannot publish across a version change", async (t) => {
@@ -780,6 +815,9 @@ test("Opus retries are bounded, follow split stems and cannot publish across a v
     await json(processor(mf, base + "progress"), 409)
   }
   assert.equal((await opusStatus(mf)).failed, 1)
+  const { recent } = await opusStatus(mf, track.completedAt)
+  assert.equal(recent.failed, 1)
+  assert.equal(recent.pending, 0)
   assert.equal((await json(processor(mf, "claim", capable))).idle, true)
   await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
   const edit = (text) => a.send(path, { lyrics: [{ start: 1, end: 3, text }] }, 200, "PATCH")
@@ -1549,6 +1587,9 @@ test("Processor acquisition requires a matching lease and saves the source exact
   const fail = () => processor(mf, base(denied) + "acquisition-error", { error: "denied" })
   await json(fail())
   await json(fail(), 409)
+  const failed = await a.send("songs/" + unapproved.id)
+  assert.equal((await opusStatus(mf, failed.completedAt)).recent.jobs.failedImports, 1)
+  assert.equal((await opusStatus(mf, failed.completedAt + 1)).recent.jobs.failedImports, 0)
   for (const [client, total] of requesters) {
     assert.equal((await client.send("songs/" + unapproved.id)).status, "failed")
     const balance = await client.send("account/balance")

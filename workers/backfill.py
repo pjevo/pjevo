@@ -19,17 +19,19 @@ def reason(error):
 
 async def drain(client):
     failures = 0
+    unavailable = 0
     while True:
         scratch.recover()
         scratch.require_space(6)
         try:
             job = await client.post("opus/claim", opus=1)
-        except (requests.RequestException, RuntimeError):
-            if failures >= 3:
+        except (requests.RequestException, RuntimeError) as error:
+            if unavailable >= 10 or str(error).startswith("Processor HTTP 4"):
                 raise
-            failures += 1
-            await asyncio.sleep(15)
+            unavailable += 1
+            await asyncio.sleep(min(120, 15 * unavailable))
             continue
+        unavailable = 0
         if job.get("idle"):
             return
         transfer.check(job.get("opus") == 1)
@@ -39,7 +41,14 @@ async def drain(client):
             await attempt.run()
         except Exception as error:
             print("Opus attempt failed", reason(error), flush=True)
-            await client.post(attempt.base + "fail")
+            try:
+                await client.post(attempt.base + "fail")
+            except (requests.RequestException, RuntimeError) as report:
+                # The service can go offline mid-upload or the version can
+                # change. The lease will expire without cancelling its peer.
+                print("Could not release Opus lease", reason(report), flush=True)
+                await asyncio.sleep(15)
+                continue
             failures += 1
             if failures >= 3:
                 raise RuntimeError("Repeated Opus failures") from None

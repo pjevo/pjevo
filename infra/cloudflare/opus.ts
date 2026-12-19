@@ -34,12 +34,35 @@ type Packs = {
   files: Files
   karaoke?: { low: number; high: number; flac: number }
 }
+type Size = { low: number; high: number; karaoke?: Packs["karaoke"] }
+type LibraryDB = DB & { opusSizes?: Map<string, Size> }
+
+// Keep only sizes on this Library instance. Polling idle processors shouldn't
+// reread every published version. SQLite remains authoritative on cold start.
+function published(db: LibraryDB) {
+  if (db.opusSizes) return db.opusSizes
+  const sizes = new Map<string, Size>()
+  for (const row of db.sql.exec(
+    "SELECT key,json_extract(value,'$.files.low.size') AS low,json_extract(value,'$.files.high.size') AS high, " +
+      "json_extract(value,'$.karaoke') AS karaoke FROM records WHERE scope='opusFiles'",
+  )) {
+    sizes.set(String(row.key), {
+      low: Number(row.low), high: Number(row.high),
+      karaoke: row.karaoke ? JSON.parse(String(row.karaoke)) : undefined,
+    })
+  }
+  db.opusSizes = sizes
+  return sizes
+}
+
 export function opusAsset(db: DB, version: string, generation: string, tier: string) {
   const packs = db.get<Packs>("opusFiles", version)
   if (packs?.generation === generation) return packs.files[tier]
 }
 
-export function removeOpus(db: DB, version: string) {
+export function removeOpus(db: LibraryDB, version: string) {
+  // Invalidate instead of mutating the cache inside the song deletion transaction.
+  db.opusSizes = undefined
   const packs = db.get<Packs>("opusFiles", version)
   if (packs) db.retire(keys(packs.files))
   db.del("opusFiles", version)
@@ -56,26 +79,45 @@ export function cancelOpus(db: DB, songId: string) {
 
 const eligible = (s: Doc) => s.status === "ready" && s.version && s.duration > 0 && s.duration <= 1200
 
-export function opusStatus(db: DB) {
+export function opusStatus(db: DB, since: string | null = null) {
+  check(since === null || (/^\d{1,16}$/.test(since) && Number.isSafeInteger(Number(since))), "Invalid timestamp")
   const now = Date.now()
-  const sizes = new Map(db.sql.exec(
-    "SELECT key,json_extract(value,'$.files.low.size') AS low,json_extract(value,'$.files.high.size') AS high, " +
-      "json_extract(value,'$.karaoke') AS karaoke " +
-      "FROM records WHERE scope='opusFiles'",
-  ).toArray().map((row) => [row.key, row]))
+  const recent = since === null ? undefined : {
+    since: Number(since), total: 0, ready: 0, pending: 0, active: 0, failed: 0,
+    newestCompletedAt: null as number | null, newestPublishedCompletedAt: null as number | null,
+    jobs: { queued: 0, processing: 0, failedImports: 0 },
+  }
+  if (recent) {
+    // Current foreground work may have started before the requested window.
+    for (const job of db.all("jobs")) {
+      if ((job.phase === "leased" || job.phase === "fetching") && job.expires > now) recent.jobs.processing++
+      else recent.jobs.queued++
+    }
+  }
+  const sizes = published(db)
   const jobs = new Map(db.all<Job>("opusJob").map((j) => [j.songId, j]))
   let total = 0, ready = 0, active = 0, failed = 0, lowBytes = 0, highBytes = 0
   const karaoke = { count: 0, lowBytes: 0, highBytes: 0, flacBytes: 0, lowOver5MB: 0 }
   for (const s of db.all("song")) {
+    const inWindow = recent && Number.isSafeInteger(s.completedAt) && s.completedAt >= recent.since
+    if (inWindow && s.status === "failed") recent.jobs.failedImports++
     if (!eligible(s)) continue
+    if (inWindow) {
+      recent.total++
+      recent.newestCompletedAt = Math.max(recent.newestCompletedAt ?? 0, s.completedAt)
+    }
     total++
     const size = sizes.get(s.version)
     if (size) {
       ready++
-      lowBytes += Number(size.low)
-      highBytes += Number(size.high)
+      if (inWindow) {
+        recent.ready++
+        recent.newestPublishedCompletedAt = Math.max(recent.newestPublishedCompletedAt ?? 0, s.completedAt)
+      }
+      lowBytes += size.low
+      highBytes += size.high
       if (size.karaoke) {
-        const k = JSON.parse(String(size.karaoke))
+        const k = size.karaoke
         karaoke.count++
         karaoke.lowBytes += k.low
         karaoke.highBytes += k.high
@@ -85,12 +127,21 @@ export function opusStatus(db: DB) {
     } else {
       const j = jobs.get(s.id)
       if (j && j.version === s.version) {
-        if (j.expires > now) active++
-        else if (j.attempts >= maxAttempts) failed++
+        if (j.expires > now) {
+          active++
+          if (inWindow) recent.active++
+        } else if (j.attempts >= maxAttempts) {
+          failed++
+          if (inWindow) recent.failed++
+        }
       }
     }
   }
-  return ok({ total, ready, remaining: total - ready, active, failed, bytes: lowBytes + highBytes, lowBytes, highBytes, karaoke })
+  if (recent) recent.pending = recent.total - recent.ready - recent.active - recent.failed
+  return ok({
+    total, ready, remaining: total - ready, active, failed,
+    bytes: lowBytes + highBytes, lowBytes, highBytes, karaoke, recent,
+  })
 }
 
 // Derive the backlog from active versions. This covers existing recordings,
@@ -101,13 +152,16 @@ export function claimOpus(db: DB, worker: string, now: number, leaseTime: number
   // model job. Bound the total number of concurrent encodes per processor.
   const active = [...jobs.values()].filter((j) => j.worker === worker && j.expires > now)
   if (active.length >= (background ? 2 : 1)) return
-  const ready = new Set(db.sql.exec("SELECT key FROM records WHERE scope='opusFiles'").toArray().map((r) => r.key))
+  const ready = published(db)
   const pending = db.all("song").filter((s) => eligible(s) && !ready.has(s.version))
   pending.sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0))
   for (const s of pending) {
     const old = jobs.get(s.id)
     if (old?.expires && old.expires > now) continue
-    if (old) db.del("parts:" + old.attempt)
+    if (old?.expires) {
+      db.del("parts:" + old.attempt)
+      if (old.attempts >= maxAttempts) db.put("opusJob", s.id, { ...old, expires: 0 })
+    }
     const attempts = old && old.version === s.version ? old.attempts : 0
     if (attempts >= maxAttempts) continue
     const v = db.get<Version>("version", s.version)
@@ -159,7 +213,7 @@ async function checkHeader(db: DB, file: Asset) {
 }
 
 export async function processOpus(
-  db: DB, req: Request, worker: string, leaseTime: number,
+  db: LibraryDB, req: Request, worker: string, leaseTime: number,
   key: string, attempt: string, op: string, file?: string, index?: string,
 ) {
   const leased = () => {
@@ -207,7 +261,7 @@ export async function processOpus(
     manifest[tier] = layout(p.opus[tier], slots, count, size)
   }
   await Promise.all(tiers.map((tier) => checkHeader(db, files[tier])))
-  return db.tx(() => {
+  const size = db.tx(() => {
     leased()
     check(!db.get("opusFiles", j.version), "Already published", 409)
     for (const tier of tiers) {
@@ -225,6 +279,8 @@ export async function processOpus(
     db.put("opusIndex", j.version, manifest)
     publish(db, files)
     cancelOpus(db, key)
-    return ok()
+    return { low: files.low.size, high: files.high.size, karaoke }
   })
+  db.opusSizes?.set(j.version, size)
+  return ok()
 }
