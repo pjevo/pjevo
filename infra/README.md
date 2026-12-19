@@ -83,6 +83,22 @@ make remote-worker
 
 The agent connects to `/processor/v2/events` for wakeups, also checks once per minute and claims one job at a time. Every download, progress report and output checks the worker ID and current attempt. The lease lasts two minutes and renews every 25 seconds. Each extra machine needs its own ID and independent random token in `PROCESSORS`. Rotate or revoke credentials by releasing the updated secret. The earlier `/processor/v1` gateway remains available separately with `make legacy-remote-worker`.
 
+### Hardware acceleration for a background Mac processor
+
+On Apple silicon, keep the LaunchAgent's `ProcessType` set to `Background` and set `PJEVO_ACCELERATOR`, `PJEVO_SINGER_DEVICE` and `PJEVO_WHISPER_DEVICE` to `auto`. This lets the separator and singer models use Core ML and Whisper use Metal, with CPU fallback. The explicit CPU settings in the integration tests are for those tests only.
+
+For an existing `com.pjevo.processor` background LaunchAgent, run the following from the repository root. The [configuration helper](mac_acceleration.py) updates only those three environment settings. Wait for the processor to finish its current job before reloading it. Interrupting a job can make it start over after its lease expires.
+
+```sh
+python3 infra/mac_acceleration.py
+domain="gui/$(id -u)"
+launchctl bootout "$domain/com.pjevo.processor"
+launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/com.pjevo.processor.plist"
+launchctl print "$domain/com.pjevo.processor" | grep -E 'PJEVO_(ACCELERATOR|SINGER_DEVICE|WHISPER_DEVICE) =>'
+```
+
+Check for three `auto` values. During a recording, the separator can cache both compiled models under `$PJEVO_MODELS/.pjevo-coreml`. The processor's standard error log reports `pjevo-device parts coreml` and `pjevo-device whisper mps` when those models run. Check for any subsequent CPU fallback messages.
+
 ### Processor audio providers
 
 Install the provider on a trusted processor before enabling processor delivery in its hosted manifest. The agent reads `~/.config/pjevo/acquisition.json` or `PJEVO_ACQUISITION_CONFIG` at startup. Keep this regular file owner-only (mode 0600) outside both source control and the hosted registry. Each key is a provider ID and each value is a fixed local argument list. For example, an operator might install the following configuration.
