@@ -415,6 +415,7 @@ export function remove(db: DB, s: Doc) {
   for (const play of db.all("active").filter((p) => p.song === s.id)) settle(db, play.id, false)
   db.sql.exec("DELETE FROM records WHERE scope='active' AND json_extract(value,'$.song')=?", s.id)
   db.sql.exec("DELETE FROM records WHERE scope LIKE 'personal:%' AND key=?", s.id)
+  db.clearPersonalLists()
   db.sql.exec(
     "DELETE FROM records WHERE scope IN ('reports','repair','votes') AND json_extract(value,'$.songId')=?",
     s.id,
@@ -445,6 +446,8 @@ export function decision(db: DB, r: Doc, approve: boolean) {
 // Only the reviewer gets account identities. Never send the user record,
 // which also contains preferences, credits and other private state.
 function requesters(db: DB, kind: "song" | "repair") {
+  const cached = db.requesterLists.get(kind)
+  if (cached) return cached
   const source = kind === "song"
     ? "SELECT key target, substr(scope,10) owner FROM records WHERE scope GLOB 'personal:*' AND json_extract(value,'$.requestedByMe')=1"
     : "SELECT DISTINCT json_extract(value,'$.job') target, json_extract(value,'$.user') owner FROM records WHERE scope='reports'"
@@ -453,12 +456,15 @@ function requesters(db: DB, kind: "song" | "repair") {
      FROM (${source}) JOIN records u ON u.scope='users' AND u.key=owner ORDER BY target,owner`,
   )
   const result = new Map<string, Doc[]>()
+  let count = 0
   for (const { target, owner, name } of rows) {
+    count++
     const key = String(target)
     const people = result.get(key) ?? []
     people.push({ id: owner, name })
     result.set(key, people)
   }
+  if (count <= 5000) db.requesterLists.set(kind, result)
   return result
 }
 // The shared catalog is not a request history. Return only eligible IDs

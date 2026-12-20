@@ -56,6 +56,34 @@ export class DB {
   // Most UI polls read the same library. Keep an in-memory copy while the
   // object is active. SQLite remains authoritative across hibernation.
   private songs?: Map<string, Doc>
+  // During an import the UI refreshes the queue and library up to twice a
+  // second. Reuse these lists within the single writer, with separate keys
+  // per account. Keep serialized values so callers never share mutable rows.
+  private lists = new Map<string, Map<string, string>>()
+  private listChars = 0
+  private readonly maxListChars = 6_000_000
+  // The reviewer view joins requesters with display names on each poll.
+  // Only its input tables can change the projection, including deletions.
+  readonly requesterLists = new Map<"song" | "repair", Map<string, Doc[]>>()
+  private changed(scope: string) {
+    if (scope === "users") this.requesterLists.clear()
+    if (scope === "reports") this.requesterLists.delete("repair")
+    if (scope.startsWith("personal:")) this.requesterLists.delete("song")
+  }
+  private dropList(scope: string) {
+    const list = this.lists.get(scope)
+    if (!list) return
+    for (const value of list.values()) this.listChars -= value.length
+    this.lists.delete(scope)
+  }
+  private trimLists() {
+    while (this.lists.size > 20 || this.listChars > this.maxListChars)
+      this.dropList(this.lists.keys().next().value!)
+  }
+  clearPersonalLists() {
+    for (const scope of this.lists.keys()) if (scope.startsWith("personal:")) this.dropList(scope)
+    this.requesterLists.clear()
+  }
   constructor(
     public storage: DurableObjectStorage,
     public env: Env,
@@ -82,6 +110,9 @@ export class DB {
       return this.storage.transactionSync(fn)
     } catch (e) {
       this.songs = undefined
+      this.requesterLists.clear()
+      this.lists.clear()
+      this.listChars = 0
       throw e
     }
   }
@@ -91,6 +122,23 @@ export class DB {
   }
   all<T = Doc>(scope: string): T[] {
     if (scope === "song" && this.songs) return [...this.songs.values()] as T[]
+    if (scope === "jobs" || scope === "music" || scope === "tracks" || scope.startsWith("personal:")) {
+      let list = this.lists.get(scope)
+      if (!list) {
+        list = new Map()
+        let chars = 0
+        for (const row of this.sql.exec("SELECT key,value FROM records WHERE scope=?", scope).toArray()) {
+          const value = String(row.value)
+          list.set(String(row.key), value)
+          chars += value.length
+        }
+        if (chars > this.maxListChars) return Array.from(list.values(), (value) => JSON.parse(value))
+        this.listChars += chars
+      } else this.lists.delete(scope)
+      this.lists.set(scope, list)
+      this.trimLists()
+      return Array.from(list.values(), (value) => JSON.parse(value))
+    }
     const rows = this.sql
       .exec("SELECT value FROM records WHERE scope=?", scope)
       .toArray()
@@ -102,13 +150,27 @@ export class DB {
     const data = JSON.stringify(v)
     check(enc.encode(data).length < 1800000, "Record too large", 413)
     this.sql.exec("INSERT OR REPLACE INTO records VALUES (?,?,?)", scope, key, data)
+    this.changed(scope)
     if (scope === "song") this.songs?.set(key, JSON.parse(data))
+    const list = this.lists.get(scope)
+    if (list) {
+      this.listChars += data.length - (list.get(key)?.length ?? 0)
+      list.set(key, data)
+      this.trimLists()
+    }
     return v
   }
   del(scope: string, key?: string) {
+    this.changed(scope)
     if (scope === "song" && this.songs) key === undefined ? this.songs.clear() : this.songs.delete(key)
     if (key === undefined) this.sql.exec("DELETE FROM records WHERE scope=?", scope)
     else this.sql.exec("DELETE FROM records WHERE scope=? AND key=?", scope, key)
+    if (key === undefined) this.dropList(scope)
+    else {
+      const list = this.lists.get(scope)
+      this.listChars -= list?.get(key)?.length ?? 0
+      list?.delete(key)
+    }
   }
   throttle(key: string, n: number, ms = 60000) {
     const now = Date.now()

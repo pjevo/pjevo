@@ -1,0 +1,157 @@
+import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
+import { DatabaseSync } from "node:sqlite"
+import test from "node:test"
+import { transformWithOxc } from "vite"
+
+// Node's type stripping cannot load the Worker classes' constructor properties.
+const source = await readFile(new URL("./state.ts", import.meta.url), "utf8")
+const { code } = await transformWithOxc(source, "state.ts")
+const { DB } = await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"))
+
+// Use SQLite for the queries and rollback. Only the Durable Object storage
+// interface is mocked so we can count reads without changing the Worker.
+function fixture(t) {
+  const sqlite = new DatabaseSync(":memory:")
+  t.after(() => sqlite.close())
+  const reads = []
+  const storage = {
+    sql: {
+      exec(query, ...args) {
+        if (/^SELECT\b/i.test(query)) reads.push(args[0])
+        const rows = sqlite.prepare(query).all(...args)
+        return { toArray: () => rows }
+      },
+    },
+    transactionSync(fn) {
+      sqlite.exec("BEGIN")
+      try {
+        const result = fn()
+        sqlite.exec("COMMIT")
+        return result
+      } catch (error) {
+        sqlite.exec("ROLLBACK")
+        throw error
+      }
+    },
+  }
+  return { db: new DB(storage, {}), reads }
+}
+
+test("Repeated library polls reuse lists and isolate nested data from callers", (t) => {
+  const { db, reads } = fixture(t)
+  const scopes = {
+    jobs: { id: "job", acquire: { provider: "studio" } },
+    music: { id: "song", data: { artists: [{ name: "Artist" }] } },
+    tracks: { release: "album", tracks: [{ title: "Recording" }] },
+    "personal:alice": { id: "song", liked: true },
+  }
+  for (const [scope, value] of Object.entries(scopes)) {
+    db.put(scope, value.id ?? value.release, structuredClone(value))
+    assert.deepEqual(db.all(scope), [value])
+  }
+  const polled = reads.length
+  for (let i = 0; i < 3; i++) {
+    db.all("jobs")[0].acquire.provider = "different"
+    db.all("music")[0].data.artists.pop()
+    db.all("tracks")[0].tracks[0].title = "Edited"
+    db.all("personal:alice").splice(0)
+    for (const [scope, value] of Object.entries(scopes)) assert.deepEqual(db.all(scope), [value])
+  }
+  assert.equal(reads.length, polled)
+})
+
+test("Cached lists reflect writes, key and scope deletion, and transaction rollback", (t) => {
+  const { db, reads } = fixture(t)
+  assert.deepEqual(db.all("tracks"), [])
+  const polled = reads.length
+  const row = { release: "album", tracks: ["First"] }
+  db.put("tracks", row.release, row)
+  row.tracks.push("Uncommitted")
+  assert.deepEqual(db.all("tracks"), [{ release: "album", tracks: ["First"] }])
+  db.tx(() => db.put("tracks", row.release, row))
+  assert.deepEqual(db.all("tracks"), [row])
+  db.put("tracks", "second", { release: "second", tracks: [] })
+  db.del("tracks", "second")
+  assert.deepEqual(db.all("tracks"), [row])
+  assert.equal(reads.length, polled)
+  assert.throws(() => db.tx(() => {
+    db.del("tracks")
+    db.put("tracks", "replacement", { release: "replacement" })
+    assert.deepEqual(db.all("tracks"), [{ release: "replacement" }])
+    throw new Error("cancel transaction")
+  }), /cancel transaction/)
+  assert.deepEqual(db.all("tracks"), [row])
+  db.del("tracks")
+  assert.deepEqual(db.all("tracks"), [])
+})
+
+test("Personal data stays isolated across accounts and libraries, including bulk song removal", (t) => {
+  const { db } = fixture(t)
+  const other = fixture(t).db
+  db.put("personal:alice", "song", { id: "song", liked: true })
+  db.put("personal:bob", "song", { id: "song", liked: false })
+  other.put("personal:alice", "song", { id: "song", plays: 4 })
+  assert.deepEqual(db.all("personal:alice"), [{ id: "song", liked: true }])
+  assert.deepEqual(db.all("personal:bob"), [{ id: "song", liked: false }])
+  assert.deepEqual(other.all("personal:alice"), [{ id: "song", plays: 4 }])
+  db.tx(() => {
+    db.sql.exec("DELETE FROM records WHERE scope LIKE 'personal:%' AND key=?", "song")
+    db.clearPersonalLists()
+  })
+  assert.deepEqual(db.all("personal:alice"), [])
+  assert.deepEqual(db.all("personal:bob"), [])
+  assert.deepEqual(other.all("personal:alice"), [{ id: "song", plays: 4 }])
+})
+
+test("Only the 20 most recently polled scopes stay warm, including empty lists", (t) => {
+  const { db, reads } = fixture(t)
+  for (let i = 0; i < 20; i++) db.all("personal:" + i)
+  db.all("personal:0")
+  db.all("personal:20")
+  db.all("personal:0")
+  assert.equal(reads.length, 21)
+  db.all("personal:1")
+  assert.equal(reads.length, 22)
+  assert.equal(reads.at(-1), "personal:1")
+})
+
+test("The six-million-character limit counts replacements once and can recover after a delete", (t) => {
+  const { db, reads } = fixture(t)
+  const title = "x".repeat(1_500_000)
+  db.all("music")
+  for (const id of ["a", "b", "c", "a"]) db.put("music", id, { id, title })
+  assert.equal(db.all("music").length, 3)
+  assert.equal(reads.length, 1)
+  db.put("music", "d", { id: "d", title })
+  assert.equal(db.all("music").length, 4)
+  assert.equal(reads.length, 2)
+  db.del("music", "a")
+  assert.equal(db.all("music").length, 3)
+  assert.equal(db.all("music").length, 3)
+  assert.equal(reads.length, 3)
+})
+
+test("Reviewer projections invalidate on membership, names, report changes and rollback", (t) => {
+  const { db } = fixture(t)
+  const warm = () => {
+    db.requesterLists.set("song", new Map())
+    db.requesterLists.set("repair", new Map())
+  }
+  warm()
+  db.put("personal:alice", "song", { requestedByMe: true })
+  assert.equal(db.requesterLists.has("song"), false)
+  db.del("reports", "report")
+  assert.equal(db.requesterLists.has("repair"), false)
+  warm()
+  db.put("users", "alice", { name: "New name" })
+  assert.equal(db.requesterLists.size, 0)
+  assert.throws(() => db.tx(() => {
+    warm()
+    throw new Error("cancel")
+  }), /cancel/)
+  assert.equal(db.requesterLists.size, 0)
+  warm()
+  db.clearPersonalLists()
+  assert.equal(db.requesterLists.size, 0)
+})
