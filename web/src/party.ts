@@ -20,6 +20,7 @@ export type Room = {
   mainAt?: number
   phase?: number
   stageTiming?: StageTiming
+  soundCheck?: { from: string; at: number }
   devices: { id: string; name: string }[]
   track: Track
   queue: string[]

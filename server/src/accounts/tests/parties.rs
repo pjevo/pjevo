@@ -1,3 +1,4 @@
+mod sound_check;
 mod timing;
 mod tv;
 

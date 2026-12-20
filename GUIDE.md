@@ -47,6 +47,10 @@ When a TV becomes the main stage, it opens a fullscreen lyrics view. Use your ph
 
 On your phone, open **Mix → Main stage** to adjust the TV without leaving fullscreen. Drag **Lyric delay** left if the words appear late or right if they appear early. The TV remembers the adjustment for that song. If the TV sounds late compared with your headphones, drag **Sound timing** left. That adjustment stays with the TV across songs. Both sliders allow up to 1.5 seconds in either direction. Tap the clock beside a slider to reset it.
 
+To match your phone to the TV automatically, pause the song and tap **Check sound** in **Mix** on your phone. Allow microphone access and keep the phone where you normally listen. Both devices play short tones, even if personal sound is off. The microphone needs to hear both outputs. If you use headphones, hold one earpiece near the microphone. The check takes about seven seconds and uses no credits. Audio is analyzed on the phone and discarded.
+
+The result updates only this phone’s **Party → Sound timing**. Tap **Undo** to restore the previous value. The setting lasts across songs and refreshes. Repeat the check if you change speakers, headphones or the main stage. If the tones are unclear, the old setting stays in place. Use HTTPS for microphone access, or adjust timing manually if your browser or headphones prevent a reliable check.
+
 The TV’s QR code expires after three minutes and works once. If the camera opens a browser outside your party, enter the party invite code on the phone first. The TV never needs a login or credits.
 
 To join as a regular device, scan the QR code on a party member’s screen, open their copied link or enter the eight-character code at [pjevo.com/join](https://pjevo.com/join). Choose **Join party** to confirm. Up to 12 devices can join, change the queue, control playback and choose **Make main** beside a device to move the stage.

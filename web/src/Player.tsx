@@ -109,6 +109,7 @@ import DeviceControls, { DeviceButton } from './DeviceControls'
 import PlaylistPicker from './PlaylistPicker'
 import { usePlaylists } from './usePlaylists'
 import PartyControls from './PartyControls'
+import { SoundCheck, useStageSoundCheck } from './SoundCheckPanel'
 import type { Party } from './useParty'
 import { pop } from './motion'
 import {
@@ -1262,6 +1263,7 @@ export default function Player(props: PlayerProps) {
   const presenting = tvStage.presenting && !props.layout
   const track = room?.track
   const main = !!room && room.main === party.self
+  useStageSoundCheck(engine, party)
   const [remote, setRemote] = useState(false)
   const [personal, setPersonal] = useState(false)
   const [localMix, setMix] = useState<Mix>(savedMix)
@@ -2801,6 +2803,7 @@ export default function Player(props: PlayerProps) {
               />
             </div>
           )}
+          {!main && <SoundCheck engine={engine} party={party} />}
         </div>
       )}
       {levelsPanel}

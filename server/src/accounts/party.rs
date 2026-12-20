@@ -70,6 +70,14 @@ enum Action {
         #[serde(flatten)]
         offsets: StageTiming,
     },
+    SoundCheck {
+        device: String,
+        track_revision: u32,
+        #[serde(default)]
+        cancel: bool,
+        #[serde(default, deserialize_with = "present")]
+        at: Option<i64>,
+    },
     Phase {
         track_revision: u32,
         phase: f64,
@@ -104,9 +112,11 @@ struct Receiver {
     receiver: String,
 }
 
-// Omission preserves the other fader. An explicit null is not a reset.
-fn millis<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<i16>, D::Error> {
-    i16::deserialize(d).map(Some)
+// Omission and explicit null have different meanings for optional edits.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -114,13 +124,13 @@ fn millis<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<
 struct StageTiming {
     #[serde(
         default,
-        deserialize_with = "millis",
+        deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
     sound_ms: Option<i16>,
     #[serde(
         default,
-        deserialize_with = "millis",
+        deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
     lyrics_ms: Option<i16>,
@@ -150,6 +160,14 @@ impl StageTiming {
     }
 }
 
+// The server only coordinates a common speaker time. The microphone
+// samples and the resulting correction stay on the requesting device.
+#[derive(Serialize, Deserialize)]
+struct SoundCheck {
+    from: String,
+    at: i64,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Room {
@@ -159,6 +177,8 @@ struct Room {
     phase: Option<f64>,
     #[serde(default, skip_serializing_if = "StageTiming::is_empty")]
     stage_timing: StageTiming,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound_check: Option<SoundCheck>,
     queue: Vec<String>,
     queue_revision: u32,
     mix: Mix,
@@ -574,6 +594,7 @@ fn update(
                     main_at: None,
                     phase: None,
                     stage_timing: StageTiming::default(),
+                    sound_check: None,
                     queue: queue.clone(),
                     queue_revision: 1,
                     mix: *mix,
@@ -604,6 +625,9 @@ fn update(
     };
     let mut reply = json!({"self":device});
     let mut changed = true;
+    if room.sound_check.as_ref().is_some_and(|s| s.at + 4500 <= at) {
+        room.sound_check = None;
+    }
     if matches!(action, Action::Join { .. } | Action::Resume { .. }) {
         check_capacity(c, code, &host, owner, device, at)?;
     }
@@ -659,6 +683,7 @@ fn update(
             )?;
             if main != *device {
                 room.stage_timing = StageTiming::default();
+                room.sound_check = None;
                 main.clone_from(device);
             }
             room.main_at = Some(at + 180);
@@ -679,7 +704,47 @@ fn update(
                 ));
             }
             check(offsets.lyrics_ms.is_none() || room.track.song.is_some())?;
+            let before = room.stage_timing.sound_ms;
             changed = room.stage_timing.merge(*offsets, *initialize)?;
+            if room.stage_timing.sound_ms != before {
+                room.sound_check = None;
+            }
+        }
+        Action::SoundCheck {
+            device: target,
+            track_revision,
+            cancel,
+            at: expected,
+        } => {
+            check(*cancel || expected.is_none())?;
+            // Unconditional cleanup is idempotent. Completing a measurement
+            // with its timestamp requires the exact check to still be live.
+            if *cancel && expected.is_none() && room.sound_check.is_none() {
+                changed = false;
+            } else {
+                fresh(*track_revision, room.track.revision)?;
+                if main != *target
+                    || device == main
+                    || room.track.playing
+                    || room.track.song.is_none()
+                {
+                    return Err(conflict());
+                }
+                match (&room.sound_check, *cancel) {
+                    (Some(s), true) if s.from == device && expected.is_none_or(|t| t == s.at) => {
+                        room.sound_check = None;
+                    }
+                    (None, false) => {
+                        // Keep invite codes out of the persistent rate limiter.
+                        limit(c, &format!("soundCheck:{}", digest(code)), 10, 60_000)?;
+                        room.sound_check = Some(SoundCheck {
+                            from: device.to_owned(),
+                            at: at + 2800,
+                        });
+                    }
+                    _ => return Err(conflict()),
+                }
+            }
         }
         Action::Phase {
             track_revision,
@@ -732,6 +797,7 @@ fn update(
                 check_credit(c, &host, at)?;
                 room.phase = None;
                 room.stage_timing.lyrics_ms = None;
+                room.sound_check = None;
                 room.track = Track {
                     song: Some(song.clone()),
                     playing: true,
@@ -759,6 +825,7 @@ fn update(
                 check_credit(c, &host, at)?;
             }
             room.phase = None;
+            room.sound_check = None;
             room.track.playing = *playing;
             room.track.position = *position;
             room.track.at = if *playing { at + 180 } else { at };

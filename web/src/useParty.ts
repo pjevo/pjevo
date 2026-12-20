@@ -451,6 +451,24 @@ export function useParty(
       return { action: 'transport', trackRevision: latest.track.revision, ...values }
     })
   }
+  // The stage and the requesting phone schedule the test from the same
+  // server timestamp. Closing that exact test confirms it is still valid.
+  async function soundCheck(at?: number) {
+    const s = current.current
+    if (!room || !s || s !== session || s.leaving || s.room.main === s.self) throw 409
+    const result = await call({
+      action: 'soundCheck', ...grant(s), device: room.main, trackRevision: room.track.revision,
+      ...(at === undefined ? {} : { cancel: true, at }),
+    }, s.clock, s.stop.signal)
+    publish(s, result.room)
+    if (s !== current.current || s.leaving || s.room.main !== room.main ||
+        s.room.track.revision !== room.track.revision ||
+        s.room.stageTiming?.soundMs !== room.stageTiming?.soundMs) throw 409
+    if (at !== undefined) return at
+    const check = s.room.soundCheck
+    if (!check || check.from !== s.self || check.at !== result.room.soundCheck?.at) throw 409
+    return check.at
+  }
   // Observations are disposable. A slow or stale one must never delay a
   // transport gesture or override a new stage's clock.
   function reportPhase(phase: number) {
@@ -508,7 +526,7 @@ export function useParty(
   return {
     player, room, past, self: session?.self, performanceId, connecting, offline,
     advance: main ? -soundMs : localAdvance,
-    stageTiming: { soundMs, lyricsMs }, adjustStage,
+    stageTiming: { soundMs, lyricsMs }, adjustStage, soundCheck,
     tvStage, dismissInvite: () => setInviting(false),
     adjust(ms: number) {
       if (main) return adjustStage('soundMs', -ms)

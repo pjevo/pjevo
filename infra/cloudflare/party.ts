@@ -28,12 +28,14 @@ type Room = {
   mainAt?: number
   phase?: number
   stageTiming?: { soundMs?: number; lyricsMs?: number }
+  soundCheck?: { from: string; at: number }
   queue: string[]
   queueRevision: number
   mix: number[]
   volume: number
   track: Track
   readonly host: string
+  readonly limitId: string
   paid: boolean
   performance: string
   members: Map<string, Device>
@@ -96,6 +98,7 @@ function adjustTiming(room: Room, device: Device, p: Doc) {
     if (!p.initialize || next[key] === undefined) next[key] = ms
   }
   if (next.soundMs === room.stageTiming?.soundMs && next.lyricsMs === room.stageTiming?.lyricsMs) return false
+  if (next.soundMs !== room.stageTiming?.soundMs) delete room.soundCheck
   room.stageTiming = next
   return true
 }
@@ -105,10 +108,12 @@ function changed(room: Room) {
 }
 function rosterChanged(room: Room) {
   const active = online(room)
+  if (room.soundCheck && !active.some((d) => d.id === room.soundCheck?.from)) delete room.soundCheck
   if (!active.some((d) => d.id === room.main)) {
     room.main = active[0]?.id ?? ""
     delete room.mainAt
     delete room.stageTiming
+    delete room.soundCheck
   }
   changed(room)
 }
@@ -116,7 +121,7 @@ function reply(
   room: Room, device: Device, now = Date.now(),
   membership?: { token: string; inactive?: boolean; needsTicket?: boolean },
 ) {
-  const { members, performance, host, paid, ...state } = room
+  const { members, performance, host, limitId, paid, ...state } = room
   const devices = online(room).map(({ id, name }) => ({ id, name }))
   return ok({ now, self: device.id, ...membership, room: { ...state, devices, isHost: device.user === host } })
 }
@@ -222,6 +227,7 @@ export class Parties {
     if (!room.members.size) return
     const now = Date.now()
     if (!liveRoom(room, now)) return this.close(room)
+    if (room.soundCheck && room.soundCheck.at + 4500 <= now) delete room.soundCheck
     let updated = false
     for (const [token, device] of room.members) {
       if (device.expires <= now) room.members.delete(token)
@@ -320,6 +326,7 @@ export class Parties {
       room = {
         code: invite,
         host: a.user.id,
+        limitId: id(), // Never put invite codes in persistent throttle buckets.
         paid: false,
         revision: 0,
         main: device.id,
@@ -405,9 +412,38 @@ export class Parties {
         return ok()
       case "main":
         check(online(room).some((d) => d.id === p.device))
-        if (room.main !== p.device) delete room.stageTiming
+        if (room.main !== p.device) {
+          delete room.stageTiming
+          delete room.soundCheck
+        }
         room.main = p.device
         room.mainAt = now + 180
+        break
+      case "soundCheck":
+        check(p.cancel === undefined || typeof p.cancel === "boolean")
+        if (p.at !== undefined) {
+          // A phone finishing a measurement must confirm the same check is still valid.
+          check(p.cancel && Number.isSafeInteger(p.at))
+          check(room.soundCheck?.at === p.at, "Sound check expired", 409)
+        }
+        if (p.cancel && !room.soundCheck) {
+          device.seen = now
+          return reply(room, device, now)
+        }
+        check(
+          p.device === room.main && device.id !== room.main && p.trackRevision === track.revision &&
+            track.song && !track.playing,
+          "Sound check needs the same paused song and main stage", 409,
+        )
+        if (p.cancel) {
+          check(room.soundCheck?.from === device.id, "Another device is checking sound", 409)
+          delete room.soundCheck
+        } else {
+          check(!room.soundCheck, "Sound check in progress", 409)
+          // A check only schedules the tones. Never change the transport or start a play.
+          this.db.throttle("party:soundCheck:" + room.limitId, 10)
+          room.soundCheck = { from: device.id, at: now + 2800 }
+        }
         break
       case "timing":
         if (!adjustTiming(room, device, p)) {
@@ -464,6 +500,7 @@ export class Parties {
       default:
         check(false)
     }
+    if (room.track !== track) delete room.soundCheck
     device.seen = now
     changed(room)
     return reply(room, device, now)

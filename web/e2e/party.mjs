@@ -1,6 +1,7 @@
 // Run from the repository root with a built server and web/dist.
 // Generated PCM, an isolated library, an anonymous TV and a second visitor.
 import assert from 'node:assert/strict'
+import { testSoundCheck } from './sound-check.mjs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -831,9 +832,14 @@ try {
   await lyricsOnly()
   assert.equal(await tv.evaluate(() => !!document.fullscreenElement), true)
   console.log('Remote TV timing, local isolation, per-song lyric delay and fullscreen resets passed')
+  await testSoundCheck(newPhone, tv)
+  await lyricsOnly()
+  assert.equal(await tv.evaluate(() => !!document.fullscreenElement), true)
+  assert.equal((await account(reopened)).balance.reserved, 0)
   await button(newPhone, 'Play').click()
+  await newPhone.waitForFunction(() => document.querySelector('.cp-sound-check button')?.disabled)
   for (const p of [reopened, newPhone]) await button(p, 'Pause').waitFor()
-  await tv.waitForFunction(() => window.starts.length && window.ctx.state === 'running')
+  await tv.waitForFunction(() => window.starts.some(s => s.duration) && window.ctx.state === 'running')
   await lyricsOnly()
   assert.equal(await tv.evaluate(() => window.fullscreenRequests), 1)
   assert.equal((await account(reopened)).balance.reserved, 1)

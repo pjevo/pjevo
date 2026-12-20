@@ -289,7 +289,95 @@ test("Party timing targets the active stage and song without moving playback or 
   assert.equal(restored.room.stageTiming, undefined)
 })
 
-test("An empty party can calibrate sound but needs a song for lyric delay", async (t) => {
+test("Party sound checks schedule one pair of tones on a paused track without spending credits", async (t) => {
+  const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
+  const tv = await browser(mf), phone = await browser(mf), guest = await browser(mf)
+  await register(tv)
+  const { song } = await partySong(mf, tv)
+  const at = partyClock(tv, phone, guest)
+  at(0)
+  const { room: { code, track }, self, token } = await tv.send("party", {
+    action: "create", name: "TV", song, playing: false, position: 2, queue: [song],
+    mix: [0, 100, 100, 100], volume: 0.75,
+  })
+  const joined = await phone.send("party", { action: "join", name: "Phone", code })
+  const other = await guest.send("party", { action: "join", name: "Guest", code })
+  const check = { code, action: "soundCheck", token: joined.token, device: self, trackRevision: track.revision }
+  const cancel = { ...check, cancel: true }
+  const balance = await tv.send("account/balance")
+  await guest.send("party", check, 404)
+  await tv.send("party", { ...check, token }, 409)
+  await phone.send("party", { ...check, device: other.self }, 409)
+  await phone.send("party", { ...check, trackRevision: 0 }, 409)
+  await phone.send("party", { ...check, cancel: "false" }, 400)
+  await phone.send("party", { ...check, at: 1 }, 400)
+  await phone.send("party", { ...cancel, at: null }, 400)
+  const watch = tv.send("party", { code, token, action: "watch", compact: true, revision: other.room.revision })
+  const { room, now } = await phone.send("party", { ...check, from: self })
+  const soundCheck = { from: joined.self, at: now + 2800 }
+  assert.equal(room.limitId, undefined)
+  assert.deepEqual(room, { ...other.room, revision: other.room.revision + 1, soundCheck })
+  assert.deepEqual((await watch).room, { ...room, isHost: true })
+  await guest.send("party", { ...cancel, token: other.token }, 409)
+  await guest.send("party", { ...check, token: other.token }, 409)
+  await phone.send("party", check, 409)
+  await phone.send("party", { ...cancel, at: soundCheck.at - 1 }, 409)
+  const stopped = await phone.send("party", { ...cancel, at: soundCheck.at })
+  assert.deepEqual(stopped.room, { ...other.room, revision: room.revision + 1 })
+  await phone.send("party", { ...cancel, at: soundCheck.at }, 409)
+  assert.deepEqual((await phone.send("party", cancel)).room, stopped.room)
+  await phone.send("party", check)
+  at(7.299)
+  await phone.send("party", check, 409)
+  at(7.3)
+  assert.equal((await tv.send("party", { code, token, action: "resume" })).room.soundCheck, undefined)
+  await phone.send("party", { ...cancel, at: soundCheck.at }, 409)
+  // Only successful starts count against the room-wide limit, even across callers.
+  for (let i = 2; i < 10; i++) {
+    await phone.send("party", check)
+    await phone.send("party", cancel)
+  }
+  await guest.send("party", { ...check, token: other.token }, 429)
+  assert.deepEqual(await tv.send("account/balance"), balance)
+  assert.deepEqual(await phone.send("account/balance"), phone.guest.balance)
+})
+
+test("Party sound checks stop when the stage, output timing, track or requester changes", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const tv = await browser(mf), phone = await browser(mf)
+  await register(tv)
+  const { song } = await partySong(mf, tv)
+  const { room: { code, track }, self, token } = await tv.send("party", {
+    action: "create", name: "TV", song, playing: false, position: 2, queue: [],
+    mix: [0, 100, 100, 100], volume: 0.75,
+  })
+  const joined = await phone.send("party", { action: "join", name: "Phone", code })
+  const check = { code, token: joined.token, action: "soundCheck", device: self, trackRevision: track.revision }
+  const edit = { code, token, action: "timing", device: self, generation: track.generation }
+  const started = await phone.send("party", check)
+  const lyrics = await tv.send("party", { ...edit, lyricsMs: -100 })
+  assert.deepEqual(lyrics.room.soundCheck, started.room.soundCheck)
+  assert.equal((await tv.send("party", { ...edit, soundMs: 200 })).room.soundCheck, undefined)
+  await phone.send("party", check)
+  const handoff = await tv.send("party", { code, token, action: "main", device: joined.self })
+  assert.equal(handoff.room.soundCheck, undefined)
+  await tv.send("party", { ...check, token, device: joined.self })
+  await phone.send("party", { code, token: joined.token, action: "leave" })
+  const restored = await tv.send("party", { code, token, action: "resume" })
+  assert.equal(restored.room.main, self)
+  assert.equal(restored.room.soundCheck, undefined)
+  const again = await phone.send("party", { action: "join", name: "Phone", code })
+  await phone.send("party", { ...check, token: again.token })
+  await phone.send("party", { code, token: again.token, action: "leave" })
+  assert.equal((await tv.send("party", { code, token, action: "resume" })).room.soundCheck, undefined)
+  const guest = await phone.send("party", { action: "join", name: "Guest", code })
+  await phone.send("party", { ...check, token: guest.token })
+  const play = await tv.send("party", { code, token, action: "transport", trackRevision: track.revision, position: 2, playing: true })
+  assert.equal(play.room.soundCheck, undefined)
+  await phone.send("party", { ...check, token: guest.token, trackRevision: play.room.track.revision }, 409)
+})
+
+test("An empty party can calibrate sound but needs a song for lyric delay or test tones", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const host = await browser(mf)
   const { room, token, self } = await host.send("party", {
@@ -297,6 +385,8 @@ test("An empty party can calibrate sound but needs a song for lyric delay", asyn
     mix: [0, 100, 100, 100], volume: 0.75,
   })
   const edit = { action: "timing", code: room.code, token, device: self, generation: room.track.generation }
+  const phone = await host.send("party", { action: "join", name: "Phone", code: room.code })
+  await host.send("party", { ...edit, action: "soundCheck", token: phone.token, trackRevision: room.track.revision }, 409)
   await host.send("party", { ...edit, lyricsMs: 0 }, 400)
   const calibrated = await host.send("party", { ...edit, soundMs: 1500, initialize: true })
   assert.deepEqual(calibrated.room.stageTiming, { soundMs: 1500 })

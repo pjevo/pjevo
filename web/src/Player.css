@@ -1707,3 +1707,30 @@
   transform: translateX(13px);
   background: #191c18;
 }
+.cp-sound-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 9px;
+  padding: 3px 0;
+  color: #ffffffbd;
+  line-height: 1.35;
+  font-size: 12px;
+}
+.cp-sound-check span {
+  flex: 1 1 118px;
+}
+.cp-sound-check button {
+  min-height: 38px;
+  padding-inline: 10px;
+  gap: 6px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 720;
+  background: var(--wash);
+  color: var(--active);
+}
+.cp-sound-check[data-listening] button {
+  color: #151519;
+  background: var(--active);
+}
