@@ -46,6 +46,7 @@ for (const provider of [undefined, "https://catalog.example.org:8443"]) {
       const asset = await mf.dispatchFetch(origin + "/assets/" + file)
       const csp = asset.headers.get("content-security-policy")
       assert.equal(csp.includes("'wasm-unsafe-eval'"), decoder)
+      assert.equal(asset.headers.get("cache-control")?.includes("immutable") ?? false, decoder)
       assert.equal(csp.includes("'unsafe-eval'"), false)
     }
     assert.equal((await mf.dispatchFetch(origin + "/asset.js", { headers: external })).status, 403)

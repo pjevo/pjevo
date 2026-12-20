@@ -58,6 +58,8 @@ async function staticAsset(req: Request, env: Env, remote?: string) {
   // Only the dedicated decoder worker may compile its bundled WebAssembly.
   const decoder = /^\/assets\/opusWorker-[\w-]+\.js$/.test(new URL(req.url).pathname)
     && /^(text|application)\/javascript\b/i.test(response.headers.get("Content-Type") ?? "")
+  if (decoder && asset.ok)
+    response.headers.set("Cache-Control", "public, max-age=31536000, immutable")
   response.headers.set("X-Content-Type-Options", "nosniff")
   response.headers.set("X-Frame-Options", "DENY")
   response.headers.set("Referrer-Policy", "no-referrer")

@@ -5,6 +5,7 @@ import path from 'node:path'
 // decoder worker may compile WebAssembly.
 export async function checkDecoder(page, root, force) {
   await page.addInitScript((forced) => {
+    if (forced === true) Object.defineProperty(AbortSignal, 'any', { value: undefined })
     window.decoderStats = { workers: 0, native: [], fallback: [], reviews: 0 }
     const stats = window.decoderStats
     const fetch = window.fetch

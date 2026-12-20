@@ -216,7 +216,11 @@ export class OpusStream {
     const deadline = ahead > 0 ? Math.min(ahead, span) : span
     const tier = this.quality(slots, needed, deadline)
     const controller = new AbortController()
-    const batch = AbortSignal.any([signal, controller.signal])
+    // Older WebKit builds that need the software decoder can also lack
+    // AbortSignal.any. Forward cancellation only while this batch is live.
+    const batch = controller.signal
+    const cancel = () => controller.abort(signal.reason)
+    signal.addEventListener('abort', cancel, { once: true })
     const started = performance.now()
     try {
       const loaded = await Promise.all(needed.map((request) => this.part(tier, request, batch)))
@@ -232,6 +236,8 @@ export class OpusStream {
     } catch (error) {
       controller.abort()
       throw error
+    } finally {
+      signal.removeEventListener('abort', cancel)
     }
     return sections.get(last)!
   }
