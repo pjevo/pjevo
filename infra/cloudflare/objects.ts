@@ -1,4 +1,4 @@
-import { DB, check, id, ok, Problem } from "./state.ts"
+import { DB, check, hash, id, ok, Problem } from "./state.ts"
 
 export type Chunk = { key: string; size: number; digest: string }
 export type Asset = { parts: Chunk[]; size: number; type: string }
@@ -58,6 +58,25 @@ export async function store(db: DB, stream: ReadableStream<Uint8Array>, size: nu
   const [obj] = await Promise.all([db.env.LIBRARY.put(key, fixed.readable), stream.pipeTo(fixed.writable)])
   check(obj && obj.size === size, "Incomplete provider audio", 502)
   return { size, type, parts: [{ key, size, digest: "" }] }
+}
+// Called only after checking the session and song visibility. R2 keys are
+// immutable, including on migrated covers without a per-part digest.
+export async function coverDownload(db: DB, file: Asset, req: Request) {
+  const etag = '"' + (await hash(JSON.stringify([file.type, file.size, file.parts]))) + '"'
+  return revalidate(db, file, req, etag, "Cookie")
+}
+export function revalidate(db: DB, file: Asset, req: Request, etag: string, vary: string) {
+  const cached = req.headers.get("If-None-Match")?.split(",").some((value) => {
+    const tag = value.trim()
+    return tag === "*" || tag === etag || tag === "W/" + etag
+  })
+  const response = cached ? new Response(null, { status: 304 }) : download(db, file, req)
+  if (response.ok || response.status === 304) {
+    response.headers.set("Cache-Control", "private, no-cache, must-revalidate")
+    response.headers.set("Vary", vary)
+    response.headers.set("ETag", etag)
+  }
+  return response
 }
 export function download(db: DB, file: Asset, req: Request) {
   const { size, type } = file

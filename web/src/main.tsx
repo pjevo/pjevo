@@ -64,6 +64,7 @@ import Requests, {
 } from './Requests'
 import { LibraryCredits, MusicContext, MusicPage, MusicResults } from './MusicLibrary'
 import { musicIndex } from './musicIndex'
+import { fetchLibrary, idleRefreshMs, repairing, type LibrarySnapshot } from './libraryPoll'
 import { artists, pageRoute, playlistRoute, resolveModal, urlFor } from './navigation'
 import { PlaylistContext, usePlaylistStore } from './usePlaylists'
 import { PlaylistDialog, PlaylistLinks, PlaylistPage } from './PlaylistLibrary'
@@ -145,6 +146,7 @@ export function Cover({ item }: { item: { title: string; cover: string | null } 
     <img
       className="art"
       src={item.cover}
+      loading="lazy"
       crossOrigin={catalogImageCors(item.cover)}
       alt=""
       referrerPolicy="no-referrer"
@@ -323,38 +325,30 @@ function App({layout}: {layout?: LibraryLayout}) {
   const sponsored = room?.isHost === false && !!account()
   const queue = room?.queue ?? localQueue.queue
   const snapshot = () => room?.queue ?? localQueue.snapshot()
-  async function refresh() {
+  const lastLibrary = useRef<LibrarySnapshot | undefined>(undefined)
+  const receivedAt = useRef(0)
+  const refreshing = useRef(false)
+  function refresh() {
+    return refreshLibrary()
+  }
+  async function refreshLibrary(previous?: LibrarySnapshot) {
     const i = ++fetchNo.current
     const before = localQueue.snapshot()
+    refreshing.current = true
     try {
-      const library = api<Song[]>('songs')
-      const [items, health, overview] = await Promise.all([
-        library,
-        api<{
-          offline: boolean
-          hosted?: boolean
-          provider?: Provider
-          astra?: boolean
-          queuePriority?: boolean
-          playlists?: boolean
-          musicBrainz?: boolean
-        }>('health'),
-        // Only single-user desktop mode uses the entire library as its history.
-        account()
-          ? api<RequestHistory>('requests')
-          : Promise.all([library, api<Repair[]>('repairs').catch(() => [])]).then(([songs, jobs]) => ({
-              songs: songs.map((s) => s.id),
-              repairs: Array.isArray(jobs) ? jobs : [],
-            })),
-      ])
+      const result = await fetchLibrary(previous)
       if (i === fetchNo.current) {
+        const { items, health, overview } = result
         localQueue.restore(before, items, health.queuePriority === true)
-        setPlaylistSupport(health.playlists === true)
-        const provider = configureProvider(providerFromHealth(health))
-        setHosted(health.hosted === true)
-        setMusicBrainz(health.musicBrainz === true)
-        setCatalog(provider)
-        setAstra(!health.offline && health.astra !== false)
+        if (health !== previous?.health) {
+          setPlaylistSupport(health.playlists === true)
+          setHosted(health.hosted === true)
+          setMusicBrainz(health.musicBrainz === true)
+          setCatalog(configureProvider(providerFromHealth(health)))
+          setAstra(!health.offline && health.astra !== false)
+        }
+        lastLibrary.current = result
+        receivedAt.current = performance.now()
         setSongs(items)
         setRequestHistory(overview)
         setOffline(false)
@@ -362,9 +356,12 @@ function App({layout}: {layout?: LibraryLayout}) {
       }
     } catch {
       if (i === fetchNo.current) {
+        lastLibrary.current = undefined
         localQueue.disconnect()
         setOffline(true)
       }
+    } finally {
+      if (i === fetchNo.current) refreshing.current = false
     }
   }
   useEffect(() => {
@@ -465,22 +462,35 @@ function App({layout}: {layout?: LibraryLayout}) {
   }
   const lists = useMemo(() => requestLists(songs, requestHistory), [songs, requestHistory])
   const pendingCount = lists.active.length
-  const processing =
-    requests.some((s) => s.status === 'processing') ||
-    repairs.some((j) => ['queued', 'processing'].includes(j.status))
+  const processing = requests.some((s) => s.status === 'processing') || repairing(repairs)
   const showTransfer =
     (page === 'Requests' || /^https?:/.test(q)) &&
     requests.some((s) => s.status === 'processing' && !s.retry && s.stage === 'Retrieving audio')
-  const refreshMs = showTransfer ? 450 : processing ? 1200 : 12000
+  const [hidden, setHidden] = useState(document.hidden)
   useEffect(() => {
+    const changed = () => setHidden(document.hidden)
+    document.addEventListener('visibilitychange', changed)
+    return () => document.removeEventListener('visibilitychange', changed)
+  }, [])
+  // Keep the play queue current for background audio and parties. Other
+  // hidden tabs only need to detect completion and refunds, then can sleep.
+  const background = hosted && !!account() && hidden && !playing && !room
+  const refreshMs = background ? (processing ? idleRefreshMs : 0)
+    : showTransfer ? 450 : processing ? 1200 : idleRefreshMs
+  useEffect(() => {
+    if (!refreshMs) return
     // Don't let a slower response get overtaken by an endless stream of polls.
     let stopped = false
     let timer: number
     async function poll() {
-      await refresh()
+      if (!refreshing.current) await refreshLibrary(lastLibrary.current)
       if (!stopped) timer = window.setTimeout(poll, refreshMs)
     }
-    void poll()
+    // A speed change normally follows a successful poll. Avoid immediately
+    // fetching the same library again. Resume promptly on foregrounding.
+    if (lastLibrary.current?.health.hosted && lastLibrary.current.owner)
+      timer = window.setTimeout(poll, Math.max(0, receivedAt.current + refreshMs - performance.now()))
+    else void poll()
     return () => {
       stopped = true
       window.clearTimeout(timer)

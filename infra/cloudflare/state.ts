@@ -52,6 +52,11 @@ export async function body(req: Request, max?: number): Promise<Doc> {
   check(obj && typeof obj === "object" && !Array.isArray(obj))
   return obj
 }
+// Only cache scopes written through put/del. The two bulk cleanup paths
+// explicitly drop affected lists. Never cache sessions or playback grants.
+const cachedLists = new Set([
+  "jobs", "music", "tracks", "queue", "worker", "speed", "repair", "holds", "opusJob", "instrumentalScan",
+])
 export class DB {
   // Most UI polls read the same library. Keep an in-memory copy while the
   // object is active. SQLite remains authoritative across hibernation.
@@ -80,8 +85,9 @@ export class DB {
     while (this.lists.size > 20 || this.listChars > this.maxListChars)
       this.dropList(this.lists.keys().next().value!)
   }
-  clearPersonalLists() {
+  clearSongDependents() {
     for (const scope of this.lists.keys()) if (scope.startsWith("personal:")) this.dropList(scope)
+    this.dropList("repair")
     this.requesterLists.clear()
   }
   constructor(
@@ -117,12 +123,20 @@ export class DB {
     }
   }
   get<T = Doc>(scope: string, key: string): T | undefined {
+    // A warm list is complete, including misses. A lease check or a credit
+    // update may mutate its result before put, so always return a fresh copy.
+    if (scope === "song" && this.songs) return structuredClone(this.songs.get(key)) as T | undefined
+    const list = this.lists.get(scope)
+    if (list) {
+      const value = list.get(key)
+      return value === undefined ? undefined : JSON.parse(value)
+    }
     const row = this.sql.exec("SELECT value FROM records WHERE scope=? AND key=?", scope, key).toArray()[0]
     return row ? JSON.parse(String(row.value)) : undefined
   }
   all<T = Doc>(scope: string): T[] {
     if (scope === "song" && this.songs) return [...this.songs.values()] as T[]
-    if (scope === "jobs" || scope === "music" || scope === "tracks" || scope.startsWith("personal:")) {
+    if (cachedLists.has(scope) || scope.startsWith("personal:")) {
       let list = this.lists.get(scope)
       if (!list) {
         list = new Map()
@@ -149,8 +163,15 @@ export class DB {
   put<T>(scope: string, key: string, v: T) {
     const data = JSON.stringify(v)
     check(enc.encode(data).length < 1800000, "Record too large", 413)
+    // A preference save or credit change must not force another reviewer
+    // join across all requests. Only compare when a projection is warm.
+    const keepRequesters =
+      (scope === "users" && this.requesterLists.size > 0 &&
+        this.get(scope, key)?.name === (v as User).name) ||
+      (scope.startsWith("personal:") && this.requesterLists.has("song") &&
+        this.get(scope, key)?.requestedByMe === (v as Doc).requestedByMe)
     this.sql.exec("INSERT OR REPLACE INTO records VALUES (?,?,?)", scope, key, data)
-    this.changed(scope)
+    if (!keepRequesters) this.changed(scope)
     if (scope === "song") this.songs?.set(key, JSON.parse(data))
     const list = this.lists.get(scope)
     if (list) {
@@ -218,6 +239,7 @@ export class DB {
       )
       this.sql.exec("DELETE FROM records WHERE scope='events' AND CAST(value AS INTEGER)<?", now - 86400000)
       this.sql.exec("DELETE FROM records WHERE scope='queue' AND json_extract(value,'$.at')<?", now - 86400000)
+      this.dropList("queue")
     }
     const keys = this.sql
       .exec("SELECT key FROM garbage WHERE expires<=? LIMIT 128", Date.now())

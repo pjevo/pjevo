@@ -2,7 +2,7 @@ import { clearMusic, withMusic } from "./musicbrainz.ts"
 import { type Doc, type Actor, DB, admin, check, id, valid, lines, ok, text, song } from "./state.ts"
 import type { Parties } from "./party.ts"
 import { allowsPlayback, settle, reserveRequest, settleRequest, reward } from "./wallet.ts"
-import { type Asset, type Files, download, keys, publish } from "./objects.ts"
+import { type Asset, type Files, coverDownload, download, keys, publish, revalidate } from "./objects.ts"
 import { type Catalog, artistNames, external, musicText } from "./catalog.ts"
 import { cancelOpus, opusAsset, opusDetails, removeOpus } from "./opus.ts"
 
@@ -38,7 +38,10 @@ export function publishVersion(db: DB, s: Doc, v: Version) {
   // Lyric edits and successful corrections always supersede a prior detection.
   if (v.lyrics.length || v.lyricsEdited || v.singers?.segments?.length) delete v.instrumental
   db.del("instrumentalScan", s.id)
-  if (s.version !== v.id) cancelOpus(db, s.id)
+  if (s.version !== v.id) {
+    cancelOpus(db, s.id)
+    db.del("clock", "opusIdle")
+  }
   db.put("version", v.id, v)
   publish(db, v.files)
   Object.assign(s, {
@@ -125,7 +128,7 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string, part
   if (path === "cover") {
     const file = db.get<Asset>("cover", s.id)
     check(file, "Missing artwork", 404)
-    return download(db, file, req)
+    return coverDownload(db, file, req)
   }
   const pack = /^([0-9a-f]{32})-([0-9a-f]{32})-(low|high)\.opus$/.exec(path)
   const m = pack || /^([0-9a-f]{32})-(original|lead|backing|instrumental|harmony|doubles)\.flac$/.exec(path)
@@ -158,18 +161,7 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string, part
   // The path includes the immutable version and stem or pack generation. Revalidate each reuse
   // after checking the current play, even if the previous play was authorized.
   if (review || !req.headers.has("Range")) return download(db, file, req)
-  const etag = '"' + path + '"'
-  const cached = req.headers.get("If-None-Match")?.split(",").some((value) => {
-    const tag = value.trim()
-    return tag === "*" || tag === etag || tag === "W/" + etag
-  })
-  const response = cached ? new Response(null, { status: 304 }) : download(db, file, req)
-  if (response.status === 206 || response.status === 304) {
-    response.headers.set("Cache-Control", "private, no-cache, must-revalidate")
-    response.headers.set("Vary", "Cookie, X-Pjevo-Review")
-    response.headers.set("ETag", etag)
-  }
-  return response
+  return revalidate(db, file, req, '"' + path + '"', "Cookie, X-Pjevo-Review")
 }
 export function playlist(db: DB, a: Actor, method: string, key: string, p: Doc) {
   const scope = "lists:" + a.user.id
@@ -415,11 +407,11 @@ export function remove(db: DB, s: Doc) {
   for (const play of db.all("active").filter((p) => p.song === s.id)) settle(db, play.id, false)
   db.sql.exec("DELETE FROM records WHERE scope='active' AND json_extract(value,'$.song')=?", s.id)
   db.sql.exec("DELETE FROM records WHERE scope LIKE 'personal:%' AND key=?", s.id)
-  db.clearPersonalLists()
   db.sql.exec(
     "DELETE FROM records WHERE scope IN ('reports','repair','votes') AND json_extract(value,'$.songId')=?",
     s.id,
   )
+  db.clearSongDependents()
   for (const row of db.sql.exec("SELECT scope,key,value FROM records WHERE scope LIKE 'lists:%'").toArray()) {
     const p = JSON.parse(String(row.value))
     if (p.songIds.includes(s.id))
@@ -449,7 +441,7 @@ function requesters(db: DB, kind: "song" | "repair") {
   const cached = db.requesterLists.get(kind)
   if (cached) return cached
   const source = kind === "song"
-    ? "SELECT key target, substr(scope,10) owner FROM records WHERE scope GLOB 'personal:*' AND json_extract(value,'$.requestedByMe')=1"
+    ? "SELECT key target, substr(scope,10) owner FROM records INDEXED BY requesters_by_song WHERE scope GLOB 'personal:*' AND json_extract(value,'$.requestedByMe')=1"
     : "SELECT DISTINCT json_extract(value,'$.job') target, json_extract(value,'$.user') owner FROM records WHERE scope='reports'"
   const rows = db.sql.exec(
     `SELECT target, owner, json_extract(u.value,'$.name') name
@@ -497,7 +489,8 @@ export function visibleRepairs(db: DB, a: Actor, songId?: string) {
   const rows = db.sql.exec(
     `SELECT r.value job, json_group_array(DISTINCT json_extract(i.value,'$.reason')) reasons,
             min(json_extract(i.value,'$.position')) position
-     FROM records i JOIN records r ON r.scope='repair' AND r.key=json_extract(i.value,'$.job')
+     FROM records i INDEXED BY reports_by_user
+     JOIN records r ON r.scope='repair' AND r.key=json_extract(i.value,'$.job')
      WHERE i.scope='reports' AND json_extract(i.value,'$.user')=?1
        AND (?2 IS NULL OR json_extract(i.value,'$.songId')=?2)
      GROUP BY r.key ORDER BY json_extract(r.value,'$.createdAt') DESC`,

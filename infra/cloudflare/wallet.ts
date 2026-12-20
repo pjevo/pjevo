@@ -42,8 +42,14 @@ function reserve(db: DB, owner: string, key: string, cost: number, title: string
 // The first hold uses the job ID. Other holds share its prefix and can
 // settle independently even after the first requester leaves.
 function requestHolds(db: DB, job: string) {
+  // Separate primary-key seeks. An OR with GLOB scans every active hold.
+  // The range covers exactly the job's ":" prefix (binary text ordering).
   return db.sql
-    .exec("SELECT value FROM records WHERE scope='holds' AND (key=? OR key GLOB ?)", job, job + ":*")
+    .exec(
+      `SELECT value FROM records WHERE scope='holds' AND key=?
+       UNION ALL SELECT value FROM records WHERE scope='holds' AND key>=? AND key<?`,
+      job, job + ":", job + ";",
+    )
     .toArray()
     .map((row) => JSON.parse(String(row.value)) as Hold)
     .filter((h) => h.reason === "request")

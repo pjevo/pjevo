@@ -24,7 +24,7 @@ function fixture(t) {
       exec(query, ...args) {
         if (/^SELECT\b/i.test(query)) reads.push(args[0])
         const rows = sqlite.prepare(query).all(...args)
-        return { toArray: () => rows }
+        return { toArray: () => rows, one: () => rows[0] }
       },
     },
     transactionSync(fn) {
@@ -116,16 +116,21 @@ test("Personal data stays isolated across accounts and libraries, including bulk
   const other = fixture(t).db
   db.put("personal:alice", "song", { id: "song", liked: true })
   db.put("personal:bob", "song", { id: "song", liked: false })
+  db.put("repair", "job", { id: "job", songId: "song" })
+  assert.equal(db.all("repair").length, 1)
   other.put("personal:alice", "song", { id: "song", plays: 4 })
   assert.deepEqual(db.all("personal:alice"), [{ id: "song", liked: true }])
   assert.deepEqual(db.all("personal:bob"), [{ id: "song", liked: false }])
   assert.deepEqual(other.all("personal:alice"), [{ id: "song", plays: 4 }])
   db.tx(() => {
     db.sql.exec("DELETE FROM records WHERE scope LIKE 'personal:%' AND key=?", "song")
-    db.clearPersonalLists()
+    db.sql.exec("DELETE FROM records WHERE scope='repair' AND json_extract(value,'$.songId')=?", "song")
+    db.clearSongDependents()
   })
   assert.deepEqual(db.all("personal:alice"), [])
   assert.deepEqual(db.all("personal:bob"), [])
+  assert.deepEqual(db.all("repair"), [])
+  assert.equal(db.get("repair", "job"), undefined)
   assert.deepEqual(other.all("personal:alice"), [{ id: "song", plays: 4 }])
 })
 
@@ -177,6 +182,55 @@ test("Reviewer projections invalidate on membership, names, report changes and r
   }), /cancel/)
   assert.equal(db.requesterLists.size, 0)
   warm()
-  db.clearPersonalLists()
+  db.clearSongDependents()
+  assert.equal(db.requesterLists.size, 0)
+})
+
+test("Warm key reads are detached and track leases, holds, deletion and rollback", (t) => {
+  const { db, reads } = fixture(t)
+  for (const scope of ["song", "jobs", "holds", "opusJob", "instrumentalScan", "speed", "worker", "queue"]) {
+    const row = { id: "a", nested: { n: 1 } }
+    db.put(scope, "a", row)
+    db.all(scope)
+    const before = reads.length
+    const edited = db.get(scope, "a")
+    edited.nested.n++
+    assert.deepEqual(db.get(scope, "a"), row)
+    assert.equal(db.get(scope, "missing"), undefined)
+    db.put(scope, "a", edited)
+    assert.equal(db.get(scope, "a").nested.n, 2)
+    assert.throws(() => db.tx(() => {
+      db.del(scope, "a")
+      assert.equal(db.get(scope, "a"), undefined)
+      throw new Error("cancel")
+    }), /cancel/)
+    assert.equal(reads.length, before)
+    assert.deepEqual(db.get(scope, "a"), edited)
+  }
+})
+
+test("Housekeeping evicts stale queue entries without dropping recent ones", async (t) => {
+  const { db } = fixture(t)
+  db.put("queue", "a", { at: 1, ids: ["one"] })
+  const current = db.put("queue", "b", { at: Date.now(), ids: ["two"] })
+  assert.equal(db.all("queue").length, 2)
+  await db.clean()
+  assert.deepEqual(db.all("queue"), [current])
+  assert.equal(db.get("queue", "a"), undefined)
+})
+
+test("Unrelated profile, wallet and listening changes preserve reviewer projections", (t) => {
+  const { db } = fixture(t)
+  db.put("users", "a", { name: "Singer" })
+  db.put("personal:a", "song", { requestedByMe: true })
+  db.requesterLists.set("song", new Map())
+  db.requesterLists.set("repair", new Map())
+  db.put("users", "a", { name: "Singer", preferences: { queue: "[]" }, monthly: 99 })
+  db.put("personal:a", "song", { requestedByMe: true, plays: 1 })
+  assert.equal(db.requesterLists.size, 2)
+  db.put("personal:a", "song", { requestedByMe: false })
+  assert.equal(db.requesterLists.has("song"), false)
+  assert.equal(db.requesterLists.has("repair"), true)
+  db.put("users", "a", { name: "Updated" })
   assert.equal(db.requesterLists.size, 0)
 })

@@ -63,6 +63,7 @@ export function opusAsset(db: DB, version: string, generation: string, tier: str
 export function removeOpus(db: LibraryDB, version: string) {
   // Invalidate instead of mutating the cache inside the song deletion transaction.
   db.opusSizes = undefined
+  db.del("clock", "opusIdle")
   const packs = db.get<Packs>("opusFiles", version)
   if (packs) db.retire(keys(packs.files))
   db.del("opusFiles", version)
@@ -152,8 +153,17 @@ export function claimOpus(db: DB, worker: string, now: number, leaseTime: number
   // model job. Bound the total number of concurrent encodes per processor.
   const active = [...jobs.values()].filter((j) => j.worker === worker && j.expires > now)
   if (active.length >= (background ? 2 : 1)) return
+  // The processor can wake a cold object every minute. Remember only a
+  // completely drained backlog. New versions invalidate this in the same
+  // transaction, and a deployment or periodic check forces a fresh scan.
+  if (!jobs.size) {
+    const idle = db.get("clock", "opusIdle")
+    if (idle && idle.revision === db.env.PJEVO_REVISION && idle.until > now) return
+  }
   const ready = published(db)
   const pending = db.all("song").filter((s) => eligible(s) && !ready.has(s.version))
+  if (!pending.length && !jobs.size)
+    db.put("clock", "opusIdle", { revision: db.env.PJEVO_REVISION, until: now + 15 * 60000 })
   pending.sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0))
   for (const s of pending) {
     const old = jobs.get(s.id)

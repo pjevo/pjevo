@@ -876,6 +876,29 @@ test("Only capable processors can backfill Opus, with atomic publication and pri
   assert.equal((await opusStatus(mf)).total, 0)
 })
 
+test("A drained Opus backlog wakes immediately for new publications and replacements after restart", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  const idle = async () => assert.equal((await json(processor(mf, "claim", capable))).idle, true)
+  await idle()
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
+  await idle()
+  const track = await completeTrack(mf, a, "New", { instrumental: false })
+  const first = await json(processor(mf, "opus/claim", capable))
+  assert.equal(first.id, track.id)
+  const base = opusBase(first)
+  await json(processor(mf, base + "finish", await putPacks(mf, base)))
+  await idle()
+  await mf.reconfigure({})
+  await idle()
+  await a.send("songs/" + track.id, { lyrics: [{ start: 1, end: 3, text: "Updated" }] }, 200, "PATCH")
+  const next = await json(processor(mf, "claim", capable))
+  assert.equal(next.id, track.id)
+  assert.equal(next.opus, 1)
+  assert.notEqual(next.attempt, first.attempt)
+})
+
 test("Explicit Opus backfills run beside foreground jobs with bounded concurrency", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const a = await browser(mf)
@@ -961,6 +984,49 @@ test("Opus retries are bounded, follow split stems and cannot publish across a v
   await json(processor(mf, fresh + "finish", await putPacks(mf, fresh, [...slots, ...extra])))
   assert.deepEqual((await a.send(path)).opus.low.doubles, payload.opus.low.doubles)
   assert.equal((await opusStatus(mf)).ready, 1)
+})
+
+test("Cover revalidation checks session and private song access before reuse", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf), other = await browser(mf)
+  await register(a)
+  const { token } = await a.send("import", {})
+  await put(mf, "/api/import/" + token + "/file/0", a.headers, Buffer.from("song"))
+  await put(mf, "/api/import/" + token + "/cover/0", a.headers, Buffer.from("cover"))
+  const song = await a.send("import/" + token + "/finish", {
+    title: "Test", size: 4, coverType: "image/png", coverSize: 5,
+  })
+  const cover = (headers = {}, method = "GET") =>
+    mf.dispatchFetch(origin + song.cover, { method, headers: { ...a.headers, ...headers } })
+  const cold = await cover()
+  assert.equal(cold.status, 200)
+  assert.equal(await cold.text(), "cover")
+  const etag = cold.headers.get("ETag")
+  assert.match(etag, /^"[a-f0-9]{64}"$/)
+  const cached = { "If-None-Match": etag }
+  const hit = await cover({ "If-None-Match": '"old", W/' + etag })
+  assert.equal(hit.status, 304)
+  assert.equal(await hit.text(), "")
+  for (const response of [cold, hit]) {
+    assert.equal(response.headers.get("ETag"), etag)
+    assert.equal(response.headers.get("Vary"), "Cookie")
+    assert.equal(response.headers.get("Cache-Control"), "private, no-cache, must-revalidate")
+  }
+  const head = await cover({}, "HEAD")
+  assert.equal(head.status, 200)
+  assert.equal(head.headers.get("Content-Length"), "5")
+  assert.equal(head.headers.get("ETag"), etag)
+  assert.equal(await head.text(), "")
+  assert.equal((await cover(cached, "HEAD")).status, 304)
+  const partial = await cover({ "If-None-Match": '"old"', Range: "bytes=1-3" })
+  assert.equal(partial.status, 206)
+  assert.equal(partial.headers.get("Content-Range"), "bytes 1-3/5")
+  assert.equal(await partial.text(), "ove")
+  assert.equal((await cover({ Range: "bytes=5-" })).status, 416)
+  assert.equal((await cover({ ...other.headers, ...cached })).status, 404)
+  const revoked = { ...a.headers, ...cached }
+  await a.send("account/security", { action: "logout" })
+  assert.equal((await cover(revoked)).status, 401)
 })
 
 test("Chunked upload, lease isolation, commit, media ranges, credits and repair", async (t) => {

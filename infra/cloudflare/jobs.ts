@@ -40,10 +40,11 @@ function progress(db: DB, j: Doc, patch: Doc) {
   db.put(scope, key, { ...old, ...patch })
 }
 function sorted(db: DB) {
-  const jobs = db.all("jobs"),
-    pending = new Set(jobs.filter((j) => !j.repair).map((j) => j.songId))
+  const jobs = db.all("jobs")
+  if (jobs.length < 2) return jobs
+  const pending = new Set(jobs.filter((j) => !j.repair).map((j) => j.songId))
   const rank = new Map<string, number>()
-  for (const queue of db.all("queue")) {
+  for (const queue of pending.size ? db.all("queue") : []) {
     if (queue.at < Date.now() - 120000) continue
     let pos = 0
     for (const key of queue.ids) if (pending.has(key)) rank.set(key, Math.min(pos++, rank.get(key) ?? Infinity))
@@ -72,15 +73,19 @@ export function listing(db: DB, owner: string, admin: boolean) {
     .map((s) => summary(s, personal.get(s.id), admin) as Doc)
   const map = new Map(items.map((s) => [s.id, s]))
   const jobs = sorted(db)
+  // Only for the reviewer display. Cancellation itself always checks the
+  // current membership inside the transaction, even for an old browser tab.
+  const people = admin && db.requesterLists.get("song")
+  const shared = (key: string) => people ? (people.get(key)?.length ?? 0) > 1 : sharedRequest(db, key)
   const canCancel = (s: Doc, j?: Doc) =>
-    waitingForProcessing(s, j) && (!!s.requestedByMe || (admin && !sharedRequest(db, s.id)))
+    waitingForProcessing(s, j) && (!!s.requestedByMe || (admin && !shared(s.id)))
   for (const s of items)
     if (s.status === "requested" && (admin || s.requestedByMe))
       s.canCancel = canCancel(s)
-  const rates = db.all("speed")
+  const rates = jobs.length ? db.all("speed") : []
   const rate = rates.length ? rates.reduce((sum, r) => sum + r.ratio, 0) / rates.length : 0.6
   const lanes = Array.from(
-    { length: Math.max(1, db.all("worker").filter((w) => w.at > Date.now() - 90000).length) },
+    { length: jobs.length ? Math.max(1, db.all("worker").filter((w) => w.at > Date.now() - 90000).length) : 0 },
     () => 0,
   )
   // Estimate against the entire workload, but number only visible jobs.

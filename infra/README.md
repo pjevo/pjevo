@@ -33,6 +33,14 @@ The Terraform tests use a mock provider. The cloud tests use the bundled Worker 
 
 For an optional Chromium check, install Playwright separately with its browser, set `PLAYWRIGHT` to its absolute module path and run `(cd infra/cloudflare && node --test ui-smoke.mjs)` after building. It uses the web bundle, a virtual passkey and local API dispatch to verify registration and chunked import. Static page requests stay local.
 
+### Track Library usage
+
+After `make cloud-build`, run `(cd infra/cloudflare && node --test readCosts.test.mjs listCache.test.mjs)` for SQLite read counts and cache invalidation checks. The local fixture counts rows on consumed SQL cursors, including rows filtered out by SQLite. It covers warm queue polls and a processor waking the object after a restart. Run `node --test web/test/libraryPoll.test.mjs` to check the hosted polling cadence.
+
+In Cloudflare Analytics, filter both `durableObjectsPeriodicGroups` and `durableObjectsInvocationsAdaptiveGroups` to the `pjevo_Library` namespace. Compare sums of rows read, rows written and requests over the same complete UTC intervals. Separate deployments, active backfills, idle periods and outages. Worker log counts can identify frequent routes but do not attribute individual SQLite reads.
+
+SQLite is authoritative. Use `DB.put` and `DB.del` for cached scopes and invalidate affected lists after any bulk SQL change. Publish new recording versions through `publishVersion` to invalidate the drained Opus backlog marker immediately. The marker also expires after 15 minutes and is ignored across revisions. Checks for live sessions and playback grants run on each protected media request, including conditional requests.
+
 ## Production settings
 
 Only [Production](../.github/workflows/production.yml) releases the application. Each push to main checks out the triggering SHA, runs the mock Terraform plans and tests the actual production bundle before reading deployment credentials. The job checks that main is still current. Production runs serialize without interrupting an apply. A manual run on main also releases the latest commit, for example after a credential change. Re-run a failed job to retry the same release. Revert on main to roll back code. Database and bucket contents are independent of code rollback.
