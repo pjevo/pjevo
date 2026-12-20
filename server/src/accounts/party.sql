@@ -1,9 +1,10 @@
 -- The orchestrator owns one SQLite connection. Temporary tables let a room
 -- change and its playback grants commit together, without saving invitations.
 CREATE TEMP TABLE party_rooms(
- code TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0, main TEXT, body TEXT NOT NULL);
+ code TEXT PRIMARY KEY, host TEXT NOT NULL, lease TEXT UNIQUE,
+ revision INTEGER NOT NULL DEFAULT 0, main TEXT, body TEXT NOT NULL);
 CREATE TEMP TABLE party_devices(
- id TEXT PRIMARY KEY, code TEXT NOT NULL REFERENCES party_rooms, session TEXT NOT NULL,
+ id TEXT PRIMARY KEY, code TEXT NOT NULL REFERENCES party_rooms ON DELETE CASCADE, session TEXT NOT NULL,
  token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, touched INTEGER NOT NULL);
 CREATE INDEX temp.devices_by_room ON party_devices(code);
 CREATE INDEX temp.devices_by_time ON party_devices(touched);
@@ -24,6 +25,9 @@ END;
 CREATE TEMP TRIGGER expire_party_tickets AFTER UPDATE OF closed ON credit_reservations
  WHEN NEW.kind='play' AND NEW.session IS NULL AND NEW.closed=1 BEGIN
  DELETE FROM party_turns WHERE lease=NEW.id;
+ -- A paid performance survives a gap between devices. A released hold
+ -- needs a new reservation if playback resumes.
+ UPDATE party_rooms SET lease=NULL WHERE lease=NEW.id AND NEW.state!='spent';
 END;
 CREATE TEMP TRIGGER disconnect_party AFTER DELETE ON sessions BEGIN
  DELETE FROM party_devices WHERE session=OLD.id;
@@ -32,5 +36,9 @@ CREATE TEMP TRIGGER remove_party_device AFTER DELETE ON party_devices BEGIN
  UPDATE party_rooms SET revision=revision+1, main=CASE WHEN main=OLD.id THEN
     (SELECT id FROM party_devices WHERE code=OLD.code ORDER BY rowid LIMIT 1)
     ELSE main END WHERE code=OLD.code;
- DELETE FROM party_rooms WHERE code=OLD.code AND main IS NULL;
+ -- Never let other accounts keep spending after the last host device
+ -- leaves. In the account-free desktop mode all devices are local.
+ DELETE FROM party_rooms WHERE code=OLD.code AND (main IS NULL OR (host!='' AND NOT EXISTS(
+    SELECT 1 FROM party_devices d JOIN sessions s ON s.id=d.session
+    WHERE d.code=OLD.code AND s.owner=party_rooms.host)));
 END;

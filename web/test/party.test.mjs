@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PartyClock, partyStart, positionAt, queueEdit } from '../src/party.ts'
+import { monitorLead, PartyClock, partyStart, positionAt, queueEdit, StageSync } from '../src/party.ts'
 
 test('party clock uses the fastest midpoint and ages out old estimates', () => {
   const clock = new PartyClock()
@@ -30,6 +30,49 @@ test('late arrivals and refills skip elapsed audio without delaying anyone else'
     assert.equal(wait, 0.025)
     assert.equal(offset, positionAt(track, now + 1000 * (latency + wait)))
   }
+})
+
+test('stage timing can only report a difference, even after a clock jump', () => {
+  const stage = new StageSync()
+  const reports = []
+  for (let i = 0; i < 50; i++) {
+    const change = stage.measure(i < 10 ? -0.02 : 2, 0, monitorLead, true, i * 500)
+    if (!change) continue
+    assert.deepEqual(Object.keys(change), ['report'])
+    reports.push(change.report)
+  }
+  assert.equal(reports[0], -0.08)
+  assert.equal(reports.at(-1), 1.94)
+  assert.ok(reports.length < 15)
+})
+
+test('a late follower includes the actual stage clock and its output path on each new song', () => {
+  for (const [phase, latency, position] of [[-0.09, 0.1, 0], [0.03, 0.22, 38], [0, -0.05, 0]]) {
+    const track = { position, playing: true, at: 10000 }
+    const { offset, wait } = partyStart(track, 12000, latency + monitorLead, phase)
+    assert.ok(Math.abs(offset - wait - latency - monitorLead - position - phase - 2) < 1e-8)
+  }
+})
+
+test('followers smoothly track different audio clocks without repeatedly seeking', () => {
+  const sync = new StageSync()
+  let delay = monitorLead
+  for (let i = 0; i < 600; i++) {
+    const stage = i < 90 ? 0 : -0.025
+    const clock = monitorLead + i * 0.00005
+    const jitter = i % 53 === 12 ? 0.3 : Math.sin(i) * 0.002
+    const action = sync.measure(clock + jitter, stage, delay, false, i * 500)
+    if (action) {
+      assert.deepEqual(Object.keys(action), ['delay'])
+      assert.ok(Math.abs(action.delay - delay) < 0.00401)
+      delay = action.delay
+    }
+    if (i < 90 || i > 110) assert.ok(Math.abs(clock - stage - delay) < 0.006)
+  }
+  // Only a sustained interruption outside the available buffer needs a join.
+  const actions = Array.from({ length: 5 }, (_, i) =>
+    sync.measure(-2, 0, delay, false, 310000 + i * 500))
+  assert.equal(actions.filter((a) => a?.rejoin).length, 1)
 })
 
 test('concurrent queue additions, reorders and removals preserve other edits', () => {

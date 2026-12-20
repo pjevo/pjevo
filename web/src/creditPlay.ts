@@ -16,7 +16,8 @@ function save() {
 function transmit(p: Turn, action: string, previous?: string) {
   const payload = { ...p, action, previous, elapsed: Math.floor(p.elapsed) }
   const job = tail.then(async () => {
-    const result = await accountCall<Wallet>('playback', payload, true)
+    const result = await accountCall<Wallet>('playback', payload, true,
+      p.party ? 'The party host is out of credits.' : undefined)
     if (turn === p) renewed = Date.now()
     wallet(result)
   })

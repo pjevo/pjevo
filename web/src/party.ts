@@ -12,9 +12,11 @@ export type Track = {
 }
 export type Room = {
   code: string
+  isHost: boolean
   revision: number
   main: string
   mainAt?: number
+  phase?: number
   devices: { id: string; name: string }[]
   track: Track
   queue: string[]
@@ -36,15 +38,60 @@ export class PartyClock {
   now = (instant = performance.now()) => instant + this.samples[0].offset
 }
 
-export function positionAt(track: Track, now: number) {
-  return track.position + (track.playing ? Math.max(0, now - track.at) / 1000 : 0)
+export function positionAt(track: Track, now: number, phase = 0) {
+  return track.position + (track.playing ? Math.max(0, (now - track.at) / 1000 + phase) : 0)
 }
 
 // Schedule the sample for when it should reach the speakers. After a slow
 // decode or a late join, skip the elapsed audio instead of delaying the room.
-export function partyStart(track: Track, now: number, latency: number) {
-  const wait = Math.max(0.025, (track.at - now) / 1000 - latency)
-  return { wait, offset: positionAt(track, now + 1000 * (latency + wait)) }
+export function partyStart(track: Track, now: number, latency: number, phase = 0) {
+  const wait = Math.max(0.025, (track.at - now) / 1000 - phase - latency)
+  return { wait, offset: positionAt(track, now + 1000 * (latency + wait), phase) }
+}
+
+// Schedule the monitor slightly ahead, then return that time to the audio
+// path. A single delay after the mix lets all stems move together without
+// stopping sources, retiming chunks or adding latency to the downbeat.
+export const monitorLead = 0.06
+export const monitorRange = 0.18
+
+// Compare the local audio clock to the unmodified transport command. A
+// median rejects an occasional late timer or quantized currentTime reading.
+export class StageSync {
+  private samples: number[] = []
+  private lastReport = -Infinity
+  private outside = 0
+
+  measure(rawPhase: number, stagePhase: number, delay: number, main: boolean, now: number) {
+    this.samples.push(rawPhase)
+    if (this.samples.length > 5) this.samples.shift()
+    const ordered = [...this.samples].sort((a, b) => a - b)
+    const phase = ordered[Math.floor(ordered.length / 2)]
+    const error = phase - delay - stagePhase
+    if (main) {
+      // The stage only reports observations. No correction ever flows
+      // back to its transport, even on a large clock discrepancy.
+      if (Math.abs(error) < 0.005 || now - this.lastReport < 2000) return
+      this.lastReport = now
+      return { report: Math.round((phase - delay) * 1000) / 1000 }
+    }
+    const target = phase - stagePhase
+    const excess = Math.max(-target, target - monitorRange)
+    this.outside = excess > 0.015 ? this.outside + 1 : 0
+    // A suspended tab can miss whole seconds. A new scheduled join is
+    // reserved for a sustained gap outside the monitor's adjustment range.
+    if (this.outside >= 3) {
+      this.outside = 0
+      this.samples = []
+      return { rejoin: true }
+    }
+    if (Math.abs(error) < 0.003 || this.samples.length < 3) return
+    // At two observations per second, limit ordinary drift correction to
+    // 0.4% and converge gently as the clocks approach one another.
+    const step = Math.abs(error) > 0.025 ? 0.004 : 0.002
+    const next = delay + Math.max(-step, Math.min(step, error / 3))
+    return { delay: Math.max(0, Math.min(monitorRange, next)) }
+  }
 }
 
 // Apply the user's edit to the latest revision. In particular a simultaneous

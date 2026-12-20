@@ -100,6 +100,7 @@ pub(super) async fn finish(State(app): State<App>, Json(data): Json<Value>) -> R
     let mut c = app.conn.lock().unwrap();
     let tx = c.transaction()?;
     me.live(&tx)?;
+    party::wake(&app, &tx, &me.id)?;
     let mut recovery = vec![];
     match state {
         Challenge::Register(state) => {
@@ -166,6 +167,7 @@ pub(super) async fn recover(State(app): State<App>, Json(p): Json<Recovery>) -> 
     limit(&c, &format!("recover:{}", me.ip), 12, 900_000)?;
     let tx = c.transaction()?;
     me.live(&tx)?;
+    party::wake(&app, &tx, &me.id)?;
     let id = tx
         .query_row(
             "DELETE FROM recovery_codes WHERE digest=? RETURNING owner",
@@ -208,6 +210,7 @@ pub(super) async fn security(State(app): State<App>, Json(p): Json<Action>) -> R
         }
         "revoke" => {
             let session = p.id.ok_or_else(unauthorized)?;
+            party::wake(&app, &tx, &me.id)?;
             if session == me.session
                 || tx.execute(
                     "DELETE FROM sessions WHERE owner=? AND id=?",
@@ -219,6 +222,7 @@ pub(super) async fn security(State(app): State<App>, Json(p): Json<Action>) -> R
             ledger::close(&tx, &session)?;
         }
         "logout" | "delete" => {
+            party::wake(&app, &tx, &me.id)?;
             ledger::close(&tx, &me.session)?;
             tx.execute("DELETE FROM sessions WHERE id=?", [&me.session])?;
             if p.action == "delete" {

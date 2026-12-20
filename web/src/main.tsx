@@ -320,6 +320,7 @@ function App({layout}: {layout?: LibraryLayout}) {
   }
   const party = useParty(localQueue.snapshot, (song) => showSong(song, true), notify)
   const { room } = party
+  const sponsored = room?.isHost === false && !!account()
   const queue = room?.queue ?? localQueue.queue
   const snapshot = () => room?.queue ?? localQueue.snapshot()
   async function refresh() {
@@ -704,7 +705,9 @@ function App({layout}: {layout?: LibraryLayout}) {
     setNotification(undefined)
   }
   function play(s: Song, show = true, replay = false, order = snapshot()) {
-    if (!readyToPlay()) return
+    // The party server checks the starter's balance, even for a guest TV
+    // with an empty wallet or an independent performance on another device.
+    if (!room && !readyToPlay()) return
     if (
       !room &&
       pastIndex === undefined &&
@@ -716,7 +719,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     startSong(s, show, replay ? order : order.filter((id) => id !== s.id), null)
   }
   function playPast(s: Song, turn: number) {
-    if (!readyToPlay()) return
+    if (!room && !readyToPlay()) return
     if (past[turn]?.id !== s.id) return
     if (room) return startSong(s, expanded, snapshot(), null)
     // Keep the entire sequence in place. Only the first jump needs to
@@ -734,17 +737,13 @@ function App({layout}: {layout?: LibraryLayout}) {
   }
   function next() {
     if (!ready.length) return
-    if (room && !readyToPlay()) {
-      if (room.track.playing) party.transport(false, 0)
-      return
-    }
     if (!room && pastIndex !== undefined && pastIndex + 1 < past.length)
       return playPast(past[pastIndex + 1], pastIndex + 1)
     const song = playable ?? ready[(ready.indexOf(active!) + 1) % ready.length]
     play(song, expanded)
   }
   function prev() {
-    if (!readyToPlay()) return
+    if (!room && !readyToPlay()) return
     if (!active) return
     if (!room && pastIndex !== undefined) {
       const turn = Math.max(0, pastIndex - 1)
@@ -801,6 +800,11 @@ function App({layout}: {layout?: LibraryLayout}) {
     if (existing?.status === 'processing') {
       enqueue(existing)
       return
+    }
+    if (sponsored) {
+      const message = 'Ask the host to prepare new songs for the party.'
+      if (fromQueue) return message
+      return notify(message)
     }
     // A discovery provider supplies metadata only. Selecting or cancelling a
     // file creates no pending row and consumes no credits until import succeeds.
@@ -1080,7 +1084,7 @@ function App({layout}: {layout?: LibraryLayout}) {
               !canJoin &&
               found?.status !== 'processing' &&
               found?.status !== 'ready' &&
-              price('')}
+              !sponsored && price('')}
           </span>
         </button>
       </div>
@@ -1540,7 +1544,8 @@ function App({layout}: {layout?: LibraryLayout}) {
     modal?.type === 'queue' ? (
       <Queue
         key={chartKey}
-        localOnly={localOnly}
+        sponsored={sponsored}
+        localOnly={localOnly || sponsored}
         view={route.queue!}
         changeView={(view) => navigate({ ...route, queue: view }, 'replace')}
         active={active}
@@ -1570,6 +1575,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     ) : (
       modal && (
         <Dialogs
+          sponsored={sponsored}
           requesters={modal.type === 'details' ? requestedBy(modal.song) : undefined}
           musicBrainz={musicBrainz}
           astra={astra}

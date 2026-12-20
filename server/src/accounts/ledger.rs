@@ -51,12 +51,19 @@ pub(super) fn balance(c: &Connection, owner: &str, at: i64) -> Result<Value> {
 }
 
 // Called only inside the same write transaction as the play or acquisition.
-fn reserve(c: &Connection, me: &User, kind: &str, id: &str, song: &str) -> Result<()> {
+fn reserve(
+    c: &Connection,
+    owner: &str,
+    session: Option<&str>,
+    kind: &str,
+    id: &str,
+    song: &str,
+) -> Result<()> {
     let at = now();
-    let b = balance(c, &me.id, at)?;
+    let b = balance(c, owner, at)?;
     // Keep the normal playback lease, history and request ownership. A
     // reviewer reserves zero from every bucket, even with an empty wallet.
-    let cost = if me.reviewer() {
+    let cost = if b["unlimited"] == true {
         0
     } else if kind == "play" {
         1
@@ -76,7 +83,7 @@ fn reserve(c: &Connection, me: &User, kind: &str, id: &str, song: &str) -> Resul
     let monthly = cost.min(b["monthly"].as_i64().unwrap());
     let earned = (cost - monthly).min(b["earned"].as_i64().unwrap());
     c.execute("INSERT INTO credit_reservations(id,owner,kind,song,created,touched,session,period,monthly,earned,purchased)
-        VALUES(?1,?2,?3,?4,?5,?5,?6,?7,?8,?9,?10)",params![id,me.id,kind,song,at,me.session,b["period"].as_str(),monthly,earned,cost-monthly-earned])?;
+        VALUES(?1,?2,?3,?4,?5,?5,?6,?7,?8,?9,?10)",params![id,owner,kind,song,at,session,b["period"].as_str(),monthly,earned,cost-monthly-earned])?;
     Ok(())
 }
 
@@ -89,12 +96,15 @@ pub fn request(c: &Connection, song: &str) -> Result<()> {
             return Ok(());
         }
         limit(c, &format!("request:{}", me.id), 30, 60_000)?;
-        reserve(c, &me, "request", &uid(), song)?;
+        reserve(c, &me.id, Some(&me.session), "request", &uid(), song)?;
     }
     Ok(())
 }
 
 pub(super) fn close(c: &Connection, session: &str) -> rusqlite::Result<usize> {
+    // On guest sign-in, return any unused party credit before transferring
+    // earned rewards to the member. A guest has only this one session.
+    c.execute("DELETE FROM party_devices WHERE session=?", [session])?;
     c.execute("UPDATE credit_reservations SET closed=1,state=CASE state WHEN 'held' THEN 'released' ELSE state END
         WHERE kind='play' AND session=? AND closed=0",[session])
 }
@@ -112,7 +122,7 @@ pub(super) struct Play {
 pub(super) async fn playback(State(app): State<App>, Json(p): Json<Play>) -> Result<Json<Value>> {
     let me = user()?;
     let mut c = app.conn.lock().unwrap();
-    party::expire(&c, now())?;
+    party::expire(&app, &c, now())?;
     let tx = c.transaction()?;
     me.live(&tx)?;
     let value = event(&tx, &me, p)?;
@@ -131,24 +141,24 @@ pub(super) fn event(c: &Connection, me: &User, mut p: Play) -> Result<Value> {
     if let Some(grant) = p.party.take() {
         return grant.play(c, me, p);
     }
-    record(c, me, &p, false)
+    record(c, &me.id, Some(&me.session), &p)?;
+    balance(c, &me.id, now())
 }
 
-// Party reservations belong to an account, with a separate session-bound
-// ticket for each device. Only the validated ticket path can use one.
-pub(super) fn record(c: &Connection, me: &User, p: &Play, shared: bool) -> Result<Value> {
+// A party pays from its creator's account. No device receives the creator's
+// session or the right to replace an independent play on that account.
+pub(super) fn record(c: &Connection, owner: &str, session: Option<&str>, p: &Play) -> Result<()> {
     let at = now();
-    let session = (!shared).then_some(&me.session);
     let existing: Option<(String, bool, i64)> = c
         .query_row(
             "SELECT state,closed,elapsed FROM credit_reservations
         WHERE id=? AND song=? AND owner=? AND session IS ? AND kind='play'",
-            params![p.id, p.song, me.id, session],
+            params![p.id, p.song, owner, session],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     // Removing the last party ticket closes the shared reservation.
-    let finish = !shared && matches!(p.action.as_str(), "end" | "cancel");
+    let finish = session.is_some() && matches!(p.action.as_str(), "end" | "cancel");
     let conflict = || {
         ApiError(
             StatusCode::CONFLICT,
@@ -158,9 +168,15 @@ pub(super) fn record(c: &Connection, me: &User, p: &Play, shared: bool) -> Resul
     if let Some((state, closed, elapsed)) = existing {
         if closed {
             if finish {
-                return Ok(json!({"closed":true}));
+                return Ok(());
             }
-            return Err(conflict());
+            // Only a live room can retain the server-side ID of its paid
+            // performance. Reattaching after the last ticket was dropped
+            // must still respect the one-player limit.
+            if session.is_some() || p.action != "start" || state != "spent" {
+                return Err(conflict());
+            }
+            claim_player(c, owner, None, p, at)?;
         }
         let elapsed = elapsed.max(p.elapsed);
         // A complete short track also costs a credit. Seeking to the
@@ -179,7 +195,7 @@ pub(super) fn record(c: &Connection, me: &User, p: &Play, shared: bool) -> Resul
             c.execute(
                 "INSERT INTO personal_songs(owner,song,played,plays) VALUES(?,?,?,1)
                 ON CONFLICT(owner,song) DO UPDATE SET played=excluded.played,plays=plays+1",
-                params![me.id, p.song, at],
+                params![owner, p.song, at],
             )?;
         }
         c.execute(
@@ -199,7 +215,7 @@ pub(super) fn record(c: &Connection, me: &User, p: &Play, shared: bool) -> Resul
             ],
         )?;
     } else {
-        if shared || p.action != "start" {
+        if p.action != "start" {
             return Err(conflict());
         }
         if !c
@@ -210,44 +226,63 @@ pub(super) fn record(c: &Connection, me: &User, p: &Play, shared: bool) -> Resul
         {
             return Err(ApiError::bad("Song is not ready"));
         }
-        // Only a tab holding the previous play ID can immediately switch.
-        c.execute("UPDATE credit_reservations SET closed=1,state=CASE state WHEN 'held' THEN 'released' ELSE state END
-            WHERE owner=? AND kind='play' AND closed=0 AND (touched<? OR (session=? AND id=?))",
-            params![me.id,at.saturating_sub(45_000),me.session,p.previous])?;
-        if c.prepare_cached(
-            "SELECT 1 FROM credit_reservations WHERE owner=? AND kind='play' AND closed=0",
-        )?
-        .exists([&me.id])?
-        {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Another player is active. Stop it or wait 45 seconds.".into(),
-            ));
-        }
-        limit(c, &format!("play:{}", me.id), 20, 60_000)?;
-        reserve(c, me, "play", &p.id, &p.song)?;
+        claim_player(c, owner, session, p, at)?;
+        limit(c, &format!("play:{owner}"), 20, 60_000)?;
+        reserve(c, owner, session, "play", &p.id, &p.song)?;
     }
-    balance(c, &me.id, at)
+    Ok(())
+}
+
+fn claim_player(
+    c: &Connection,
+    owner: &str,
+    session: Option<&str>,
+    p: &Play,
+    at: i64,
+) -> Result<()> {
+    // Only a solo tab holding its previous play ID can immediately switch.
+    c.execute("UPDATE credit_reservations SET closed=1,state=CASE state WHEN 'held' THEN 'released' ELSE state END
+            WHERE owner=? AND kind='play' AND closed=0 AND (touched<? OR (session=? AND id=?))",
+            params![owner,at.saturating_sub(45_000),session,p.previous])?;
+    if c.prepare_cached(
+        "SELECT 1 FROM credit_reservations WHERE owner=? AND kind='play' AND closed=0",
+    )?
+    .exists([owner])?
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Another player is active. Stop it or wait 45 seconds.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn authorize(c: &Connection, song: &str, play: Option<&str>) -> Result<()> {
+    let at = now();
     if let Some(me) = current()
         && !c
             .prepare_cached(
-                "SELECT 1 FROM credit_reservations WHERE owner=?2 AND song=?4
-        AND kind='play' AND closed=0 AND touched>=?5 AND (
-           (id=?1 AND session=?3) OR
-           (session IS NULL AND id IN (
-              SELECT t.lease FROM party_turns t JOIN party_devices d ON d.id=t.device
-              WHERE t.ticket=?1 AND d.session=?3 AND t.touched>=?5 AND d.touched>?6)))",
+                "SELECT 1 FROM credit_reservations WHERE id=?1 AND owner=?2 AND session=?3
+                 AND song=?4 AND kind='play' AND closed=0 AND touched>=?5
+                 UNION ALL
+                 SELECT 1 FROM party_turns t JOIN party_devices d ON d.id=t.device
+                 JOIN sessions s ON s.id=d.session
+                 JOIN party_rooms r ON r.code=d.code AND r.lease=t.lease
+                 JOIN credit_reservations p ON p.id=t.lease AND p.owner=r.host
+                 WHERE t.ticket=?1 AND s.owner=?2 AND d.session=?3 AND s.expires>?7
+                 AND t.touched>=?5 AND d.touched>?6
+                 AND p.song=?4 AND p.session IS NULL AND p.kind='play' AND p.closed=0 AND p.touched>=?5
+                 AND EXISTS(SELECT 1 FROM party_devices h JOIN sessions a ON a.id=h.session
+                    WHERE h.code=r.code AND h.touched>?6 AND a.owner=r.host AND a.expires>?7)",
             )?
             .exists(params![
                 play,
                 me.id,
                 me.session,
                 song,
-                now().saturating_sub(45_000),
-                now().saturating_sub(party::IDLE_MS)
+                at.saturating_sub(45_000),
+                at.saturating_sub(party::IDLE_MS),
+                at
             ])?
     {
         return Err(ApiError(

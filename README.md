@@ -35,13 +35,15 @@ The server listens on the loopback interface. Keep it private, as anyone with lo
 Open the same Pjevo library on both devices. Use [Pjevo](https://pjevo.com) or a shared HTTPS installation for separate devices. A `localhost` or `127.0.0.1` address only works on the computer running Pjevo.
 
 1. Choose **Party** at the top of the library or player. Name the device, then select **Start a party**. The first device keeps playing and brings its current **Up next** list.
-2. On the other device, scan the QR code, open the copied link or enter the eight-character code under **Party**. Choose **Join party** to confirm. A party can have up to 12 devices. Anyone with the code can join, change the queue, control playback and choose the main stage.
+2. On a TV, open [pjevo.com/join](https://pjevo.com/join) and enter the eight-character code. You can also scan the QR code, open the copied link or use **Party**. Choose **Join party** to confirm. Joining works without signing in, even with zero credits. Up to 12 devices can join, change the queue, control playback and choose the main stage.
 3. Open the device list at the top and choose **Make main** beside the TV. The stage mix and volume move to the TV at the current song position. The phone stays connected as a controller.
 4. To hear just the lead on your phone, connect headphones and choose **Mix → This device**. Tap the microphone beside **Lead vocals**. Turn **Personal sound** off to silence the phone. Choose **Main stage** to change the TV’s mix and volume independently.
 
-Every device streams its own audio and follows a shared clock. Keep the player open. If a TV or Bluetooth device adds an audible delay, open **Party → Sound timing on this device** and move the slower speaker toward **Earlier**. This adjustment stays in that browser. Microphones and speaker selection stay local.
+The main stage plays continuously on its own audio clock. Other devices stream their own mixes and follow the stage. They adjust gradually for small clock differences and can catch up automatically after sleep or a connection interruption. If a TV or Bluetooth device has a fixed delay the browser cannot measure, use **Party → Sound timing on this device** once and move the slower speaker toward **Earlier**. The browser remembers that adjustment across songs. Microphones and speaker selection stay local.
 
-With [accounts](ACCOUNTS.md#credit-rules), a performance uses one play credit per participating metered account, including silent controllers. Devices on the same account share the charge. **Leave party** returns to the personal queue. Closing or reloading the tab disconnects that device. If the main device leaves, another connected device takes over. The code expires when the last device leaves or the server restarts.
+Only the person who starts the party pays for playback. The usual [credit rules](ACCOUNTS.md#credit-rules) apply once per performance, even if a guest chooses the song or takes over the main stage. Guests can queue library songs. Ask the host to prepare new recordings.
+
+Keep Pjevo open on at least one of the host’s devices. **Leave party** returns to the personal queue. Closing or reloading the tab disconnects that device. If a guest on the main stage leaves, another device takes over. The party and its code expire when the host’s last device leaves, loses its connection for 30 seconds or the server restarts.
 
 ## Restart during processing
 

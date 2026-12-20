@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { getStore, saveStore } from './api'
-import { accountHeaders, handleStatus } from './account'
+import { accountHeaders, handleStatus, refreshBalance } from './account'
 import { activeTurn, adoptPartyTurn, finishTurn } from './creditPlay'
 import { t, type MessageKey } from './i18n'
 import { PartyClock, queueEdit, type Mix, type Room } from './party'
@@ -36,7 +36,7 @@ async function call(body: Command, clock: PartyClock, signal?: AbortSignal): Pro
   })
   const end = performance.now()
   if (!response.ok) {
-    handleStatus(response.status)
+    if (response.status !== 402) handleStatus(response.status)
     throw response.status
   }
   const data = await response.json()
@@ -79,6 +79,9 @@ export function useParty(
       if (previous) setPast((items) => [...items.slice(-999), previous])
       reload((n) => n + 1)
     }
+    // A clock observation doesn't change the mix. Keep gain ramps and
+    // ongoing stem transitions untouched when processing a new snapshot.
+    if (next.mix.every((value, i) => value === s.room.mix[i])) next.mix = s.room.mix
     s.room = next
     setRoom(s.mix ? { ...next, ...s.mix } : next)
   }
@@ -87,7 +90,11 @@ export function useParty(
     if (!s) return
     s.stop.abort()
     current.current = null
-    player.current?.stop()
+    // The host may have closed the room. Retire our ticket before stopping
+    // the graph so it cannot flush more progress against a revoked grant.
+    if (!expired) player.current?.stop()
+    const finished = finishTurn(false)
+    if (expired) player.current?.stop()
     setRoom(undefined)
     setPast([])
     setOffline(false)
@@ -96,8 +103,9 @@ export function useParty(
       setError('This party has ended. Start or join another party.')
       notify('This party has ended. Start or join another party.')
     }
-    void finishTurn(false).then(() => {
-      if (!expired) void call({ action: 'leave', ...grant(s) }, s.clock).catch(() => {})
+    void finished.then(async () => {
+      if (!expired) await call({ action: 'leave', ...grant(s) }, s.clock).catch(() => {})
+      if (s.room.isHost) void refreshBalance()
     })
   }
   async function watch(s: Session) {
@@ -198,10 +206,22 @@ export function useParty(
             publish(s, result.room)
           }
         }
-      } catch {
+      } catch (e) {
         if (s !== current.current) return
-        setError('Party controls could not sync. Try again.')
-        notify('Party controls could not sync. Try again.')
+        // Auto-advance failed after the stage played its last sample. Leave
+        // the next song queued and tell later joiners the stage is idle.
+        if (e === 402 && s.room.main === s.self && s.room.track.playing && !player.current?.read().playing) {
+          await request({
+            action: 'transport', trackRevision: s.room.track.revision, playing: false, position: 0,
+          }).then(({ room }) => publish(s, room)).catch(() => {})
+          if (s !== current.current) return
+        }
+        const message = e === 402
+          ? 'The party host is out of credits.'
+          : 'Party controls could not sync. Try again.'
+        if (e === 402 && s.room.isHost) void refreshBalance()
+        setError(message)
+        notify(message)
       } finally {
         done?.()
       }
@@ -243,6 +263,15 @@ export function useParty(
       return { action: 'transport', trackRevision: latest.track.revision, ...values }
     })
   }
+  // Observations are disposable. A slow or stale one must never delay a
+  // transport gesture or override a new stage's clock.
+  function reportPhase(phase: number) {
+    const s = current.current
+    if (!room || !s || s.room.main !== s.self || s.room.track.revision !== room.track.revision) return
+    void call({
+      action: 'phase', ...grant(s), trackRevision: room.track.revision, phase,
+    }, s.clock, s.stop.signal).then(({ room }) => publish(s, room)).catch(() => {})
+  }
   const session = current.current
   return {
     player, room, past, self: session?.self, performanceId, connecting, offline, advance,
@@ -257,6 +286,6 @@ export function useParty(
     join: (name: string, code: string) => void connect(name, code),
     transfer: (device: string) => send(() => ({ action: 'main', device })),
     leave: () => leave(),
-    change, levels, transport,
+    change, levels, transport, reportPhase,
   }
 }

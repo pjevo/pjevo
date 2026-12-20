@@ -1,5 +1,5 @@
 import type { Parties } from "./party.ts"
-import { type Actor, type User, DB, id, valid, check, song } from "./state.ts"
+import { type Actor, type User, DB, id, valid, check, song, isReviewer } from "./state.ts"
 
 const period = (u: User) => new Date().toISOString().slice(0, 7) + ":" + (u.registered ? 1 : 0)
 type Hold = {
@@ -26,10 +26,10 @@ export function entry(db: DB, u: User, reason: string, title: string, amount: nu
   const key = id()
   db.put("ledger:" + u.id, key, { id: key, at: Date.now(), reason, title, amount })
 }
-function reserve(db: DB, a: Actor, key: string, cost: number, title: string, reason: string) {
+function reserve(db: DB, owner: string, key: string, cost: number, title: string, reason: string) {
   check(!db.get("holds", key), "Already reserved", 409)
-  const u = member(db, a.user.id)
-  if (a.reviewer) cost = 0
+  const u = member(db, owner)
+  if (isReviewer(db, u)) cost = 0
   check(u.monthly + u.earned >= cost, "Insufficient credits", 402)
   const monthly = Math.min(u.monthly, cost),
     earned = cost - monthly
@@ -51,7 +51,7 @@ function requestHolds(db: DB, job: string) {
 export function reserveRequest(db: DB, a: Actor, job: string, title: string, joining = false) {
   if (joining && requestHolds(db, job).some((h) => h.user === a.user.id)) return
   db.throttle("request:" + a.user.id, 30)
-  reserve(db, a, joining ? job + ":" + id() : job, 10, title, "request")
+  reserve(db, a.user.id, joining ? job + ":" + id() : job, 10, title, "request")
 }
 export function settleRequest(db: DB, job: string, charge: boolean) {
   for (const h of requestHolds(db, job)) settle(db, h.key, charge)
@@ -121,13 +121,22 @@ export function reward(db: DB, user: string, title: string) {
   db.put("users", user, u)
   entry(db, u, "Contributor reward", title, 2)
 }
-// A party performance keeps the account's original hold. Tickets belong to
+// A party performance keeps the host's original hold. Tickets belong to
 // individual sessions and are never included in the public party snapshot.
 type Ticket = { id: string; session: string; device: string; at: number }
 type Active = { id: string; song: string; elapsed: number; at: number } & (
   | { session: string; tickets?: undefined }
   | { performance: string; tickets: Ticket[]; session?: undefined }
 )
+// Preflight before consuming a queue item. Resuming a performance that
+// already holds the last credit is fine, starting a different one isn't.
+export function checkPlayCredit(db: DB, owner: string, performance?: string) {
+  const turn = db.get<Active>("active", owner)
+  if (turn?.tickets && turn.performance === performance) return
+  const u = member(db, owner)
+  check(isReviewer(db, u) || u.monthly + u.earned > 0, "Insufficient credits", 402)
+}
+
 export function attachPlay(db: DB, a: Actor, id: string, song: string | null, performance: string, device: string) {
   const turn = db.get<Active>("active", a.user.id)
   check(
@@ -137,6 +146,7 @@ export function attachPlay(db: DB, a: Actor, id: string, song: string | null, pe
   )
   const ticket = { id, session: turn.session, device, at: turn.at }
   db.put<Active>("active", a.user.id, { ...turn, session: undefined, performance, tickets: [ticket] })
+  return !db.get("holds", turn.id)
 }
 
 export function releaseOrphanedPlays(db: DB) {
@@ -182,7 +192,7 @@ function ticket(turn: Active, session: string, id: string) {
 }
 
 export function allowsPlayback(db: DB, a: Actor, song: string, id: string, parties: Parties) {
-  const turn = db.get<Active>("active", a.user.id)
+  const turn = db.get<Active>("active", parties.owner(id) ?? a.user.id)
   if (!turn || turn.song !== song) return false
   const grant = ticket(turn, a.session.id, id)
   return grant && grant.at > Date.now() - 120000 &&
@@ -197,8 +207,8 @@ function startPlay(
   prior: Active | undefined,
   title: string,
   now: number,
+  grant: ReturnType<Parties["grant"]> | undefined,
 ): Active {
-  const grant = p.party ? parties.grant(a, p.song, p.party) : undefined
   const existing = prior && ticket(prior, a.session.id, p.id)
   if (prior && existing) {
     if ("device" in existing)
@@ -228,18 +238,21 @@ function startPlay(
     check(canReplace || prior.at < now - 45000, "Another player is active", 409)
     settle(db, prior.id, false)
   }
-  reserve(db, a, p.id, 1, title, "play")
-  const base = { id: p.id, song: p.song, elapsed: 0, at: now }
+  // A guest-provided media ticket must never choose a key in the host's wallet.
+  const lease = grant ? id() : p.id
+  if (!grant?.paid) reserve(db, grant?.owner ?? a.user.id, lease, 1, title, "play")
+  const base = { id: lease, song: p.song, elapsed: 0, at: now }
   return next && grant
     ? { ...base, performance: grant.performance, tickets: [next] }
     : { ...base, session: a.session.id }
 }
 
 export function playback(db: DB, a: Actor, p: Record<string, any>, parties: Parties) {
-  const u = a.user.id
   check(
     valid(p.id) && valid(p.song) && Number.isSafeInteger(p.elapsed) && p.elapsed >= 0 && p.elapsed <= 86400000,
   )
+  const grant = p.action === "start" && p.party ? parties.grant(a, p.song, p.party) : undefined
+  const u = (p.action === "start" ? grant?.owner : parties.owner(p.id)) ?? a.user.id
   const prior = db.get<Active>("active", u)
   const finish = p.action === "end" || p.action === "cancel"
   if (finish && p.party) {
@@ -251,17 +264,23 @@ export function playback(db: DB, a: Actor, p: Record<string, any>, parties: Part
   const s = song(db, p.song)
   check(s.status === "ready", "Not ready", 409)
   const now = Date.now()
-  const current = p.action === "start" ? startPlay(db, a, p, parties, prior, s.title, now) : prior
+  const current = p.action === "start" ? startPlay(db, a, p, parties, prior, s.title, now, grant) : prior
   check(current && current.song === p.song, "Turn expired", 409)
   const player = ticket(current, a.session.id, p.id)
   check(player, "Turn expired", 409)
   check(["start", "progress", "cancel", "end"].includes(p.action))
-  if (!finish && current.tickets)
-    check("device" in player && parties.active(player.device, current.performance), "Turn expired", 409)
+  if (current.tickets)
+    check(
+      "device" in player && parties.active(player.device, current.performance) &&
+        (p.party ? parties.matches(player.device, p.party) : u === a.user.id),
+      "Turn expired",
+      409,
+    )
   player.at = current.at = now
   current.elapsed = Math.max(current.elapsed, p.elapsed)
   const shortFinish = p.action === "end" && current.elapsed > 0 && s.duration * 1000 <= current.elapsed + 200
-  if ((current.elapsed >= 10000 || shortFinish) && db.get("holds", current.id)) {
+  const charge = (current.elapsed >= 10000 || shortFinish) && !!db.get("holds", current.id)
+  if (charge) {
     settle(db, current.id, true)
     const scope = "personal:" + u
     const history = db.get(scope, s.id) ?? { id: s.id, liked: false, plays: 0 }
@@ -269,5 +288,7 @@ export function playback(db: DB, a: Actor, p: Record<string, any>, parties: Part
   }
   if (finish && current.tickets) current.tickets = current.tickets.filter((t) => t.id !== p.id)
   savePlay(db, u, current, finish)
-  return balance(db, a)
+  const result = balance(db, a)
+  if ("device" in player && (grant || charge)) parties.remember(player.device, p.id, charge)
+  return result
 }

@@ -1,12 +1,14 @@
 import { live } from "./accounts.ts"
 import { type Actor, type Doc, DB, check, hex, id, ok, valid } from "./state.ts"
-import { attachPlay, closePerformance, releasePlayer, releaseOrphanedPlays } from "./wallet.ts"
+import { attachPlay, checkPlayCredit, closePerformance, releasePlayer, releaseOrphanedPlays } from "./wallet.ts"
 
 type Device = {
   id: string
   name: string
   session: string
+  expires: number
   user: string
+  ticket?: string
   seen: number
   wake?: () => void
 }
@@ -23,18 +25,25 @@ type Room = {
   revision: number
   main: string
   mainAt?: number
+  phase?: number
   queue: string[]
   queueRevision: number
   mix: number[]
   volume: number
   track: Track
+  readonly host: string
+  paid: boolean
   performance: string
   members: Map<string, Device>
 }
 
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const code = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (v) => alphabet[v % 32]).join("")
-const fresh = (device: Device) => device.seen > Date.now() - 30000
+const fresh = (device: Device) => device.seen > Date.now() - 30000 && device.expires > Date.now()
+function hosted(room: Room) {
+  for (const device of room.members.values()) if (device.user === room.host && fresh(device)) return true
+  return false
+}
 const within = (value: number, max: number) => Number.isFinite(value) && value >= 0 && value <= max
 
 function levels({ mix, volume }: Doc) {
@@ -53,10 +62,10 @@ function changed(room: Room) {
   room.revision++
   for (const device of room.members.values()) device.wake?.()
 }
-function reply(room: Room, device: Device, token?: string) {
-  const { members, performance, ...state } = room
+function reply(room: Room, device: Device, now = Date.now(), token?: string) {
+  const { members, performance, host, paid, ...state } = room
   const devices = Array.from(members.values(), ({ id, name }) => ({ id, name }))
-  return ok({ now: Date.now(), self: device.id, token, room: { ...state, devices } })
+  return ok({ now, self: device.id, token, room: { ...state, devices, isHost: device.user === host } })
 }
 
 // All room changes, including subscriptions, run synchronously in the library
@@ -65,6 +74,9 @@ function reply(room: Room, device: Device, token?: string) {
 export class Parties {
   private rooms = new Map<string, Room>()
   private devices = new Map<string, { room: Room; device: Device }>()
+  // Media requests carry only a ticket. This index locates the host's play,
+  // never authorizes it. The wallet verifies the session, song and device.
+  private tickets = new Map<string, Room>()
 
   constructor(private db: DB) {
     // SQLite survives restarts but the party controls do not. Release leftover
@@ -72,15 +84,28 @@ export class Parties {
     db.tx(() => releaseOrphanedPlays(db))
   }
 
-  // Checked on each range read, independently of the account's shared hold.
+  owner(ticket: string) {
+    return this.tickets.get(ticket)?.host
+  }
+  remember(deviceId: string, ticket: string, paid: boolean) {
+    const { device, room } = this.devices.get(deviceId)!
+    if (device.ticket !== ticket) {
+      if (device.ticket) this.tickets.delete(device.ticket)
+      device.ticket = ticket
+      this.tickets.set(ticket, room)
+    }
+    // Keep a settled performance paid even if all streams briefly disconnect.
+    if (paid) room.paid = true
+  }
+  // Checked on each range read, independently of the host's shared hold.
   active(deviceId: string, performance: string) {
     const member = this.devices.get(deviceId)
-    return member?.room.performance === performance && fresh(member.device)
+    return member?.room.performance === performance && fresh(member.device) && hosted(member.room)
   }
   private member(room: Room | undefined, a: Actor, token: string) {
     const device = room?.members.get(token)
     check(
-      device && device.session === a.session.id && device.user === a.user.id && fresh(device),
+      room && device && device.session === a.session.id && device.user === a.user.id && fresh(device) && hosted(room),
       "Party unavailable",
       404,
     )
@@ -94,11 +119,11 @@ export class Parties {
       "The song changed",
       409,
     )
-    return { performance: room.performance, device: device.id }
+    return { performance: room.performance, device: device.id, owner: room.host, paid: room.paid }
   }
   matches(deviceId: string, { code, token, generation }: Doc) {
     const room = this.rooms.get(code)
-    return room?.members.get(token)?.id === deviceId &&
+    return room?.members.get(token)?.id === deviceId && hosted(room) &&
       (generation === undefined || room.track.generation === generation)
   }
   disconnect(user: string, session?: string) {
@@ -109,16 +134,25 @@ export class Parties {
       }
     }
   }
-  private detach(room: Room, token: string, device: Device) {
-    this.db.tx(() => releasePlayer(this.db, device.user, device.session, device.id))
+  private remove(room: Room, token: string, device: Device) {
+    if (device.ticket) this.tickets.delete(device.ticket)
     this.devices.delete(device.id)
     room.members.delete(token)
     device.wake?.()
-    if (!room.members.size) this.rooms.delete(room.code)
-    else {
-      if (device.id === room.main) room.main = room.members.values().next().value!.id
-      changed(room)
+  }
+  private detach(room: Room, token: string, device: Device) {
+    this.remove(room, token, device)
+    if (!hosted(room)) {
+      // The speaker can change freely. Permission to spend ends with the
+      // last live device belonging to the account that created the party.
+      this.db.tx(() => closePerformance(this.db, room.host, room.performance))
+      for (const [key, other] of room.members) this.remove(room, key, other)
+      this.rooms.delete(room.code)
+      return
     }
+    this.db.tx(() => releasePlayer(this.db, room.host, device.session, device.id))
+    if (device.id === room.main) room.main = room.members.values().next().value!.id
+    changed(room)
   }
   private prune(room: Room) {
     for (const [token, device] of room.members)
@@ -133,7 +167,9 @@ export class Parties {
     const name = typeof p.name === "string" ? p.name.trim() : ""
     check(name && Array.from(name).length <= 40 && !/\p{Cc}/u.test(name))
     const token = hex(crypto.getRandomValues(new Uint8Array(16)).buffer)
-    const device = { id: id(), name, user: a.user.id, session: a.session.id, seen: Date.now() }
+    const device: Device = {
+      id: id(), name, user: a.user.id, session: a.session.id, expires: a.session.expires, seen: Date.now(),
+    }
     if (!room) {
       for (const other of this.rooms.values()) this.prune(other)
       check(this.rooms.size < 256, "Too many parties", 429)
@@ -142,23 +178,25 @@ export class Parties {
       const song = p.song === null ? null : this.ready(p.song)
       room = {
         code: invite,
+        host: a.user.id,
+        paid: false,
         revision: 0,
         main: device.id,
         queue: order(p),
         queueRevision: 1,
         ...levels(p),
-        track: { song, ...timing(song, p), at: Date.now(), generation: 1, revision: 1 },
+        track: { song, ...timing(song, p), at: device.seen, generation: 1, revision: 1 },
         performance: id(),
         members: new Map(),
       }
-      if (p.playId !== undefined) attachPlay(this.db, a, p.playId, song, room.performance, device.id)
+      if (p.playId !== undefined) room.paid = attachPlay(this.db, a, p.playId, song, room.performance, device.id)
       this.rooms.set(invite, room)
     }
     check(room.members.size < 12, "Party full", 409)
     room.members.set(token, device)
     this.devices.set(device.id, { room, device })
     changed(room)
-    return reply(room, device, token)
+    return reply(room, device, device.seen, token)
   }
   async handle(a: Actor, p: Doc, req: Request) {
     if (p.action === "clock") return ok({ now: Date.now() })
@@ -175,7 +213,10 @@ export class Parties {
     check(room.members.size, "Party unavailable", 404)
     if (p.action === "join") return this.enter(a, p, room)
     const device = this.member(room, a, p.token)
-    device.seen = Date.now()
+    // Use one timestamp for both the command and its acknowledgement.
+    // Long polls sample the clock after the wait instead.
+    const now = Date.now()
+    device.seen = now
     const track = room.track
     switch (p.action) {
       case "watch": {
@@ -205,10 +246,16 @@ export class Parties {
       case "main":
         check(Array.from(room.members.values()).some((d) => d.id === p.device))
         room.main = p.device
-        room.mainAt = Date.now() + 180
+        room.mainAt = now + 180
         break
       case "mix":
         Object.assign(room, levels(p))
+        break
+      case "phase":
+        check(device.id === room.main, "Only the main stage can report timing", 403)
+        check(p.trackRevision === track.revision && track.playing, "The song changed", 409)
+        check(Number.isFinite(p.phase) && Math.abs(p.phase) <= 86400)
+        room.phase = p.phase
         break
       case "queue":
       case "select": {
@@ -218,11 +265,13 @@ export class Parties {
           check(p.trackRevision === track.revision, "The song changed", 409)
           const song = this.ready(p.song)
           this.db.tx(() => {
-            const owners = new Set(Array.from(room.members.values(), (device) => device.user))
-            for (const user of owners) closePerformance(this.db, user, room.performance)
+            closePerformance(this.db, room.host, room.performance)
+            checkPlayCredit(this.db, room.host)
           })
+          delete room.phase
+          room.paid = false
           room.track = {
-            song, position: 0, playing: true, at: Date.now() + 350,
+            song, position: 0, playing: true, at: now + 350,
             generation: track.generation + 1, revision: track.revision + 1,
           }
           room.performance = id()
@@ -231,17 +280,21 @@ export class Parties {
         room.queueRevision++
         break
       }
-      case "transport":
+      case "transport": {
         check(p.trackRevision === track.revision, "The song changed", 409)
         check(track.song)
+        const values = timing(track.song, p)
+        if (p.playing && !room.paid) checkPlayCredit(this.db, room.host, room.performance)
+        delete room.phase
         room.track = {
-          ...track, ...timing(track.song, p), at: Date.now() + (p.playing ? 180 : 0), revision: track.revision + 1,
+          ...track, ...values, at: now + (p.playing ? 180 : 0), revision: track.revision + 1,
         }
         break
+      }
       default:
         check(false)
     }
     changed(room)
-    return reply(room, device)
+    return reply(room, device, now)
   }
 }

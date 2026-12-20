@@ -132,6 +132,28 @@
 .party-join button {
   min-height: 48px;
 }
+/* The direct join screen is also used from across a room on a TV. */
+@media (min-width: 920px) and (min-height: 600px) {
+  .party-panel[data-join] {
+    width: clamp(530px, 42vw, 880px);
+  }
+  .party-panel[data-join] .inside {
+    padding: clamp(28px, 2.2vw, 48px);
+  }
+  .party-panel[data-join] h2 {
+    font-size: clamp(26px, 1.8vw, 46px);
+  }
+  .party-panel[data-join] :is(label, p, .btn, input:not([type='checkbox'])) {
+    font-size: clamp(17px, 1.2vw, 28px);
+  }
+  .party-panel[data-join] :is(.party-join button, input) {
+    height: clamp(58px, 4vw, 100px);
+  }
+  .party-panel[data-join] input.party-code {
+    font-size: clamp(24px, 1.7vw, 40px);
+    letter-spacing: 0.1em;
+  }
+}
 .party-panel .btn + .party-join,
 .party-panel h3 {
   border-top: 1px solid var(--border);

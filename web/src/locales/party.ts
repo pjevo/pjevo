@@ -22,12 +22,21 @@ export default {
   'Invite link': 'Poveznica za zabavu',
   'Copy invite link': 'Kopiraj poveznicu',
   'Scan to join the party': 'Skeniraj za pristup zabavi',
-  'Scan the QR code or enter the invite code in Pjevo.':
-    'Skeniraj QR kod ili unesi pozivni kod u aplikaciji Pjevo.',
+  'Scan the QR code or enter the code at {address}.':
+    'Skeniraj QR kod ili unesi kod na adresi {address}.',
   'Everyone can change the queue, control playback and choose which device plays the main mix.':
     'Svi mogu mijenjati red čekanja, upravljati reprodukcijom i odabrati uređaj za glavni miks.',
-  'Each song costs 1 credit per account, even with personal sound off. Devices on the same account share that credit.':
-    'Za svaku pjesmu troši se 1 kredit po računu čak i kad je osobni zvuk isključen. Uređaji na istom računu dijele taj kredit.',
+  'Join without signing in. The host covers playback on every device.':
+    'Pridruži se bez prijave. Domaćin plaća reprodukciju na svim uređajima.',
+  'If you start the party, each song costs you 1 credit in total.':
+    'Ako pokreneš zabavu, za svaku pjesmu trošiš ukupno 1 kredit.',
+  'You’re hosting. The party ends when your last device leaves.':
+    'Ti si domaćin. Zabava završava kad se odspoji tvoj posljednji uređaj.',
+  'The host covers playback, even when this device is the main stage.':
+    'Domaćin plaća reprodukciju čak i kad je ovaj uređaj glavna pozornica.',
+  'The party host is out of credits.': 'Domaćin više nema kredita.',
+  'Ask the host to prepare new songs for the party.':
+    'Zamoli domaćina da pripremi nove pjesme za zabavu.',
   'This address only works on this device. To connect a phone or TV, open Pjevo at an address both devices can reach.':
     'Ova adresa radi samo na ovom uređaju. Za povezivanje mobitela ili TV-a otvori Pjevo na adresi kojoj mogu pristupiti oba uređaja.',
   'Connected devices': 'Povezani uređaji',

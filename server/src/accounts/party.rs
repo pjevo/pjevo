@@ -1,5 +1,5 @@
-//! An invitation grants access to the shared controls, never to audio or an
-//! account. A device's private token is scoped to the session that joined.
+//! The creator sponsors party playback. Each device, including a guest,
+//! gets its own session-scoped control token and media ticket.
 use super::*;
 use serde::Serialize;
 use std::{collections::HashSet, time::Duration};
@@ -50,6 +50,10 @@ enum Action {
     Main {
         device: String,
     },
+    Phase {
+        track_revision: u32,
+        phase: f64,
+    },
     Mix {
         mix: Mix,
         volume: f64,
@@ -76,6 +80,8 @@ enum Action {
 struct Room {
     #[serde(skip_serializing_if = "Option::is_none")]
     main_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase: Option<f64>,
     queue: Vec<String>,
     queue_revision: u32,
     mix: Mix,
@@ -181,7 +187,7 @@ fn apply(app: &App, me: Option<&User>, p: &RequestBody, seen: i64) -> Result<Val
             60_000,
         )?;
     }
-    expire(&c, at)?;
+    expire(app, &c, at)?;
     let tx = c.transaction()?;
     let creating = matches!(p.action, Action::Create { .. });
     let code = if creating {
@@ -234,8 +240,39 @@ fn apply(app: &App, me: Option<&User>, p: &RequestBody, seen: i64) -> Result<Val
     Ok(reply)
 }
 
-pub(super) fn expire(c: &Connection, at: i64) -> Result<()> {
-    c.execute("DELETE FROM party_devices WHERE touched<=?", [at - IDLE_MS])?;
+pub(super) fn expire(app: &App, c: &Connection, at: i64) -> Result<()> {
+    let mut delete = c.prepare_cached(
+        "DELETE FROM party_devices WHERE touched<=? OR (session!='' AND NOT EXISTS(
+            SELECT 1 FROM sessions WHERE id=party_devices.session AND expires>?)) RETURNING code",
+    )?;
+    for code in delete.query_map(params![at - IDLE_MS, at], |r| r.get(0))? {
+        let _ = app.party_events.send(code?);
+    }
+    Ok(())
+}
+
+// Session rotation and sign-out remove devices through a trigger. Wake
+// their rooms before releasing the library lock so watches revalidate.
+pub(super) fn wake(app: &App, c: &Connection, owner: &str) -> Result<()> {
+    let mut rooms = c.prepare_cached(
+        "SELECT DISTINCT code FROM party_devices d JOIN sessions s ON s.id=d.session WHERE s.owner=?",
+    )?;
+    for code in rooms.query_map([owner], |r| r.get(0))? {
+        let _ = app.party_events.send(code?);
+    }
+    Ok(())
+}
+
+fn check_credit(c: &Connection, host: &str, at: i64) -> Result<()> {
+    if !host.is_empty() {
+        let b = ledger::balance(c, host, at)?;
+        if b["unlimited"] != true && b["available"].as_i64().unwrap() < 1 {
+            return Err(ApiError(
+                StatusCode::PAYMENT_REQUIRED,
+                "The party host needs a credit to play this song.".into(),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -248,7 +285,8 @@ fn update(
     me: Option<&User>,
     at: i64,
 ) -> Result<Value> {
-    let (mut revision, mut main, mut room) = match action {
+    let owner = me.map_or("", |u| u.id.as_str());
+    let (mut revision, mut main, mut room, host) = match action {
         Action::Create {
             queue,
             mix,
@@ -264,12 +302,16 @@ fn update(
             if let Some(song) = song {
                 ready(c, song)?;
             }
-            c.execute("INSERT INTO party_rooms(code,body) VALUES(?,'')", [code])?;
+            c.execute(
+                "INSERT INTO party_rooms(code,host,body) VALUES(?,?,'')",
+                [code, owner],
+            )?;
             (
                 0,
                 device.to_owned(),
                 Room {
                     main_at: None,
+                    phase: None,
                     queue: queue.clone(),
                     queue_revision: 1,
                     mix: *mix,
@@ -283,18 +325,19 @@ fn update(
                         revision: 1,
                     },
                 },
+                owner.to_owned(),
             )
         }
         _ => {
-            let (revision, main, body): (u32, String, String) = c
+            let (revision, main, body, host): (u32, String, String, String) = c
                 .query_row(
-                    "SELECT revision,main,body FROM party_rooms WHERE code=?",
+                    "SELECT revision,main,body,host FROM party_rooms WHERE code=?",
                     [code],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?
                 .ok_or_else(ApiError::not_found)?;
-            (revision, main, serde_json::from_str(&body)?)
+            (revision, main, serde_json::from_str(&body)?, host)
         }
     };
     let mut reply = json!({"self":device});
@@ -320,6 +363,7 @@ fn update(
                 adopt(
                     c,
                     me.ok_or_else(conflict)?,
+                    code,
                     device,
                     id,
                     room.track.song.as_deref().ok_or_else(conflict)?,
@@ -333,6 +377,23 @@ fn update(
             )?;
             main.clone_from(device);
             room.main_at = Some(at + 180);
+        }
+        Action::Phase {
+            track_revision,
+            phase,
+        } => {
+            if main != device {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Only the main stage can sync timing.".into(),
+                ));
+            }
+            fresh(*track_revision, room.track.revision)?;
+            if !room.track.playing {
+                return Err(conflict());
+            }
+            check(phase.abs() <= 86400.0)?;
+            room.phase = Some(*phase);
         }
         Action::Mix { mix, volume } => {
             validate_mix(mix, *volume)?;
@@ -362,6 +423,11 @@ fn update(
                     "DELETE FROM party_turns WHERE device IN (SELECT id FROM party_devices WHERE code=?)",
                     [code],
                 )?;
+                c.execute("UPDATE party_rooms SET lease=NULL WHERE code=?", [code])?;
+                // This transaction also rolls back the queue and previous
+                // tickets if the host cannot pay for another performance.
+                check_credit(c, &host, at)?;
+                room.phase = None;
                 room.track = Track {
                     song: Some(song.clone()),
                     playing: true,
@@ -381,6 +447,14 @@ fn update(
         } => {
             fresh(*track_revision, room.track.revision)?;
             check(room.track.song.is_some() && (0.0..=86400.0).contains(position))?;
+            if *playing
+                && !c
+                    .prepare_cached("SELECT 1 FROM party_rooms WHERE code=? AND lease IS NOT NULL")?
+                    .exists([code])?
+            {
+                check_credit(c, &host, at)?;
+            }
+            room.phase = None;
             room.track.playing = *playing;
             room.track.position = *position;
             room.track.at = if *playing { at + 180 } else { at };
@@ -405,6 +479,7 @@ fn update(
     let mut state = serde_json::to_value(room)?;
     state["devices"] = Value::Array(devices);
     state["main"] = json!(main);
+    state["isHost"] = json!(owner == host);
     state["code"] = json!(code);
     state["revision"] = json!(revision);
     reply["room"] = state;
@@ -415,7 +490,14 @@ fn update(
 // An existing solo turn can become the first party ticket without restarting
 // playback or resetting its elapsed time. The previous session check is
 // replaced atomically by the device ticket check in the same transaction.
-fn adopt(c: &Connection, me: &User, device: &str, ticket: &str, song: &str) -> Result<()> {
+fn adopt(
+    c: &Connection,
+    me: &User,
+    code: &str,
+    device: &str,
+    ticket: &str,
+    song: &str,
+) -> Result<()> {
     if c.execute(
         "UPDATE credit_reservations SET session=NULL WHERE id=? AND owner=? AND session=?
             AND song=? AND kind='play' AND closed=0",
@@ -424,6 +506,10 @@ fn adopt(c: &Connection, me: &User, device: &str, ticket: &str, song: &str) -> R
     {
         return Err(conflict());
     }
+    c.execute(
+        "UPDATE party_rooms SET lease=? WHERE code=?",
+        [ticket, code],
+    )?;
     c.execute(
         "INSERT INTO party_turns(ticket,device,lease,touched) VALUES(?1,?2,?1,?3)",
         params![ticket, device, now()],
@@ -441,9 +527,17 @@ pub(super) struct Grant {
 impl Grant {
     pub(super) fn play(&self, c: &Connection, me: &User, mut p: ledger::Play) -> Result<Value> {
         let finish = matches!(p.action.as_str(), "end" | "cancel");
-        let device: Option<String> = c
+        // A late finish after select or leave must not settle the next play.
+        let stale = || {
+            if finish {
+                Ok(json!({"closed":true}))
+            } else {
+                Err(conflict())
+            }
+        };
+        let grant: Option<(String, String, Option<String>)> = c
             .query_row(
-                "SELECT d.id FROM party_devices d JOIN party_rooms r USING(code)
+                "SELECT d.id,r.host,r.lease FROM party_devices d JOIN party_rooms r USING(code)
              WHERE d.code=? AND d.token=? AND d.session=? AND d.touched>?
              AND json_extract(r.body,'$.track.song')=?
              AND (?6 IS NULL OR json_extract(r.body,'$.track.generation')=?6)",
@@ -455,62 +549,49 @@ impl Grant {
                     p.song,
                     self.generation
                 ],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some(device) = device else {
-            // A late finish after select or leave must not settle the next play.
-            if finish {
-                return Ok(json!({"closed":true}));
-            }
-            return Err(conflict());
+        let Some((device, host, lease)) = grant else {
+            return stale();
         };
-        let ticket = p.id.clone();
-        let lease: Option<String> = c
-            .query_row(
-                "UPDATE party_turns SET touched=? WHERE device=? AND ticket=? RETURNING lease",
-                params![now(), device, ticket],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(lease) = lease {
-            p.id = lease;
-        } else if p.action == "start" {
-            // Use only a reservation anchored in the same room and owned by
-            // this account. Select removes all tickets, including on replay.
-            let shared: Option<String> = c.query_row(
-                "SELECT t.lease FROM party_turns t JOIN party_devices d ON d.id=t.device
-                 JOIN credit_reservations r ON r.id=t.lease
-                 WHERE d.code=? AND r.owner=? AND r.song=? AND r.closed=0 AND r.session IS NULL LIMIT 1",
-                params![self.code, me.id, p.song],
-                |r| r.get(0),
-            )
-            .optional()?;
-            if let Some(lease) = shared {
-                if c.execute(
-                    "INSERT OR IGNORE INTO party_turns(ticket,device,lease,touched) VALUES(?,?,?,?)
-                     ON CONFLICT(device) DO UPDATE SET ticket=excluded.ticket,touched=excluded.touched",
-                    params![ticket, device, lease, now()],
-                )? != 1
-                {
-                    return Err(conflict());
+        let ticket = p.id;
+        // The server selects the one reservation for this room and song,
+        // even if the guest TV starts playing before the creator does.
+        if p.action == "start" {
+            p.id = match lease {
+                Some(id) => id,
+                None => {
+                    let id = uid();
+                    c.execute(
+                        "UPDATE party_rooms SET lease=? WHERE code=?",
+                        params![id, self.code],
+                    )?;
+                    id
                 }
-                p.id = lease;
-            } else {
-                let wallet = ledger::record(c, me, &p, false)?;
-                adopt(c, me, &device, &ticket, &p.song)?;
-                return Ok(wallet);
+            };
+            if c.execute(
+                "INSERT OR IGNORE INTO party_turns(ticket,device,lease,touched) VALUES(?,?,?,?)
+                 ON CONFLICT(device) DO UPDATE SET ticket=excluded.ticket,touched=excluded.touched",
+                params![ticket, device, p.id, now()],
+            )? != 1
+            {
+                return Err(conflict());
             }
-        } else if finish {
-            return Ok(json!({"closed":true}));
         } else {
-            return Err(conflict());
+            let Some(id) = c.query_row(
+                "UPDATE party_turns SET touched=? WHERE device=? AND ticket=? AND lease=? RETURNING lease",
+                params![now(), device, ticket, lease],
+                |r| r.get(0),
+            ).optional()? else {
+                return stale();
+            };
+            p.id = id;
         }
-        let wallet = ledger::record(c, me, &p, true)?;
+        ledger::record(c, &host, None, &p)?;
         if finish {
             c.execute("DELETE FROM party_turns WHERE ticket=?", [ticket])?;
-            return ledger::balance(c, &me.id, now());
         }
-        Ok(wallet)
+        ledger::balance(c, &me.id, now())
     }
 }

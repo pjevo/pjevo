@@ -17,6 +17,7 @@ import {
   enc,
   text,
   Problem,
+  isReviewer,
 } from "./state.ts"
 import { balance, member, settle, entry, releaseDuplicateRequests, releasePlayer } from "./wallet.ts"
 
@@ -37,7 +38,7 @@ export async function identity(db: DB, req: Request, optional = false): Promise<
   const user = member(db, session.user)
   const expected = req.headers.get("X-Pjevo-Account")
   check(!expected || expected === user.id, "Account changed", 401)
-  return { session, key, user, reviewer: user.registered && db.env.PJEVO_REVIEWER_ID === user.id }
+  return { session, key, user, reviewer: isReviewer(db, user) }
 }
 export function live(db: DB, a: Actor) {
   check(db.get("sessions", a.key)?.user === a.user.id && a.session.expires > Date.now(), "Session expired", 401)

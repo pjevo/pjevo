@@ -110,7 +110,7 @@ import PlaylistPicker from './PlaylistPicker'
 import { usePlaylists } from './usePlaylists'
 import PartyControls from './PartyControls'
 import type { Party } from './useParty'
-import { partyStart, positionAt, type Mix, type Track } from './party'
+import { monitorLead, monitorRange, partyStart, positionAt, StageSync, type Mix, type Room } from './party'
 
 export type Dock =
   | 'mixer'
@@ -256,6 +256,9 @@ class Transport {
   opus?: OpusPlayback
   private transition?: { plan: Layout; request: AbortController }
   private output?: GainNode
+  private monitor?: DelayNode
+  private scheduledRevision?: number
+  private outputLead = 0
   private fadeEnd = 0
   private pending?: AbortController
   private timer?: number
@@ -289,6 +292,43 @@ class Transport {
   get latency() {
     // The Web Audio processing clock runs ahead of the sound at the speaker.
     return (this.ctx?.baseLatency || 0) + (this.ctx?.outputLatency || 0) + this.advance / 1000
+  }
+  get monitorTime() {
+    return this.monitor?.delayTime.value ?? 0
+  }
+  speakerTime() {
+    if (!this.running || !this.ctx) return this.offset
+    // Pin the visible playhead to the same audio clock for this segment.
+    // A changed browser latency estimate must not jump the lyrics.
+    return clamp(
+      this.offset + this.ctx.currentTime - this.started - this.outputLead - this.monitorTime,
+      0,
+      this.duration,
+    )
+  }
+  follow(delay: number) {
+    if (!this.ctx || !this.output || !this.bus || delay === this.monitorTime) return
+    // A solo graph which became a party has no monitor until it hands
+    // off the stage. Insert the zero-delay path only on the follower.
+    if (!this.monitor) {
+      this.monitor = this.ctx.createDelay(monitorRange)
+      this.monitor.connect(this.bus)
+      this.output.disconnect(this.bus)
+      this.output.connect(this.monitor)
+    }
+    const now = this.ctx.currentTime
+    const param = this.monitor.delayTime
+    const current = param.value
+    param.cancelScheduledValues(now)
+    param.setValueAtTime(current, now)
+    param.linearRampToValueAtTime(delay, now + 0.5)
+    const last = this.blocks.at(-1)
+    if (last && last.end >= this.duration)
+      this.sources.get(last)?.[0].stop(this.started + this.duration - this.offset + delay)
+  }
+  adopt(revision: number) {
+    this.scheduledRevision = revision
+    this.outputLead = this.latency
   }
   forgetPlayback() {
     this.recovery = null
@@ -357,6 +397,7 @@ class Transport {
     this.sources.clear()
     this.faders = []
     this.bus = null
+    this.monitor = undefined
   }
   unload() {
     this.stop()
@@ -369,6 +410,7 @@ class Transport {
     this.onBlock = () => {}
     this.wanted = this.played = false
     this.offset = this.duration = 0
+    this.scheduledRevision = undefined
   }
   setLevels(mix: Mix, volume: number, route: PartRoute | null, handoff = 0) {
     this.route = route
@@ -419,9 +461,16 @@ class Transport {
   private needs(i: number, start: number, end: number) {
     return this.tracks.length === 1 || needsChannel(this.route, i, this.mix[i], start, end)
   }
-  start(track?: Track, now?: () => number) {
+  start(room: Room | undefined, now: () => number, main: boolean) {
     this.stop()
-    const planStart = track && now && partyStart(track, now(), this.latency)
+    // On a stage refill continue at the next missing sample. Only a new
+    // transport command can move the main stage to another position.
+    const continuing = main && this.scheduledRevision === room?.track.revision
+    const lead = room && !main ? monitorLead : 0
+    this.outputLead = this.latency
+    const planStart = room && !continuing
+      ? partyStart(room.track, now(), this.outputLead + lead, room.phase)
+      : undefined
     if (planStart) {
       this.offset = planStart.offset
       if (this.offset >= this.duration) {
@@ -460,6 +509,12 @@ class Transport {
     this.bus = ctx.createGain()
     this.bus.gain.value = 0
     this.bus.connect(this.devices.destination)
+    this.scheduledRevision = room?.track.revision
+    if (room) {
+      this.monitor = ctx.createDelay(monitorRange)
+      this.monitor.delayTime.value = lead
+      this.monitor.connect(this.bus)
+    }
     this.started = ctx.currentTime + (planStart?.wait ?? 0.025)
     this.connectMix(this.started, this.offset)
     this.bus.gain.setValueAtTime(0, this.started)
@@ -475,7 +530,7 @@ class Transport {
     const ctx = this.context()
     const route = this.route
     const output = ctx.createGain()
-    output.connect(this.bus!)
+    output.connect(this.monitor ?? this.bus!)
     this.output = output
     this.faders = this.tracks.map((_, i) => {
       const gain = ctx.createGain()
@@ -590,7 +645,8 @@ class Transport {
       if (!this.pending) this.refill(block.end, startSeconds)
     }
     clock.start(this.started + Math.max(0, block.start - this.offset))
-    clock.stop(this.started + (block.end - this.offset))
+    // Let the monitor play the tail before releasing the performance.
+    clock.stop(this.started + (block.end - this.offset) + (block.end >= this.duration ? this.monitorTime : 0))
     block.channels.forEach((pieces, i) => {
       // A late join might cover only the tail of a block we just rewound.
       if (pieces.length && pieces[0].from > Math.max(block.start, this.offset))
@@ -1334,7 +1390,8 @@ export default function Player(props: PlayerProps) {
       return
     }
     const current = propsRef.current.party
-    if (!engine.start(current.room?.track, current.now)) return
+    const stage = !!current.room && current.room.main === current.self
+    if (!engine.start(current.room, current.now, stage)) return
     setPlaying(true)
     if (!engine.played) {
       engine.played = true
@@ -1363,7 +1420,7 @@ export default function Player(props: PlayerProps) {
     }
     if (track) {
       if (track.playing && !engine.wanted) play()
-      else party.transport(!track.playing, positionAt(track, party.now()))
+      else party.transport(!track.playing, track.playing ? engine.speakerTime() : track.position)
       return
     }
     if (engine.wanted) pause()
@@ -1461,7 +1518,7 @@ export default function Player(props: PlayerProps) {
     const pauseForReview = () => {
       const current = propsRef.current.party
       if (current.room?.track.playing)
-        current.transport(false, positionAt(current.room.track, current.now()))
+        current.transport(false, engine.speakerTime())
       if (engine.wanted || engine.running) pause()
     }
     window.addEventListener('pjevo:review-start', pauseForReview)
@@ -1532,7 +1589,7 @@ export default function Player(props: PlayerProps) {
         // On a running stage the room starts at the audible sample, not the
         // samples the device has already queued for its output hardware.
         position: engine.running
-          ? Math.max(0, engine.position() - engine.latency - party.advance / 1000)
+          ? Math.max(0, engine.speakerTime() - (room ? 0 : party.advance / 1000))
           : engine.position(),
         playing: engine.wanted,
         mix: engine.mix, volume: engine.volume,
@@ -1692,7 +1749,7 @@ export default function Player(props: PlayerProps) {
     engine.wanted = track?.playing ?? previous?.wanted ?? (explicit || retrying || !!engine.recovery?.playing)
     engine.played = previous?.played ?? engine.recovery?.played ?? false
     engine.offset = track
-      ? Math.min(positionAt(track, party.now()), Math.max(0, song.duration - 0.02))
+      ? Math.min(positionAt(track, party.now(), room?.phase), Math.max(0, song.duration - 0.02))
       : previous?.time ?? engine.recovery?.time ?? 0
     setTime(engine.offset)
     const controller = new AbortController()
@@ -1983,35 +2040,45 @@ export default function Player(props: PlayerProps) {
       return
     }
     if (engine.running) {
-      const target = positionAt(track, party.now() + engine.latency * 1000)
-      if (Math.abs(engine.position() - target) < 0.008 && track.at <= party.now()) return
+      // Creating a party around a playing song adopts that graph as-is.
+      // Subsequent revisions represent an explicit seek, play or pause.
+      if (track.revision === 1 && main) {
+        engine.adopt(track.revision)
+        return
+      }
       engine.stop(false)
     }
     if (engine.tracks.length || !engine.wanted) play()
-  }, [id, room?.code, track?.revision, party.advance])
+  }, [id, room?.code, track?.revision])
   useEffect(() => {
-    if (!track?.playing || !playing) return
-    // A laptop waking from sleep or a suspended audio device may miss several
-    // seconds. Require persistent drift before rescheduling for a small skew.
-    let skewed = false
+    if (!track?.playing || !playing || !room) return
+    const sync = new StageSync()
     function align() {
-      if (!engine.running || !engine.ctx || engine.ctx.state !== 'running') return
-      const now = party.now() + engine.latency * 1000
-      if (!track || now < track.at || engine.duration - engine.position() < 0.2) return
-      const delta = Math.abs(engine.position() - positionAt(track, now))
-      if (delta > 0.15 || (skewed && delta > 0.04)) {
-        engine.stop(false)
-        play()
-      }
-      skewed = delta > 0.04
+      const current = propsRef.current.party
+      const state = current.room
+      const ctx = engine.ctx
+      if (!state || !ctx || !engine.running || ctx.state !== 'running' ||
+          state.track.revision !== track?.revision || state.main !== room?.main ||
+          engine.duration - engine.position() < 0.6) return
+      const now = current.now()
+      const elapsed = ctx.currentTime - engine.started
+      if (now < state.track.at || elapsed < engine.latency + engine.monitorTime) return
+      const phase = engine.offset + elapsed - engine.latency -
+        (state.track.position + (now - state.track.at) / 1000)
+      const action = sync.measure(phase, state.phase ?? 0, engine.monitorTime, main, now)
+      if (!action) return
+      if (action.report !== undefined) current.reportPhase(action.report)
+      else if (!main && action.delay !== undefined) engine.follow(action.delay)
+      else if (!main && action.rejoin) play()
     }
-    const timer = window.setInterval(align, 1000)
+    align()
+    const timer = window.setInterval(align, 500)
     document.addEventListener('visibilitychange', align)
     return () => {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', align)
     }
-  }, [track?.revision, playing, room?.code])
+  }, [track?.revision, playing, room?.code, room?.main])
   useEffect(() => {
     if (!playing) return
     const checkpoint = window.setInterval(() => engine.remember(), 1000)
@@ -2019,11 +2086,7 @@ export default function Player(props: PlayerProps) {
       last = 0
     function tick(now: number) {
       if (now - last > (expanded ? 25 : 150)) {
-        const current = propsRef.current.party
-        const shared = current.room?.track
-        setTime(shared?.playing
-          ? Math.min(engine.duration, positionAt(shared, current.now()))
-          : engine.position())
+        setTime(engine.inParty ? engine.speakerTime() : engine.position())
         last = now
       }
       frame = requestAnimationFrame(tick)
@@ -2054,7 +2117,7 @@ export default function Player(props: PlayerProps) {
     playing,
     time,
     duration: engine.duration || song?.duration || 0,
-    position: () => engine.position(),
+    position: () => engine.inParty ? engine.speakerTime() : engine.position(),
     seek,
     execute(action) {
       switch (action) {
@@ -2062,7 +2125,7 @@ export default function Player(props: PlayerProps) {
           if (!engine.wanted) toggle()
           break
         case 'pause':
-          if (track) party.transport(false, positionAt(track, party.now()))
+          if (track) party.transport(false, engine.speakerTime())
           else pause()
           break
         case 'toggle':
@@ -2181,7 +2244,7 @@ export default function Player(props: PlayerProps) {
         : ''
   const loadText = loadValue ? loadValue + ' · ' + t('Loading…') : loadLabel
   const failureMessage = failure && tIfKnown(failure)
-  const receipt = feedbackReceipt && t(feedbackReceipt)
+  const receipt = feedbackReceipt ? t(feedbackReceipt) : expanded && room ? party.error ?? '' : ''
   const controls = (
     <div className="cp-controls">
       <button
@@ -2301,7 +2364,7 @@ export default function Player(props: PlayerProps) {
               {receipt}
             </span>
           )}
-          {!feedbackReceipt &&
+          {!receipt &&
             (failure
               ? failureMessage + ' · ' + t('Retry')
               : loading

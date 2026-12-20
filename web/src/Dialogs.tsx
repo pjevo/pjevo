@@ -30,6 +30,7 @@ import {
   type Provider,
 } from './provider'
 type Props = {
+  sponsored: boolean
   requesters?: Requester[]
   repair?: Repair
   tryFix: (song: Song) => void
@@ -50,6 +51,7 @@ type Props = {
   remove: (s: Song) => void
 }
 export default function Dialogs({
+  sponsored,
   requesters,
   repair,
   tryFix,
@@ -273,7 +275,13 @@ export default function Dialogs({
       </div>
     )
   }
-  const content = (
+  const content = sponsored && ['import', 'request', 'acquire'].includes(modal.type) ? (
+    <div className="inside">
+      <h2 id="modalHeading">{t(label)}</h2>
+      <p>{t('Ask the host to prepare new songs for the party.')}</p>
+      <button className="btn primary" onClick={close}>{t('Done')}</button>
+    </div>
+  ) : (
     <div className="inside">
       <div className="between">
         <h2 id="modalHeading">{t(label)}</h2>

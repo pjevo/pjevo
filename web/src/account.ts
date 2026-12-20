@@ -52,6 +52,7 @@ export async function accountCall<T>(
   path: string,
   body?: unknown,
   keepalive = false,
+  creditError?: string,
 ): Promise<T> {
   const response = await fetch('/api/' + path, {
     method: body === undefined ? 'GET' : 'POST',
@@ -61,6 +62,7 @@ export async function accountCall<T>(
     cache: 'no-store',
   })
   if (!response.ok) {
+    if (response.status === 402 && creditError) throw new Error(creditError)
     handleStatus(response.status)
     throw new Error((await response.json().catch(() => ({}))).error || 'Account unavailable')
   }

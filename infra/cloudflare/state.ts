@@ -238,6 +238,9 @@ export type User = {
 }
 export type Session = { id: string; user: string; verified: number; expires: number; device: string }
 export type Actor = { session: Session; key: string; user: User; reviewer: boolean }
+export function isReviewer(db: DB, user: User) {
+  return user.registered && db.env.PJEVO_REVIEWER_ID === user.id
+}
 export function admin(a: Actor) {
   check(a.reviewer, "Reviewer access required", 403)
 }

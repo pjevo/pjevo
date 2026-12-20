@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { metered } from './account'
+import { account, metered } from './account'
 import { plural, t, useLanguage } from './i18n.ts'
 import type { Party } from './useParty'
 import './PartyControls.css'
@@ -40,9 +40,10 @@ function inviteCode(value: string) {
   return value.replace(/^.*#party=/i, '').toUpperCase().replace(/[-\s]/g, '').slice(0, 8)
 }
 
-function Entry({ party, invite }: { party: Party; invite: string }) {
+function Entry({ party, invite }: { party: Party; invite?: string }) {
   const [name, setName] = useState(defaultName)
-  const [code, setCode] = useState(invite)
+  const [code, setCode] = useState(invite ?? '')
+  const joining = invite !== undefined
   const disabled = party.connecting || !name.trim()
   const valid = /^[A-HJ-NP-Z2-9]{8}$/.test(code)
   const invalid = /[^A-HJ-NP-Z2-9]/.test(code)
@@ -53,10 +54,11 @@ function Entry({ party, invite }: { party: Party; invite: string }) {
         if (!disabled && valid) party.join(name.trim(), code)
       }}
     >
-      <p>{t('Everyone can change the queue, control playback and choose which device plays the main mix.')}</p>
-      {metered() && (
+      {!joining && <p>{t('Everyone can change the queue, control playback and choose which device plays the main mix.')}</p>}
+      {account() && <p>{t('Join without signing in. The host covers playback on every device.')}</p>}
+      {!joining && metered() && (
         <p className="party-cost">
-          {t('Each song costs 1 credit per account, even with personal sound off. Devices on the same account share that credit.')}
+          {t('If you start the party, each song costs you 1 credit in total.')}
         </p>
       )}
       <label>
@@ -69,7 +71,7 @@ function Entry({ party, invite }: { party: Party; invite: string }) {
           disabled={party.connecting}
         />
       </label>
-      {!invite && (
+      {!joining && (
         <button
           type="button"
           className="btn primary full"
@@ -89,6 +91,7 @@ function Entry({ party, invite }: { party: Party; invite: string }) {
             placeholder="ABCD 2345"
             onChange={(e) => setCode(inviteCode(e.target.value))}
             autoCapitalize="characters"
+            enterKeyHint="go"
             autoComplete="off"
             spellCheck={false}
             aria-invalid={invalid}
@@ -96,7 +99,7 @@ function Entry({ party, invite }: { party: Party; invite: string }) {
             disabled={party.connecting}
           />
         </label>
-        <button className={invite ? 'btn primary' : 'btn'} disabled={disabled || !valid}>
+        <button className={joining ? 'btn primary' : 'btn'} disabled={disabled || !valid}>
           {t('Join party')}
         </button>
       </div>
@@ -129,7 +132,7 @@ function Invite({ code }: { code: string }) {
 
   return (
     <>
-      <p>{t('Scan the QR code or enter the invite code in Pjevo.')}</p>
+      <p>{t('Scan the QR code or enter the code at {address}.', { address: location.host + '/join' })}</p>
       <div className="party-invite">
         <QRCodeSVG value={url} title={t('Scan to join the party')} level="M" marginSize={4} size={148} />
         <div>
@@ -157,7 +160,7 @@ function Invite({ code }: { code: string }) {
 function PartyControls({ party }: { party: Party }) {
   useLanguage()
   const { room, self, offline, error } = party
-  const [invite, setInvite] = useState('')
+  const [invite, setInvite] = useState<string>()
   const [open, setOpen] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
   // Several guests may keep the same default name, such as “Phone”.
@@ -176,11 +179,14 @@ function PartyControls({ party }: { party: Party }) {
       if (self !== room.main) close()
       return
     }
-    // A scan only fills in the form. Joining requires a gesture for audio and credits.
+    // Keep the code in the URL fragment until the form takes over. The
+    // confirmation gesture also enables audio on mobile and TV browsers.
     function scan() {
-      if (!location.hash.startsWith('#party=')) return
-      const code = inviteCode(location.hash)
-      history.replaceState(history.state, '', location.pathname + location.search)
+      const join = location.pathname === '/join' || location.pathname === '/join/'
+      const link = location.hash.startsWith('#party=')
+      if (!join && !link) return
+      const code = link ? inviteCode(location.hash) : ''
+      history.replaceState(history.state, '', join ? '/' : location.pathname + location.search)
       setInvite(code)
       setOpen(true)
     }
@@ -193,12 +199,14 @@ function PartyControls({ party }: { party: Party }) {
     if (!open) return
     const panel = dialog.current!
     panel.showModal()
+    if (invite !== undefined)
+      panel.querySelector<HTMLElement>(invite ? '.party-join button' : 'input.party-code')?.focus()
     return () => panel.close()
-  }, [open])
+  }, [open, invite])
 
   function close() {
     setOpen(false)
-    setInvite('')
+    setInvite(undefined)
   }
 
   const label = [
@@ -240,6 +248,7 @@ function PartyControls({ party }: { party: Party }) {
         <dialog
           ref={dialog}
           className="modal party-panel"
+          data-join={invite !== undefined && !room || undefined}
           aria-labelledby="party-heading"
           onCancel={close}
           onKeyDown={(e) => e.stopPropagation()}
@@ -253,7 +262,7 @@ function PartyControls({ party }: { party: Party }) {
                 {party.connecting
                   ? <LoaderCircle aria-hidden="true" className="spin" />
                   : <MonitorSmartphone aria-hidden="true" />}
-                {t(invite && !room ? 'Join party' : 'Party')}
+                {t(invite !== undefined && !room ? 'Join party' : 'Party')}
               </h2>
               <button type="button" className="icon" aria-label={t('Close dialog')} onClick={close}>
                 <X />
@@ -300,6 +309,11 @@ function PartyControls({ party }: { party: Party }) {
                   })}
                 </ul>
                 <p>{t('For a separate mix, turn on personal sound in the mixer on a second device.')}</p>
+                {account() && (
+                  <p>{room.isHost
+                    ? t('You’re hosting. The party ends when your last device leaves.')
+                    : t('The host covers playback, even when this device is the main stage.')}</p>
+                )}
                 <details className="party-timing">
                   <summary>{t('Sound timing on this device')}</summary>
                   <p>{t('If you hear an echo, move the sound earlier on the slower device.')}</p>

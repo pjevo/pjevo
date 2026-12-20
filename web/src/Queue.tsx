@@ -54,6 +54,7 @@ type Props = {
   queue: Song[]
   library: Song[]
   embedded: boolean
+  sponsored: boolean
   localOnly: boolean
   playing: boolean
   busy: ReadonlySet<string>
@@ -95,6 +96,7 @@ export default function Queue({
   queue,
   library,
   embedded,
+  sponsored,
   localOnly,
   playing,
   busy,
@@ -107,6 +109,7 @@ export default function Queue({
   onRequest,
 }: Props) {
   const { tab } = view
+  const showCost = !sponsored && metered()
   const [roster] = useState(() => loadRoster(active?.id))
   const byPlayer = assignments?.enabled ?? roster.enabled
   const [searched, setSearched] = useState(tab === 'search')
@@ -384,7 +387,7 @@ export default function Queue({
         >
           <Icon className={pending ? 'spin' : undefined} size={15} />
           <span aria-live="polite">
-            {key === 'Request' || key === 'Retry' || key === 'Attach audio'
+            {!sponsored && (key === 'Request' || key === 'Retry' || key === 'Attach audio')
               ? price(label)
               : label}
           </span>
@@ -418,8 +421,8 @@ export default function Queue({
           <button aria-pressed={tab === 'up'} onClick={() => switchTab('up')}>
             <ListMusic size={19} />
             {t('Up next')}{' '}
-            <span title={metered() ? t('One credit per song played') : undefined}>
-              {metered() ? '◈ ' : ''}
+            <span title={showCost ? t('One credit per song played') : undefined}>
+              {showCost ? '◈ ' : ''}
               {queue.length}
             </span>
           </button>
