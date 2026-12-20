@@ -371,11 +371,25 @@ try {
   assert.equal(await dialog.getByText(/For a separate mix|Make the TV the main stage|Choosing “Leave party”/).count(), 0)
   const soundTiming = (page) => page.getByRole('slider', { name: 'Sound timing on this device' })
   const timing = soundTiming(guest)
+  const timingFader = dialog.locator('.party-timing .cp-fader[data-centered]')
+  const timingValue = timingFader.locator('.cp-fader-text b').first()
+  const reset = button(dialog.locator('.party-timing'), 'Reset sound timing')
+  assert.ok(await reset.locator('.lucide-rotate-ccw-clock').isVisible())
+  assert.equal(await reset.innerText(), '')
   const slider = await timing.boundingBox()
+  const resetBox = await reset.boundingBox()
+  const valueBox = await timingValue.boundingBox()
   const heading = await dialog.getByRole('heading', { name: /Connected devices/ }).boundingBox()
   assert.ok(slider && heading && slider.y + slider.height <= heading.y, 'sound timing is visible above devices')
-  const checkTimingFill = async (position) => {
-    const { width, thumb, left, right } = await dialog.locator('.party-timing .cp-fader').evaluate((el) => {
+  const middle = slider.y + slider.height / 2
+  assert.ok(
+    resetBox.x + resetBox.width <= slider.x && middle >= resetBox.y && middle <= resetBox.y + resetBox.height,
+    'reset is directly left of the timing slider',
+  )
+  assert.ok(valueBox.x > slider.x + slider.width / 2, 'timing value is on the right')
+  const checkTimingFill = async (position, text) => {
+    assert.equal(await timingValue.innerText(), text)
+    const { width, thumb, left, right } = await timingFader.evaluate((el) => {
       const fill = getComputedStyle(el, '::before')
       return {
         width: el.clientWidth,
@@ -391,24 +405,24 @@ try {
     assert.ok(Math.abs(right - Math.max(width / 2, thumb)) < 1, 'timing fill right edge')
   }
   assert.equal(await timing.getAttribute('aria-valuetext'), '0 ms')
-  await checkTimingFill(0.5)
+  await checkTimingFill(0.5, '0 ms')
   await timing.press('ArrowLeft')
   assert.equal(await timing.getAttribute('aria-valuetext'), '10 ms earlier')
   await timing.fill('-750')
-  assert.equal(await button(dialog, /^Reset/).innerText(), 'Reset · -750 ms')
-  await checkTimingFill(0.25)
+  assert.equal(await timing.getAttribute('aria-valuetext'), '750 ms earlier')
+  await checkTimingFill(0.25, '-750 ms')
   await timing.fill('750')
-  assert.equal(await button(dialog, /^Reset/).innerText(), 'Reset · +750 ms')
-  await checkTimingFill(0.75)
+  assert.equal(await timing.getAttribute('aria-valuetext'), '750 ms later')
+  await checkTimingFill(0.75, '+750 ms')
   await timing.press('Home')
   assert.equal(await timing.getAttribute('aria-valuetext'), '1500 ms earlier')
   await timing.press('End')
   assert.equal(await timing.getAttribute('aria-valuetext'), '1500 ms later')
   const saved = await guest.evaluate(() => localStorage.getItem('pjevo.partyAdvance'))
   assert.equal(saved, '-1500')
-  await button(dialog, /^Reset/).click()
+  await reset.click()
   assert.equal(await timing.inputValue(), '0')
-  await checkTimingFill(0.5)
+  await checkTimingFill(0.5, '0 ms')
   // Carry the cookie and timing preference, never the first device's saved seat.
   const mirror = await devices({ width: 1024, height: 768 }, {
     cookies: await guest.context().cookies(),
@@ -419,7 +433,7 @@ try {
   await mirror.locator('.party-trigger[data-active]').waitFor()
   await menu(mirror)
   assert.equal(await soundTiming(mirror).inputValue(), '1500')
-  await button(mirror.locator('.party-panel'), /^Reset/).click()
+  await button(mirror, 'Reset sound timing').click()
   await button(mirror, 'Done').click()
   await menu(phone)
   await tab(phone, 'Join').click()

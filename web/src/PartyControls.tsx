@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { metered } from './account'
-import Fader from './Fader'
+import { TimingFader } from './Fader'
 import { plural, t, useLanguage } from './i18n.ts'
 import { maxPartyAdvanceMs } from './party'
 import type { Party } from './useParty'
@@ -415,11 +415,10 @@ function PartyControls({ party }: { party: Party }) {
                 <section className="party-timing">
                   <h3 id="party-timing-heading">{t('Sound timing on this device')}</h3>
                   <p>{t('If you hear an echo, move the sound earlier on the slower device.')}</p>
-                  <Fader
-                    left={t('Earlier')}
-                    right={t('Later')}
-                    min={-maxPartyAdvanceMs}
-                    max={maxPartyAdvanceMs}
+                  <TimingFader
+                    resetLabel={t('Reset sound timing')}
+                    right={`${offsetMs > 0 ? '+' : ''}${offsetMs} ms`}
+                    limit={maxPartyAdvanceMs}
                     step={10}
                     value={offsetMs}
                     aria-labelledby="party-timing-heading"
@@ -428,9 +427,6 @@ function PartyControls({ party }: { party: Party }) {
                       : t(offsetMs < 0 ? '{ms} ms earlier' : '{ms} ms later', { ms: Math.abs(offsetMs) })}
                     onChange={(value) => party.adjust(-value)}
                   />
-                  <button className="btn compact" onClick={() => party.adjust(0)}>
-                    {t('Reset')} · {offsetMs > 0 ? '+' : ''}{offsetMs} ms
-                  </button>
                 </section>
                 <h3>{t('Connected devices')} · {count}</h3>
                 <ul aria-live="polite">

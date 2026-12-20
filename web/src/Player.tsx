@@ -60,7 +60,6 @@ import {
   Pause,
   Play,
   RotateCcw,
-  RotateCcwClock,
   SkipBack,
   SkipForward,
   SlidersVertical,
@@ -74,7 +73,7 @@ import {
   X,
 } from 'lucide-react'
 import type { Details, Line, Song } from './types'
-import Fader from './Fader'
+import Fader, { TimingFader } from './Fader'
 import './Player.css'
 import { AmbientCover, type useCoverTheme } from './CoverTheme'
 import { useMediaControls } from './useMediaControls'
@@ -2703,27 +2702,17 @@ export default function Player(props: PlayerProps) {
         </span>
       )}
       {!!lyrics.length && (
-        <div className="cp-delay">
-          <button
-            className="cp-delay-reset"
-            title={t('Reset delay')}
-            aria-label={t('Reset delay')}
-            onClick={() => adjustDelay(0)}
-          >
-            <RotateCcwClock size={17} aria-hidden="true" />
-          </button>
-          <Fader
-            id="cp-lyric-delay"
-            right={delayText}
-            min={-maxLyricDelay}
-            max={maxLyricDelay}
-            step={0.1}
-            value={delay}
-            aria-label={t('Lyric delay')}
-            aria-valuetext={delayText}
-            onChange={adjustDelay}
-          />
-        </div>
+        <TimingFader
+          id="cp-lyric-delay"
+          resetLabel={t('Reset delay')}
+          right={delayText}
+          limit={maxLyricDelay}
+          step={0.1}
+          value={delay}
+          aria-label={t('Lyric delay')}
+          aria-valuetext={delayText}
+          onChange={adjustDelay}
+        />
       )}
     </div>
   )

@@ -1,4 +1,5 @@
 import type { AriaAttributes, CSSProperties, PointerEvent } from 'react'
+import { RotateCcwClock } from 'lucide-react'
 import './Fader.css'
 
 type Props = Pick<AriaAttributes, 'aria-label' | 'aria-labelledby' | 'aria-valuetext'> & {
@@ -10,6 +11,28 @@ type Props = Pick<AriaAttributes, 'aria-label' | 'aria-labelledby' | 'aria-value
   step?: number
   value: number
   onChange: (value: number) => void
+}
+
+type TimingProps = Omit<Props, 'left' | 'min' | 'max'> & {
+  limit: number
+  resetLabel: string
+}
+
+export function TimingFader({ limit, resetLabel, ...props }: TimingProps) {
+  return (
+    <div className="cp-delay">
+      <button
+        type="button"
+        className="cp-delay-reset"
+        title={resetLabel}
+        aria-label={resetLabel}
+        onClick={() => props.onChange(0)}
+      >
+        <RotateCcwClock size={17} aria-hidden="true" />
+      </button>
+      <Fader {...props} min={-limit} max={limit} />
+    </div>
+  )
 }
 
 // A dragged handle follows the finger. Only presets and remote changes glide.

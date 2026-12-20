@@ -272,13 +272,11 @@
 .party-timing p {
   margin: 0 0 8px;
 }
+.party-timing .cp-delay {
+  grid-template-columns: 44px minmax(0, 1fr);
+}
 .party-timing .cp-fader {
   height: 44px;
-}
-.party-timing .btn {
-  display: flex;
-  margin: 8px auto 0;
-  font-variant-numeric: tabular-nums;
 }
 .party-panel .party-tv-launch {
   margin-top: 16px;
