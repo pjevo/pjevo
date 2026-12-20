@@ -136,7 +136,9 @@ The player highlights words as they arrive. During pauses within a line, Pjevo c
 
 For intros and breaks of at least two seconds, **Vocals in** counts down to the first line after the pause. The badge starts filling as soon as the space above that line scrolls into view, even while you’re singing an earlier line. It keeps filling as the line moves into focus and disappears when the vocals start. Pjevo shows one such countdown at a time. The fill follows playback, pauses, seeks and lyric delay. For breaks longer than five seconds, a glow pulses around the badge during each of the last three seconds. Reduced motion keeps the fill and skips the pulses. The badge uses the upcoming singer’s color when available and the player accent otherwise.
 
-Musical note placeholders stay in the source and are hidden on stage. If the alignment is uncertain, that line keeps its catalog timing. To compare during playback, switch between **Aligned** and **Catalog** under **Mix → Lyric timing**. Recording credits identify the timing model.
+Musical note placeholders stay in the source and are hidden on stage. If the alignment is uncertain, that line keeps its catalog timing. To compare during playback, open **Mix** and switch between **Aligned** and **Catalog**. Recording credits identify the timing model.
+
+In **Mix**, drag the slider beside the clock left to show lyrics earlier or right to show them later. The slider shows the delay in seconds and remembers up to 1.5 seconds in either direction for each song. Tap the clock to reset it to zero.
 
 The local [Whisper large-v3 turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo) model matches the supplied words against the isolated lead and some backing vocals using forced alignment. It preserves the wording, punctuation and line order. Pjevo skips existing word timings, drafts, manual edits and songs with a separate timing comparison. The original lyrics stay in the library. The backup includes the derived `alignment-*.json` files alongside the audio. For aligned songs, `GET /api/songs/{id}` returns the enhanced `lyrics`, the original `catalogLyrics`, `alignmentModel` and `alignmentVersion`.
 
@@ -219,7 +221,7 @@ To request a lead vocal fix without casting a vote, run `./server/target/release
 
 Setup installs and verifies the Whisper large-v3 turbo weights (about 1.5 GB) for local transcription, alignment and repairs. On supported Apple silicon Macs, Pjevo uses the [CTranslate2 Metal backend](https://github.com/OpenNMT/CTranslate2/releases) in FP16. If Metal is unavailable or model inference raises an error, the same large model runs on the CPU in INT8. Stored word timings stay intact. For a draft transcript, Pjevo can retry up to two long, vocal-heavy gaps separately before saving the result. To reinstall missing weights, run `./tools/transcribe-setup.sh`.
 
-When comparing older alignments under **Mix → Lyric timing**, check their source before reuse. Experimental alignments produced with [TorchAudio MMS_FA](https://docs.pytorch.org/audio/2.9.0/generated/torchaudio.pipelines.MMS_FA.html) used CC BY-NC 4.0 weights for noncommercial evaluation. Those weights are excluded from the app. Replace experimental timings before commercial use.
+When comparing older alignments in **Mix**, check their source before reuse. Experimental alignments produced with [TorchAudio MMS_FA](https://docs.pytorch.org/audio/2.9.0/generated/torchaudio.pipelines.MMS_FA.html) used CC BY-NC 4.0 weights for noncommercial evaluation. Those weights are excluded from the app. Replace experimental timings before commercial use.
 
 ## What runs locally
 

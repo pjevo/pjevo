@@ -60,7 +60,6 @@ export default {
   'Solo {channel}': 'Solo · {channel}',
   'Singing part {number} · Reset': 'Pjevaš dionicu {number} · Poništi',
   'Solo part {number} · Reset': 'Solo dionica {number} · Poništi',
-  'Lyric timing': 'Vrijeme prikaza',
   'Compare lyric timing': 'Usporedi vrijeme prikaza teksta',
   Aligned: 'Usklađeno',
   Catalog: 'Katalog',

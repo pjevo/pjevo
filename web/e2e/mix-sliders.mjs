@@ -253,12 +253,22 @@ async function run(browser, width, height) {
     assert.deepEqual(saved, [90, 100, +(await doubles.inputValue()), 100])
     const delay = slider('Lyric delay')
     const reset = button('Reset delay')
-    assert.ok(await panel.locator('.cp-fader[data-centered] #cp-lyric-delay').isVisible())
-    assert.equal(await delay.inputValue(), '0')
+    const delayText = panel
+      .locator('.cp-lyrics-tools .cp-fader[data-centered] .cp-fader-text b')
+      .first()
+    const checkDelay = async (value) => {
+      const text = (value > 0 ? '+' : '') + value.toFixed(1) + 's'
+      assert.equal(Number(await delay.inputValue()), value)
+      assert.equal(await delay.getAttribute('aria-valuetext'), text)
+      assert.equal(await delayText.innerText(), text)
+    }
+    assert.ok(await delayText.isVisible())
+    assert.equal(await reset.innerText(), '')
+    await checkDelay(0)
     await delay.press('Home')
-    assert.equal(await delay.inputValue(), '-20')
+    await checkDelay(-1.5)
     await delay.press('End')
-    assert.equal(await delay.inputValue(), '20')
+    await checkDelay(1.5)
     await delay.scrollIntoViewIfNeeded()
     const track = await delay.boundingBox()
     for (const fraction of [0.25, 0.75]) {
@@ -267,20 +277,26 @@ async function run(browser, width, height) {
       else await delay.click({ position })
       const seconds = Number(await delay.inputValue())
       assert.ok(fraction < 0.5 ? seconds < 0 : seconds > 0)
-      assert.equal(await delay.getAttribute('aria-valuetext'), await reset.innerText())
+      await checkDelay(seconds)
     }
     await delay.fill('-1.2')
     await page.reload()
     await ready()
     assert.deepEqual(await levels(), saved)
-    assert.equal(await delay.inputValue(), '-1.2')
-    assert.equal(await reset.innerText(), '-1.2s')
+    await checkDelay(-1.2)
+    // Older versions saved offsets of up to 20 seconds per song.
+    for (const seconds of [-20, 20]) {
+      await page.evaluate((s) => localStorage.setItem('pjevo.latency.mix', String(s)), seconds)
+      await page.reload()
+      await ready()
+      await checkDelay(Math.sign(seconds) * 1.5)
+    }
     await reset.click()
-    assert.equal(await delay.inputValue(), '0')
+    await checkDelay(0)
     vocalSplit = undefined
     await page.reload()
     await ready()
-    assert.equal(await delay.inputValue(), '0')
+    await checkDelay(0)
     assert.deepEqual(await levels(), [90, 100, 100])
     assert.equal(await doubles.count(), 0)
 
@@ -291,7 +307,7 @@ async function run(browser, width, height) {
       const state = await page.locator('.cp-stage').evaluate((stage) => {
         const opacity = (el, pseudo) => Number(getComputedStyle(el, pseudo).opacity)
         const labels = stage.querySelectorAll(
-          '.cp-mix > .cp-actions, .cp-tool-label, .cp-delay-reset, .cp-fader-text',
+          '.cp-mix > .cp-actions, .cp-delay-reset, .cp-fader-text',
         )
         return {
           panel: opacity(stage.querySelector('.cp-mix')),

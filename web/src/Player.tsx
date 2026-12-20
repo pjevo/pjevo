@@ -38,12 +38,10 @@ import {
   AudioLines,
   ArrowRight,
   ArrowLeftRight,
-  Captions,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Clock3,
   Disc3,
   FilePenLine,
   Guitar,
@@ -62,6 +60,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  RotateCcwClock,
   SkipBack,
   SkipForward,
   SlidersVertical,
@@ -214,7 +213,7 @@ function savedMix(): Mix {
 const number = (n: number) => String(n).padStart(2, '0')
 const clock = (s: number) => Math.floor(s / 60) + ':' + number(Math.floor(s % 60))
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
-const maxLyricDelay = 20
+const maxLyricDelay = 1.5
 const progress = (percent: number) =>
   ({ '--progress': clamp(percent, 0, 100) + '%' }) as CSSProperties
 function read(key: string, fallback: number) {
@@ -2622,21 +2621,15 @@ export default function Player(props: PlayerProps) {
   const timing = (catalog || !!lyrics.length) && (
     <div className="cp-lyrics-tools">
       {catalog && (
-        <div className="cp-between cp-timing">
-          <span className="cp-tool-label">
-            <Captions size={16} aria-hidden="true" />
-            {t('Lyric timing')}
-          </span>
-          <div className="cp-compare" role="group" aria-label={t('Compare lyric timing')}>
-            <button aria-pressed={!catalogPreview} onClick={() => setCatalogPreview(false)}>
-              <AudioLines size={15} aria-hidden="true" />
-              {t('Aligned')}
-            </button>
-            <button aria-pressed={catalogPreview} onClick={() => setCatalogPreview(true)}>
-              <Library size={15} aria-hidden="true" />
-              {t('Catalog')}
-            </button>
-          </div>
+        <div className="cp-compare" role="group" aria-label={t('Compare lyric timing')}>
+          <button aria-pressed={!catalogPreview} onClick={() => setCatalogPreview(false)}>
+            <AudioLines size={15} aria-hidden="true" />
+            {t('Aligned')}
+          </button>
+          <button aria-pressed={catalogPreview} onClick={() => setCatalogPreview(true)}>
+            <Library size={15} aria-hidden="true" />
+            {t('Catalog')}
+          </button>
         </div>
       )}
       {details?.lyricsDraft && (
@@ -2645,30 +2638,23 @@ export default function Player(props: PlayerProps) {
         </span>
       )}
       {!!lyrics.length && (
-        <div className="cp-between">
-          <div className="cp-delay-caption">
-            <label className="cp-tool-label" htmlFor="cp-lyric-delay">
-              <Clock3 size={16} aria-hidden="true" />
-              {t('Lyric delay')}
-            </label>
-            <button
-              className="cp-delay-reset"
-              title={t('Reset delay')}
-              aria-label={t('Reset delay')}
-              onClick={() => adjustDelay(0)}
-            >
-              <RotateCcw size={16} aria-hidden="true" />
-              {delayText}
-            </button>
-          </div>
+        <div className="cp-delay">
+          <button
+            className="cp-delay-reset"
+            title={t('Reset delay')}
+            aria-label={t('Reset delay')}
+            onClick={() => adjustDelay(0)}
+          >
+            <RotateCcwClock size={17} aria-hidden="true" />
+          </button>
           <Fader
             id="cp-lyric-delay"
-            left={t('Earlier')}
-            right={t('Later')}
+            right={delayText}
             min={-maxLyricDelay}
             max={maxLyricDelay}
             step={0.1}
             value={delay}
+            aria-label={t('Lyric delay')}
             aria-valuetext={delayText}
             onChange={adjustDelay}
           />

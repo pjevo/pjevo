@@ -112,7 +112,7 @@
     linear-gradient(var(--stem) 0 0) bottom / 100% 3px no-repeat,
     color-mix(in srgb, var(--stem) 24%, transparent);
 }
-.cp-fader[data-centered] .cp-fader-text b {
+.cp-fader[data-centered] .cp-fader-text span + b {
   font-weight: inherit;
 }
 .cp-fader[data-centered]:hover {

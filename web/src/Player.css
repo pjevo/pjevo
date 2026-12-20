@@ -242,8 +242,7 @@
   gap: 24px;
 }
 .cp-clock,
-.cp-timeline,
-.cp-delay-reset {
+.cp-timeline {
   font-variant-numeric: tabular-nums;
 }
 .cp-clock {
@@ -712,7 +711,6 @@
   .ac-head,
   .sq-stage > header,
   .cp-parts > summary,
-  .cp-tool-label,
   .cp-delay-reset,
   .cp-fader-text
 ),
@@ -850,19 +848,13 @@
   color: #131714;
   background: var(--active);
 }
-.cp-stem {
+.cp-stem,
+.cp-delay {
   --stem: var(--active);
   display: grid;
   grid-template-columns: 41px minmax(0, 1fr);
   border-radius: 11px;
   background: color-mix(in srgb, var(--active) 6%, #202127ad);
-}
-.cp-mix .cp-tool-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 14px;
-  font-weight: 660;
 }
 .cp-stem:has(.cp-fader:hover) {
   box-shadow: inset 0 0 0 1px #ffffff50;
@@ -882,13 +874,15 @@
   place-items: center;
 }
 .cp-stem .cp-isolate,
-.cp-stem label {
+.cp-stem label,
+.cp-mix .cp-delay-reset {
   color: var(--stem);
   border-radius: 11px 0 0 11px;
   background: color-mix(in srgb, var(--stem) 10%, transparent);
   border-right: 1px solid #ffffff1a;
 }
-.cp-stem .cp-isolate:is(:hover, :focus-visible) {
+.cp-stem .cp-isolate:is(:hover, :focus-visible),
+.cp-mix .cp-delay-reset:is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--stem) 21%, transparent);
 }
 .cp-stem .cp-isolate[aria-pressed='true'] {
@@ -902,18 +896,13 @@
   transform: none;
 }
 .cp-lyrics-tools {
-  container-type: inline-size;
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--mix-gap);
 }
-.cp-lyrics-tools > * {
-  grid-column: 1 / -1;
-}
-.cp-mix .cp-lyrics-tools > .cp-between {
-  display: grid;
-  grid-template-columns: subgrid;
-  gap: var(--mix-gap);
+.cp-delay .cp-fader {
+  border-radius: 0 11px 11px 0;
+  background-color: transparent;
 }
 .cp-compare {
   position: relative;
@@ -972,49 +961,6 @@
 }
 .cp-stepper button:hover {
   background: #ffffff18;
-}
-.cp-delay-caption {
-  display: grid;
-}
-.cp-lyrics-tools .cp-fader {
-  background-color: var(--wash);
-}
-.cp-root .cp-delay-reset {
-  min-height: 24px;
-  justify-content: flex-start;
-  gap: 9px;
-  border-radius: 7px;
-  color: var(--gray);
-  font-size: 12px;
-  font-weight: 680;
-}
-.cp-root .cp-delay-reset:hover {
-  color: var(--white);
-  background: var(--wash);
-}
-@container (width < 300px) {
-  .cp-mix .cp-tool-label,
-  .cp-mix .cp-delay-reset {
-    gap: 5px;
-    font-size: 12px;
-  }
-  .cp-compare button {
-    font-size: 11px;
-    padding-inline: 3px;
-    gap: 3px;
-  }
-}
-@container (width < 250px) {
-  .cp-mix .cp-lyrics-tools > .cp-between {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .cp-delay-caption {
-    display: flex;
-    justify-content: space-between;
-  }
-  .cp-root .cp-delay-reset {
-    padding-inline: 8px;
-  }
 }
 .cp-message {
   font-size: 14px;
@@ -1455,7 +1401,8 @@
   .cp-presets button {
     height: 38px;
   }
-  .cp-stem {
+  .cp-stem,
+  .cp-delay {
     grid-template-columns: 37px minmax(0, 1fr);
   }
   .cp-fader {

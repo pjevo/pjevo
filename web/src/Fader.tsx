@@ -3,7 +3,7 @@ import './Fader.css'
 
 type Props = Pick<AriaAttributes, 'aria-label' | 'aria-labelledby' | 'aria-valuetext'> & {
   id?: string
-  left: string
+  left?: string
   right: string
   min?: number
   max?: number
@@ -24,7 +24,7 @@ export default function Fader({
 }: Props) {
   const caption = (
     <>
-      <span>{left}</span>
+      {left && <span>{left}</span>}
       <b>{right}</b>
     </>
   )

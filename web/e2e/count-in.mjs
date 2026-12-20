@@ -285,16 +285,14 @@ async function run(engine) {
     // At the same paused position, the catalog line starts one second earlier.
     const mixer = page.getByRole('button', { name: 'Vocal mixer', exact: true })
     if ((await mixer.getAttribute('aria-pressed')) !== 'true') await mixer.click()
-    const timing = page.locator('.cp-timing')
+    const timing = page.locator('.cp-lyrics-tools')
     // The cue has just the original recording. Only relevant controls should appear.
     assert.doesNotMatch(
       await page.locator('.cp-mix').innerText(),
       /1 lead part estimated|one audio track|Vocal controls need separated audio/i,
     )
     assert.equal(await page.locator('.cp-mix :is(.cp-parts, .cp-presets, .cp-stem)').count(), 0)
-    assert.ok(
-      await timing.getByText('Lyric timing', { exact: true }).locator('svg').isVisible(),
-    )
+    assert.doesNotMatch(await timing.innerText(), /Lyric timing|Lyric delay/i)
     const compare = timing.getByRole('group', { name: 'Compare lyric timing' })
     const aligned = compare.getByRole('button', { name: 'Aligned', exact: true })
     const catalog = compare.getByRole('button', { name: 'Catalog', exact: true })
@@ -316,7 +314,7 @@ async function run(engine) {
     await check(9, 100 / 11, 'Vocals in 10s', preview)
     await catalog.click()
     await check(9, 10, 'Vocals in 9s', preview)
-    const delay = page.getByRole('slider', { name: 'Lyric delay' })
+    const delay = timing.getByRole('slider', { name: 'Lyric delay' })
     await delay.press('ArrowRight')
     assert.equal(Number(await delay.inputValue()), 0.1)
     await check(9, 9, 'Vocals in 10s', preview)
