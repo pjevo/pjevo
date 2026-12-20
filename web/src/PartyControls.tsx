@@ -6,7 +6,7 @@ import {
   Link2,
   LogOut,
   Monitor,
-  MonitorSmartphone,
+  PartyPopper,
   Plus,
   Smartphone,
   Tablet,
@@ -231,7 +231,7 @@ function PartyControls({ party }: { party: Party }) {
     ...others.map((device) => device.name),
     offline || restoring ? t('Reconnecting…') : error,
   ].filter(Boolean).join(' · ')
-  const Icon = offline ? WifiOff : restoring ? LoaderCircle : stage ? Volume2 : MonitorSmartphone
+  const Icon = offline ? WifiOff : restoring ? LoaderCircle : PartyPopper
   const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
   const showControls = !restoring && !confirming
   return (
@@ -247,7 +247,7 @@ function PartyControls({ party }: { party: Party }) {
         aria-expanded={open}
         onClick={() => setOpen(true)}
       >
-        <Icon size={20} className={restoring && !offline ? 'spin' : undefined} />
+        <Icon size={20} aria-hidden="true" className={restoring && !offline ? 'spin' : undefined} />
         <span className="party-label">{restoring ? t('Reconnecting…') : stage?.name ?? t('Party')}</span>
         {!!others.length && (
           <span className="party-peers">
@@ -282,7 +282,7 @@ function PartyControls({ party }: { party: Party }) {
               <h2 id="party-heading">
                 {connecting || restoring
                   ? <LoaderCircle aria-hidden="true" className="spin" />
-                  : <MonitorSmartphone aria-hidden="true" />}
+                  : <PartyPopper aria-hidden="true" />}
                 {t(confirming ? 'End party?' : invite !== undefined && !room ? 'Join party' : 'Party')}
               </h2>
               <button type="button" className="icon" aria-label={t('Close dialog')} onClick={close}>
