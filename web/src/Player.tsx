@@ -1,7 +1,7 @@
 import { t, plural, tIfKnown, useLanguage, type MessageKey } from './i18n.ts'
 import { LibraryCredits } from './MusicLibrary'
 import { AccountButton, AccountDock } from './AccountButton'
-import { account, accountHeaders, librarian } from './account'
+import { account, accountFetch, librarian } from './account'
 import { invalidateSongDetails, songDetails } from './songDetails'
 import { audioProgress, type AudioDownload, type AudioProgress } from './audioDownload'
 import { layout, sameLayout, sectionEnd, opusChannels, OpusPlayback, type Layout } from './opusMix'
@@ -77,7 +77,7 @@ import Fader, { TimingFader } from './Fader'
 import './Player.css'
 import { AmbientCover, type useCoverTheme } from './CoverTheme'
 import { useMediaControls } from './useMediaControls'
-import { useIdleControls } from './useIdleControls'
+import { focusSelector, useIdleControls } from './useIdleControls'
 import { useScreenWakeLock } from './useScreenWakeLock'
 import { readPlayback, savePlayback, tryResume } from './playbackResume'
 import { listening } from './listening'
@@ -814,9 +814,9 @@ function Editor({
       const lyrics = parsed.map(
         (l) => existing.get(l.text + ':' + Math.round(l.start * 100)) ?? l,
       )
-      const r = await fetch('/api/songs/' + encodeURIComponent(song.id), {
+      const r = await accountFetch('songs/' + encodeURIComponent(song.id), {
         method: 'PATCH',
-        headers: accountHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lyrics }),
       })
       const data = await r.json()
@@ -1300,7 +1300,7 @@ export default function Player(props: PlayerProps) {
   const lastQueueOpen = useRef(false)
   useEffect(() => {
     if (queueOpen) {
-      if (queueButton.current?.matches(':focus-visible')) {
+      if (queueButton.current?.matches(focusSelector)) {
         queueTray.current?.focus({ preventScroll: true })
       }
     } else if (lastQueueOpen.current && expanded && document.activeElement === document.body) {

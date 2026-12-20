@@ -1734,3 +1734,19 @@
   color: #151519;
   background: var(--active);
 }
+
+@supports not (width: 1cqw) {
+  .cp-stage[data-tv-stage] {
+    background: #14131d;
+    padding: 3vh 4vw;
+    overflow: hidden;
+  }
+  .cp-stage[data-tv-stage] .cp-lines {
+    width: 90%;
+    max-width: 145vh;
+  }
+  .cp-stage[data-tv-stage] .cp-lyric {
+    padding: 1.8vh 2px;
+    font-size: 7.5vh;
+  }
+}

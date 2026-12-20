@@ -155,6 +155,7 @@ export class OpusStream {
     headers.set('Range', `bytes=${start}-${end}`)
     if (typeof this.ticket === 'string') headers.set('X-Pjevo-Play', this.ticket)
     const response = await fetch(pack.url, {
+      credentials: 'same-origin',
       headers,
       signal,
       mode: 'same-origin',

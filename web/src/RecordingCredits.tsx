@@ -4,6 +4,7 @@ import { ArrowUpRight, AudioLines, Captions, Disc3, FileAudio, X } from 'lucide-
 import type { Details } from './types'
 import { hasSyncedReplacement } from './api'
 import { creditText } from './provider'
+import { focusSelector } from './useIdleControls'
 import './RecordingCredits.css'
 
 // Local copies of the services' site icons. The two monochrome marks are
@@ -155,7 +156,7 @@ export default function RecordingCredits({
   const credits = providers(details)
   const button = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    if (!expanded || !button.current?.matches(':focus-visible')) return
+    if (!expanded || !button.current?.matches(focusSelector)) return
     const trigger = button.current
     document.getElementById('cp-recording-sources')?.focus({ preventScroll: true })
     return () => {

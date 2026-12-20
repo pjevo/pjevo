@@ -1,5 +1,7 @@
 import { useEffect, useState, type RefObject } from 'react'
 
+export const focusSelector = CSS.supports('selector(:focus-visible)') ? ':focus-visible' : ':focus'
+
 // The open panel can change without interrupting playback.
 const controls = ':is(.cp-bottom, .cp-body > aside, .cp-attribution button)'
 
@@ -8,7 +10,12 @@ export function useIdleControls(stage: RefObject<HTMLDivElement | null>, enabled
 
   useEffect(() => {
     const root = stage.current
-    if (!enabled || !root?.querySelector('.cp-bottom')) {
+    // Keep controls visible on TV engines that cannot query focus or hover
+    // with the selectors below.
+    if (
+      !enabled || !root?.querySelector('.cp-bottom') ||
+      !CSS.supports('selector(:is(button):focus-visible)')
+    ) {
       setHidden(false)
       return
     }

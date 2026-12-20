@@ -38,6 +38,11 @@ async function fixture(t, health = { hosted: true, snapshotVersion: 1 }) {
   }
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const key = url.slice('/api/'.length)
+    assert.equal(init.credentials, 'same-origin')
+    if (key === 'account/session') {
+      assert.equal(init.referrerPolicy, 'same-origin')
+      assert.equal(init.referrer, '/')
+    }
     if (key !== 'health' && key !== 'account/session') {
       assert.equal(init.headers.get('X-Pjevo-Account'), 'guest')
       assert.equal(init.cache, 'no-store')

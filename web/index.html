@@ -15,9 +15,22 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
     <link rel="manifest" href="/src/brand/site.webmanifest" crossorigin="use-credentials" />
+    <style>
+      /* Keep a way to retry even if this browser cannot parse the entry script. */
+      #startup { display: none; color: #f8f8f7; text-align: center; padding: 32vh 1em 0; font: 20px/1.5 system-ui, sans-serif }
+      #root:empty + #startup { display: block; animation: show-retry 0s 12s backwards }
+      @keyframes show-retry { from { visibility: hidden } to { visibility: visible } }
+      #startup a { color: #c6fa70 }
+      #startup [lang="hr"], html[lang="hr"] #startup [lang="en"] { display: none }
+      html[lang="hr"] #startup [lang="hr"] { display: block }
+    </style>
   </head>
   <body style="margin: 0; background: #101112">
     <div id="root"></div>
+    <div id="startup">
+      <div lang="en">Pjevo is taking longer than usual. <a href="">Reload the page</a></div>
+      <div lang="hr">Pjevo se učitava dulje nego inače. <a href="">Ponovno učitaj stranicu</a></div>
+    </div>
     <script type="module" src="/src/entry.ts"></script>
   </body>
 </html>

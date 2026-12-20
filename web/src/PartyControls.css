@@ -372,3 +372,48 @@
     min-height: clamp(52px, 4vw, 88px);
   }
 }
+
+@supports not (translate: -50% -50%) {
+  .cp-stage .party-tv-sound {
+    transform: translate(-50%, -50%);
+    font-size: 2vw;
+  }
+}
+
+/* Tizen 5 drops the whole column definition when it sees min() or dvh. */
+@supports not (height: 1dvh) {
+  .party-panel[data-tv] {
+    width: 88vw;
+    max-width: 132vh;
+    max-height: 92vh;
+    overflow: auto;
+  }
+  .party-panel[data-tv] h2 svg {
+    margin-right: 10px;
+  }
+  .party-tv-code {
+    width: 34vh;
+    height: 34vh;
+  }
+  .party-panel .party-tv-body small {
+    display: block;
+  }
+  @media (min-width: 760px) and (min-aspect-ratio: 4/3) {
+    .party-tv-body {
+      grid-template-columns: 52vh 1fr;
+      grid-column-gap: 3vw;
+    }
+    .party-tv-code {
+      width: 52vh;
+      height: 52vh;
+    }
+    .party-panel .party-tv-body h3 {
+      font-size: 2.5vw;
+    }
+    .party-panel .party-tv-body p,
+    .party-panel .party-tv-body small,
+    .party-panel .party-tv-body .btn {
+      font-size: 1.4vw;
+    }
+  }
+}

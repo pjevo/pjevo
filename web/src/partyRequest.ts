@@ -1,4 +1,4 @@
-import { accountHeaders, handleStatus } from './account'
+import { accountFetch, handleStatus } from './account'
 import type { PartyClock } from './party'
 
 export async function partyRequest<T>(
@@ -8,9 +8,9 @@ export async function partyRequest<T>(
 ): Promise<T> {
   const start = performance.now()
   const timeout = AbortSignal.timeout(body.action === 'watch' ? 14000 : 6000)
-  const response = await fetch('/api/party', {
+  const response = await accountFetch('party', {
     method: 'POST',
-    headers: accountHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     keepalive: body.action === 'leave' || body.action === 'end' || body.action === 'tvCancel',

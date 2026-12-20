@@ -1,4 +1,4 @@
-import { accountHeaders } from './account.ts'
+import { accountFetch } from './account.ts'
 type Total = {
   seconds: number
   attemptedMs: number
@@ -6,7 +6,7 @@ type Total = {
   retry: boolean
 }
 
-function sessionId() {
+export function sessionId() {
   if (crypto.randomUUID) return crypto.randomUUID()
   // randomUUID is restricted to secure contexts. Support plain HTTP on a LAN.
   const bytes = crypto.getRandomValues(new Uint8Array(16))
@@ -58,10 +58,10 @@ export class Listening {
     total.retry = false
     try {
       this.session ??= sessionId()
-      const response = await fetch('/api/songs/' + encodeURIComponent(id) + '/listening', {
+      const response = await accountFetch('songs/' + encodeURIComponent(id) + '/listening', {
         method: 'POST',
         keepalive: true,
-        headers: accountHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session: this.session, elapsedMs }),
       })
       if (!response.ok) throw new Error()

@@ -83,7 +83,7 @@ class Audition {
     if (compactPath(url) || /\.(flac|wav)$/i.test(url))
       return openTrack(url, headers, this.ctx, this.offset, signal, undefined, duration)
     // Legacy standalone recordings may still use other browser codecs.
-    const response = await fetch(url, { signal, cache: 'no-store', headers, redirect: 'error' })
+    const response = await fetch(url, { credentials: 'same-origin', signal, cache: 'no-store', headers, redirect: 'error' })
     if (!response.ok) throw new Error('Recording unavailable')
     const bytes = await response.arrayBuffer()
     signal.throwIfAborted()

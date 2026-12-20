@@ -4,8 +4,16 @@ import type { AlbumTrack, ArtistCredit, Song } from './types'
 // never split a band name (AC/DC, Earth, Wind & Fire) into individual credits.
 const key = (value: string) => value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase()
 
+// Unicode property escapes arrived after the first module-capable TV engines.
+const marks = (() => {
+  try {
+    return new RegExp('\\p{M}', 'gu')
+  } catch {
+    return /[\u0300-\u036f]/g
+  }
+})()
 function searchable(value: string) {
-  return key(value).normalize('NFD').replace(/\p{M}/gu, '')
+  return key(value).normalize('NFD').replace(marks, '')
 }
 
 export function matchesMusic(fields: (string | undefined)[], term: string) {

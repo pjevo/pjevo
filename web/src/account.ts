@@ -51,6 +51,18 @@ export function accountHeaders(headers?: HeadersInit) {
   if (current) h.set('X-Pjevo-Account', current.id)
   return h
 }
+// Older TV browsers omit cookies by default and send Origin: null on
+// POST under no-referrer. Send only the site root to our own API so the
+// server can enforce its normal origin check without exposing the page URL.
+export function accountFetch(path: string, options?: RequestInit) {
+  return fetch('/api/' + path, {
+    ...options,
+    credentials: 'same-origin',
+    referrerPolicy: 'same-origin',
+    referrer: '/',
+    headers: accountHeaders(options?.headers),
+  })
+}
 export function promptAccount() {
   window.dispatchEvent(new Event('pjevo:account'))
 }
@@ -74,9 +86,9 @@ export async function accountCall<T>(
   keepalive = false,
   creditError?: string,
 ): Promise<T> {
-  const response = await fetch('/api/' + path, {
+  const response = await accountFetch(path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: accountHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     keepalive,
     cache: 'no-store',

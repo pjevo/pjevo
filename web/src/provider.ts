@@ -213,7 +213,7 @@ export function catalogImageCors(url: string) {
 
 function metadataText(value: unknown) {
   if (typeof value !== 'string') return ''
-  return [...value.replace(/\p{Cc}/gu, '').trim()].slice(0, 250).join('')
+  return [...value.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim()].slice(0, 250).join('')
 }
 
 // Copy only the display fields. Playback and acquisition URLs never come from the provider.

@@ -2,6 +2,23 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { preview, origin } from "./runtime.mjs"
 
+test("HTTP upgrades only public TV entry pages on the configured host", async (t) => {
+  const mf = await preview(t)
+  const http = origin.replace("https:", "http:")
+  const request = (url, method = "GET") => mf.dispatchFetch(url, { method, redirect: "manual" })
+  for (const path of ["/", "/tv", "/tv/?retry=1"]) {
+    for (const method of ["GET", "HEAD"]) {
+      const res = await request(http + path, method)
+      assert.equal(res.status, 308)
+      assert.equal(res.headers.get("location"), origin + path)
+    }
+  }
+  for (const path of ["/api/health", "/media/file", "/processor/v2/events", "/assets/app.js"])
+    assert.equal((await request(http + path)).status, 403)
+  assert.equal((await request(http + "/", "POST")).status, 403)
+  assert.equal((await request("http://different.example.org/tv")).status, 403)
+})
+
 test("Public pages and protected routes never prompt for a browser password", async (t) => {
   const mf = await preview(t)
   for (const [path, status] of [

@@ -78,6 +78,8 @@ node e2e/suggestions.mjs
 SPARSE=1 node e2e/suggestions.mjs
 ```
 
+Run `node web/e2e/party.mjs` from the repository root with the debug server and production web build. To also check Samsung TV startup, set `CHROMIUM_63` to a Chromium 63 executable. The test runs that browser against the isolated local server and checks for a pairing QR code and matching characters. Changing the user agent alone does not test the older JavaScript parser or cookie defaults.
+
 ## Configuration
 
 | Environment variable | Default | Effect |

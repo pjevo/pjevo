@@ -1,4 +1,4 @@
-import { chunkedImports, accountHeaders, handleStatus, refreshBalance } from './account.ts'
+import { chunkedImports, accountFetch, handleStatus, refreshBalance } from './account.ts'
 import { artistCredits, matchesMusic } from './musicIndex.ts'
 import type { Details, Song, SearchResult } from './types'
 export function canRetrySource(song?: Song) {
@@ -34,10 +34,7 @@ export type Modal =
 export async function api<T>(url: string, options?: RequestInit): Promise<T> {
   if (chunkedImports && url === 'import' && options?.body instanceof FormData)
     return upload<T>(options.body, options.signal)
-  const r = await fetch('/api/' + url, {
-    ...options,
-    headers: accountHeaders(options?.headers),
-  })
+  const r = await accountFetch(url, options)
   if (!r.ok) handleStatus(r.status)
   else if (
     options?.method === 'POST' &&

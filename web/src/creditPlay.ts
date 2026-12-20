@@ -1,4 +1,5 @@
 import { account, accountCall, promptAccount, wallet, type Wallet } from './account'
+import { sessionId } from './listening'
 import type { PartyGrant } from './party'
 
 type Turn = { song: string; id: string; elapsed: number; party?: PartyGrant }
@@ -60,7 +61,7 @@ export async function beginTurn(
     previous.party?.token === party?.token &&
     previous.party?.generation === party?.generation
       ? previous
-      : { song, id: crypto.randomUUID().replaceAll('-', ''), elapsed: 0, party }
+      : { song, id: sessionId().replaceAll('-', ''), elapsed: 0, party }
   if (turn && p !== turn) await finishTurn(false)
   signal.throwIfAborted()
   turn = p

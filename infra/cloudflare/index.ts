@@ -87,6 +87,13 @@ async function equal(a: string, b: string) {
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url)
+    // TV address bars may try HTTP first. Only upgrade public entry pages,
+    // never replay a write or redirect API, media or processor traffic.
+    if (url.protocol === "http:" && (req.method === "GET" || req.method === "HEAD") &&
+        ["/", "/tv", "/tv/"].includes(url.pathname)) {
+      url.protocol = "https:"
+      if (url.origin === env.PJEVO_PUBLIC_ORIGIN) return Response.redirect(url.href, 308)
+    }
     if (url.protocol !== "https:" || url.origin !== env.PJEVO_PUBLIC_ORIGIN)
       return new Response(null, { status: 403 })
     let remote

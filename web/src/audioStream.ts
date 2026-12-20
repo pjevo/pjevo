@@ -59,6 +59,7 @@ export async function openTrack(
     headers.set('Range', `bytes=${start}-${start + length - 1}`)
     if (ticket && !review) headers.set('X-Pjevo-Play', ticket)
     const r = await fetch(url, {
+      credentials: 'same-origin',
       signal,
       headers,
       cache: review ? 'no-store' : 'default',

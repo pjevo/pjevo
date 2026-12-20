@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { testOutputMemory } from './output-memory.mjs'
 import { testSoundCheck } from './sound-check.mjs'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -60,6 +60,20 @@ try {
     server.on('error', fail)
     server.on('exit', () => fail(new Error(output)))
   })
+  // A modern engine with a Samsung user agent still parses modern JS and
+  // sends cookies by default. Exercise the actual Tizen 5 engine generation
+  // against the local, account-protected build when a binary is available.
+  if (process.env.CHROMIUM_63) {
+    const html = execFileSync(process.env.CHROMIUM_63, [
+      '--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run',
+      '--user-data-dir=' + join(dir, 'tv-browser'), '--window-size=1280,720', '--lang=en-US',
+      '--user-agent=Mozilla/5.0 (SMART-TV; Linux; Tizen 5.0) Chrome/63.0.3239.111 TV Safari/537.36',
+      '--virtual-time-budget=3000', '--dump-dom', base + '/',
+    ], { encoding: 'utf8', timeout: 20000 })
+    assert.match(html, /<svg [^>]*class="party-tv-code"[^>]*>.*Scan to pair this TV/s)
+    assert.match(html, /Check that both screens show [A-F0-9]{4}/)
+    console.log('Chromium 63 opened the TV pairing screen')
+  }
   browser = await (process.env.ENGINE === 'webkit' ? webkit : chromium).launch()
   const errors = []
   const button = (page, name) => page.getByRole('button', { name, exact: true })

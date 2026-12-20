@@ -14,7 +14,11 @@ export function rememberDevice(kind: 'input' | 'output', value?: string) {
   }
 }
 
-export class DeviceAudio extends EventTarget {
+export class DeviceAudio {
+  // Older TV engines expose EventTarget but reject its constructor.
+  private events = document.createDocumentFragment()
+  addEventListener = this.events.addEventListener.bind(this.events)
+  removeEventListener = this.events.removeEventListener.bind(this.events)
   private ctx?: SinkContext
   private bridge?: { player: SinkElement; stream: MediaStreamAudioDestinationNode }
   destination!: GainNode
@@ -44,7 +48,7 @@ export class DeviceAudio extends EventTarget {
     else this.changed()
   }
   private changed() {
-    this.dispatchEvent(new Event('change'))
+    this.events.dispatchEvent(new Event('change'))
   }
   private checkSink = () => {
     const sink = (this.ctx as { sinkId?: unknown })?.sinkId
