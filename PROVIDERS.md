@@ -13,7 +13,7 @@ Choose one configuration. The app rejects conflicting settings before opening th
 
 ## Local one-click setup
 
-1. Build [Pjevo](README.md#install-from-source). Install the plugin separately and start its service. Give each service a unique random token with 32–128 ASCII letters, digits, underscores or hyphens. For example, create an owner-only file once with the following commands.
+1. Build [Pjevo](DEVELOPMENT.md#install-from-source). Install the plugin separately and start its service. Give each service a unique random token with 32–128 ASCII letters, digits, underscores or hyphens. For example, create an owner-only file once with the following commands.
 
    ```sh
    mkdir -p "$HOME/.config/pjevo"
@@ -49,7 +49,7 @@ The launcher automatically uses this file and optional executable for the defaul
 
 - A registry can contain up to 16 entries in 64 KiB. Each ID must be unique. IDs, namespaces and playlist references start with a lowercase ASCII letter, use lowercase letters, digits and internal hyphens and have at most 48 characters.
 - Entries default to enabled with priority 100. Lower numbers run first, with file order breaking ties. Valid priorities are 1–65535. Disabled plugins require no credential and receive no traffic.
-- Use a separate canonical HTTPS origin without a path, credentials or trailing slash, or `http://127.0.0.1:<port>`. Set exactly one of `tokenFile` or `tokenEnv` on each enabled service. Keep tokens out of source, browser configuration and Terraform. A [hosted gateway](infra/README.md#optional-provider) using private bindings can supply the registry and apply each credential at the edge.
+- Use a separate canonical HTTPS origin without a path, credentials or trailing slash, or `http://127.0.0.1:<port>`. Set exactly one of `tokenFile` or `tokenEnv` on each enabled service. Keep tokens out of source, browser configuration and Terraform. A [hosted gateway](infra/README.md#private-catalog-services) using private bindings can supply the registry and apply each credential at the edge.
 - Restart Pjevo after changing settings or an active manifest. Discovery runs concurrently with a four-second deadline per service. The server retries missing or invalid manifests every 60 seconds. Other plugins and local playback remain available.
 - Each plugin owns a namespace, by default its ID. Pjevo stores `namespace~rawId` and sends only the raw ID back to the owner. Set the same `namespace` on trusted mirrors only when they use identical recording IDs. Keep this identity stable across upgrades.
 - When migrating a catalog whose existing IDs have no prefix, set `"legacyIds": true` on its entry **before** the first registry launch. Only one entry can designate the unprefixed namespace. Its mirrors inherit that setting. Existing recordings and saved requests keep their IDs.

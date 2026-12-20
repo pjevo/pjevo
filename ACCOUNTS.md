@@ -57,7 +57,7 @@ Reviewers see an infinity symbol on their account button. The server reports `ba
 
 The unique play ID survives a reload in the same tab. A new performance requires another credit. Only one independent player can be active per account. After 45 seconds without updates another player can take over. Unsettled playback holds are released after two minutes without updates when the wallet is checked. Queue progression stops at zero available credits after the current performance.
 
-In a [party](README.md#sing-together-on-a-phone-and-tv), the server fixes the paying account when the party starts. All devices share one reservation on that account. The server uses the highest elapsed checkpoint and settles once. Changing the main stage keeps the performance and reservation. Selecting another song or explicitly replaying one creates a new performance. When the host runs out of credits the queue stops. Guests never cover the shortfall.
+In a [party](GUIDE.md#sing-together-on-a-phone-and-tv), the server fixes the paying account when the party starts. All devices share one reservation on that account. The server uses the highest elapsed checkpoint and settles once. Changing the main stage keeps the performance and reservation. Selecting another song or explicitly replaying one creates a new performance. When the host runs out of credits the queue stops. Guests never cover the shortfall.
 
 An invite works with the automatic guest session and requires no passkey. Each device receives its own session-bound media ticket for the current song and only its own balance. Guests can add library songs to the queue. The host can request processing at the usual price.
 
