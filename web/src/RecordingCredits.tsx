@@ -175,7 +175,6 @@ export default function RecordingCredits({
       title={t('Recording credits')}
       onClick={onOpen}
     >
-      <span className="cp-credit-label">{t('Recording credits')}</span>
       <span className="cp-credit-icons">
         {!credits.length && <Disc3 size={17} aria-hidden="true" />}
         {credits.map((credit) => (

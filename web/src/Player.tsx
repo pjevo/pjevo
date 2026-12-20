@@ -66,7 +66,7 @@ import {
   RotateCcw,
   SkipBack,
   SkipForward,
-  SlidersHorizontal,
+  SlidersVertical,
   Speech,
   ThumbsDown,
   ThumbsUp,
@@ -77,6 +77,7 @@ import {
   X,
 } from 'lucide-react'
 import type { Details, Line, Song } from './types'
+import Fader from './Fader'
 import './Player.css'
 import { AmbientCover, type useCoverTheme } from './CoverTheme'
 import { useMediaControls } from './useMediaControls'
@@ -187,32 +188,16 @@ function MixFader({
   level: number
   onChange: (level: number) => void
 }) {
-  const caption = (
-    <>
-      <span>{label}</span>
-      <b>{level}%</b>
-    </>
-  )
   return (
-    <div className="cp-fader" style={{ '--level': level / 100 } as CSSProperties}>
-      <span className="cp-fader-text" aria-hidden="true">
-        {caption}
-      </span>
-      {/* Darken the handle only where it crosses the name or percentage. */}
-      <span className="cp-fader-text cp-fader-ink" aria-hidden="true">
-        {caption}
-      </span>
-      <input
-        id={id}
-        type="range"
-        min="0"
-        max="100"
-        aria-label={label}
-        aria-valuetext={level + '%'}
-        value={level}
-        onChange={(e) => onChange(+e.target.value)}
-      />
-    </div>
+    <Fader
+      id={id}
+      left={label}
+      right={level + '%'}
+      aria-label={label}
+      aria-valuetext={level + '%'}
+      value={level}
+      onChange={onChange}
+    />
   )
 }
 
@@ -2604,10 +2589,8 @@ export default function Player(props: PlayerProps) {
       </div>
       <div className="cp-loading-bar" />
     </div>
-  ) : (
-    <p className="cp-message">
-      {failureMessage || t('This song has one audio track. Vocal controls need separated audio.')}
-    </p>
+  ) : failureMessage && (
+    <p className="cp-message">{failureMessage}</p>
   )
   const leadParts = parts && (
     <LeadParts
@@ -2685,21 +2668,16 @@ export default function Player(props: PlayerProps) {
   )
   const mixerPanel = (
     <aside className="cp-mix" aria-label={t('Vocal mix')}>
-      <div className="cp-between">
-        <h3>
-          <SlidersHorizontal size={17} /> {t('Vocal mix')}
-        </h3>
-        <div className="cp-actions">
-          <DeviceButton
-            onClick={() => {
-              engine.context()
-              openDock('devices')
-            }}
-          />
-          <button className="cp-icon" aria-label={t('Close mixer')} onClick={closeDock}>
-            <ChevronRight />
-          </button>
-        </div>
+      <div className="cp-actions">
+        <DeviceButton
+          onClick={() => {
+            engine.context()
+            openDock('devices')
+          }}
+        />
+        <button className="cp-icon" aria-label={t('Close mixer')} onClick={closeDock}>
+          <ChevronRight />
+        </button>
       </div>
       {room && (
         <div className="cp-party-mix">
@@ -3070,7 +3048,7 @@ export default function Player(props: PlayerProps) {
               aria-pressed={active === 'mixer'}
               onClick={() => openDock('mixer')}
             >
-              <SlidersHorizontal />
+              <SlidersVertical />
               <span>{t('Mix')}</span>
             </button>
           </div>

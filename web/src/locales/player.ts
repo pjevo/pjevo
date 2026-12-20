@@ -60,8 +60,6 @@ export default {
   'Solo {channel}': 'Solo · {channel}',
   'Singing part {number} · Reset': 'Pjevaš dionicu {number} · Poništi',
   'Solo part {number} · Reset': 'Solo dionica {number} · Poništi',
-  'This song has one audio track. Vocal controls need separated audio.':
-    'Ova pjesma ima jedan zvučni zapis. Za podešavanje vokala potrebni su odvojeni zapisi.',
   'Lyric timing': 'Vrijeme prikaza',
   'Compare lyric timing': 'Usporedi vrijeme prikaza teksta',
   Aligned: 'Usklađeno',

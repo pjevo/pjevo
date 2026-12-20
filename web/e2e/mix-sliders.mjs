@@ -135,12 +135,27 @@ async function run(browser, width, height) {
       }
     }
     await checkPanel('bottom')
-    const header = page.locator('.cp-mix > .cp-between:first-child')
+    assert.ok(await button('Play queue').locator('.lucide-list-music').isVisible())
+    assert.ok(await button('Vocal mixer').locator('.lucide-sliders-vertical').isVisible())
+    const credits = button(/^Recording credits/)
+    assert.ok(await credits.locator('.cp-credit-icons').isVisible())
+    assert.equal(await credits.locator('.cp-credit-label').count(), 0)
+    const panel = page.locator('.cp-mix')
+    assert.equal(await panel.getAttribute('aria-label'), 'Vocal mix')
+    assert.equal(await panel.getByRole('heading', { name: 'Vocal mix' }).count(), 0)
+    const header = page.locator('.cp-mix > .cp-actions')
     assert.deepEqual(
       await header.getByRole('button').evaluateAll((buttons) =>
         buttons.map((b) => b.getAttribute('aria-label')),
       ),
       ['Audio devices', 'Close mixer'],
+    )
+    const close = await button('Close mixer').boundingBox()
+    const row = await page.locator('.cp-presets').boundingBox()
+    assert.ok(Math.abs(close.x + close.width - row.x - row.width) < 1, 'right-aligned mixer actions')
+    assert.equal(
+      await button('Audio devices').evaluate((el) => getComputedStyle(el).backgroundColor),
+      'rgba(0, 0, 0, 0)',
     )
     assert.ok(await button('Close mixer').locator('.lucide-chevron-right').isVisible())
     await button('Close mixer').click()
@@ -252,7 +267,7 @@ async function run(browser, width, height) {
       const state = await page.locator('.cp-stage').evaluate((stage) => {
         const opacity = (el, pseudo) => Number(getComputedStyle(el, pseudo).opacity)
         const labels = stage.querySelectorAll(
-          '.cp-mix > .cp-between, .cp-tool-label, .cp-fader-text, .cp-credit-label',
+          '.cp-mix > .cp-actions, .cp-tool-label, .cp-fader-text',
         )
         return {
           panel: opacity(stage.querySelector('.cp-mix')),

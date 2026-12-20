@@ -243,8 +243,7 @@
 }
 .cp-clock,
 .cp-timeline,
-.cp-stepper,
-.cp-fader-text b {
+.cp-stepper {
   font-variant-numeric: tabular-nums;
 }
 .cp-clock {
@@ -707,13 +706,12 @@
 }
 .cp-stage :is(
   .cp-bottom,
-  .cp-mix > .cp-between:first-child,
+  .cp-mix > :is(.cp-between, .cp-actions):first-child,
   .dv-title,
   .dv-content label,
   .ac-head,
   .sq-stage > header,
   .cp-parts > summary,
-  .cp-credit-label,
   .cp-tool-label,
   .cp-fader-text
 ),
@@ -806,16 +804,18 @@
   height: 1em;
   color: var(--active);
 }
-.cp-mix :is(.cp-between, .dv-title) .cp-icon {
+.cp-mix :is(.cp-between, .cp-actions, .dv-title) .cp-icon {
   margin: 0;
   width: 34px;
   height: 34px;
+}
+.cp-mix :is(.cp-between, .cp-actions, .dv-title) .cp-icon:not(.cp-devices) {
   background: var(--wash);
 }
-.cp-mix :is(.cp-between, .dv-title) .cp-icon:enabled:hover {
+.cp-mix :is(.cp-between, .cp-actions, .dv-title) .cp-icon:enabled:hover {
   background: #ffffff2b;
 }
-.cp-mix:has(> .cp-presets, > .cp-lyrics-tools) {
+.cp-mix:has(> .cp-actions) {
   --mix-gap: 10px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -863,103 +863,6 @@
   font-size: 14px;
   font-weight: 660;
 }
-/* The native range stays on top for dragging, touch, and keyboard access.
-   Both text layers use the same positions, including at the two end stops. */
-.cp-fader {
-  --x: calc(9px + (100% - 18px) * var(--level));
-  container-type: inline-size;
-  position: relative;
-  height: 40px;
-  border-radius: 0 11px 11px 0;
-  overflow: hidden;
-  color: #fff;
-  isolation: isolate;
-  user-select: none;
-}
-.cp-fader::before,
-.cp-fader::after {
-  content: '';
-  position: absolute;
-}
-.cp-fader::before {
-  inset: 0;
-  background:
-    linear-gradient(90deg, #55555a, var(--stem)) bottom / 100% 3px no-repeat,
-    linear-gradient(
-      90deg,
-      color-mix(in srgb, var(--stem) 10%, transparent),
-      color-mix(in srgb, var(--stem) 30%, transparent) var(--x),
-      transparent var(--x)
-    );
-}
-.cp-fader::after {
-  left: var(--x);
-  transform: translateX(-50%);
-  top: 5px;
-  bottom: 7px;
-  box-sizing: border-box;
-  width: 10px;
-  border: 2px solid white;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--stem) 85%, white);
-  box-shadow:
-    0 0 0 1px #0003,
-    0 1px 5px #0006;
-}
-.cp-fader-text {
-  position: absolute;
-  inset: 0 0 2px;
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  padding-inline: 17px;
-  font-size: 13px;
-  font-weight: 610;
-  line-height: 1.28;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.cp-fader-text b {
-  margin-left: auto;
-  font-weight: 740;
-}
-.cp-fader-ink {
-  z-index: 1;
-  clip-path: inset(5px calc(100% - var(--x) - 5px) 5px calc(var(--x) - 5px) round 6px);
-}
-.cp-fader-ink > * {
-  background: #121215c4;
-  box-shadow: 0 0 2px #121215c9;
-  border-radius: 4px;
-}
-.cp-fader-ink b {
-  padding-inline: 3px;
-  margin-right: -3px;
-}
-.cp-fader input[type='range'] {
-  appearance: none;
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  border: none;
-  opacity: 0;
-  cursor: ew-resize;
-  touch-action: pan-y;
-}
-.cp-fader input::-webkit-slider-thumb {
-  appearance: none;
-  width: 18px;
-  height: 100%;
-}
-.cp-fader input::-moz-range-thumb {
-  width: 18px;
-  height: 100%;
-  border: none;
-}
 .cp-stem:has(.cp-fader:hover) {
   box-shadow: inset 0 0 0 1px #ffffff50;
 }
@@ -996,19 +899,6 @@
 }
 .cp-stem .cp-isolate:enabled:active {
   transform: none;
-}
-@container (width < 210px) {
-  .cp-fader-text {
-    font-size: 12px;
-    gap: 4px;
-    padding-inline: 15px;
-  }
-}
-@container (width < 165px) {
-  .cp-fader-text {
-    font-size: 11px;
-    padding-inline: 15px;
-  }
 }
 .cp-lyrics-tools {
   container-type: inline-size;
@@ -1538,7 +1428,7 @@
     font-size: 16px;
     gap: 7px;
   }
-  .cp-mix:has(> .cp-presets, > .cp-lyrics-tools) {
+  .cp-mix:has(> .cp-actions) {
     --mix-gap: 7px;
   }
   .cp-presets button {

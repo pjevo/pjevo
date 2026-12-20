@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { metered } from './account'
+import Fader from './Fader'
 import { plural, t, useLanguage } from './i18n.ts'
 import { maxPartyAdvanceMs } from './party'
 import type { Party } from './useParty'
@@ -228,6 +229,7 @@ function PartyControls({ party }: { party: Party }) {
   const stage = devices.find((device) => device.id === room?.main)
   const others = devices.filter((device) => device.id !== room?.main)
   const count = devices.length
+  const offsetMs = -party.advance
 
   useEffect(() => {
     setEnding(false)
@@ -374,25 +376,22 @@ function PartyControls({ party }: { party: Party }) {
                 <section className="party-timing">
                   <h3 id="party-timing-heading">{t('Sound timing on this device')}</h3>
                   <p>{t('If you hear an echo, move the sound earlier on the slower device.')}</p>
-                  <input
-                    type="range"
+                  <Fader
+                    left={t('Earlier')}
+                    right={t('Later')}
                     min={-maxPartyAdvanceMs}
                     max={maxPartyAdvanceMs}
                     step={10}
-                    value={-party.advance}
+                    value={offsetMs}
                     aria-labelledby="party-timing-heading"
-                    aria-valuetext={t(party.advance >= 0 ? '{ms} ms earlier' : '{ms} ms later', {
-                      ms: Math.abs(party.advance),
-                    })}
-                    onChange={(e) => party.adjust(-Number(e.target.value))}
+                    aria-valuetext={offsetMs === 0
+                      ? '0 ms'
+                      : t(offsetMs < 0 ? '{ms} ms earlier' : '{ms} ms later', { ms: Math.abs(offsetMs) })}
+                    onChange={(value) => party.adjust(-value)}
                   />
-                  <div className="between">
-                    <span>{t('Earlier')}</span>
-                    <button className="btn compact" onClick={() => party.adjust(0)}>
-                      {t('Reset')} · {-party.advance} ms
-                    </button>
-                    <span>{t('Later')}</span>
-                  </div>
+                  <button className="btn compact" onClick={() => party.adjust(0)}>
+                    {t('Reset')} · {offsetMs > 0 ? '+' : ''}{offsetMs} ms
+                  </button>
                 </section>
                 <h3>{t('Connected devices')} · {count}</h3>
                 <ul aria-live="polite">

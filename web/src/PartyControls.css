@@ -272,11 +272,11 @@
 .party-timing p {
   margin: 0 0 8px;
 }
-.party-panel .party-timing input[type='range'] {
-  width: 100%;
-  height: 24px;
-  margin: 0 0 6px;
-  padding: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
+.party-timing .cp-fader {
+  height: 44px;
+}
+.party-timing .btn {
+  display: flex;
+  margin: 8px auto 0;
+  font-variant-numeric: tabular-nums;
 }

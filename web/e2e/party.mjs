@@ -337,8 +337,32 @@ try {
   const slider = await timing.boundingBox()
   const heading = await dialog.getByRole('heading', { name: /Connected devices/ }).boundingBox()
   assert.ok(slider && heading && slider.y + slider.height <= heading.y, 'sound timing is visible above devices')
+  const checkTimingFill = async (position) => {
+    const { width, thumb, left, right } = await dialog.locator('.party-timing .cp-fader').evaluate((el) => {
+      const fill = getComputedStyle(el, '::before')
+      return {
+        width: el.clientWidth,
+        thumb: parseFloat(getComputedStyle(el, '::after').left),
+        left: parseFloat(fill.left),
+        right: el.clientWidth - parseFloat(fill.right),
+      }
+    })
+    // The thumb stops just inside the edges. The fill must meet both it and the midpoint.
+    const tolerance = position === 0.5 ? 1 : width * 0.02
+    assert.ok(Math.abs(thumb - width * position) < tolerance, 'timing thumb near ' + position * 100 + '%')
+    assert.ok(Math.abs(left - Math.min(width / 2, thumb)) < 1, 'timing fill left edge')
+    assert.ok(Math.abs(right - Math.max(width / 2, thumb)) < 1, 'timing fill right edge')
+  }
+  assert.equal(await timing.getAttribute('aria-valuetext'), '0 ms')
+  await checkTimingFill(0.5)
   await timing.press('ArrowLeft')
   assert.equal(await timing.getAttribute('aria-valuetext'), '10 ms earlier')
+  await timing.fill('-750')
+  assert.equal(await button(dialog, /^Reset/).innerText(), 'Reset · -750 ms')
+  await checkTimingFill(0.25)
+  await timing.fill('750')
+  assert.equal(await button(dialog, /^Reset/).innerText(), 'Reset · +750 ms')
+  await checkTimingFill(0.75)
   await timing.press('Home')
   assert.equal(await timing.getAttribute('aria-valuetext'), '1500 ms earlier')
   await timing.press('End')
@@ -347,6 +371,7 @@ try {
   assert.equal(saved, '-1500')
   await button(dialog, /^Reset/).click()
   assert.equal(await timing.inputValue(), '0')
+  await checkTimingFill(0.5)
   // Carry the cookie and timing preference, never the first device's saved seat.
   const mirror = await devices({ width: 1024, height: 768 }, {
     cookies: await guest.context().cookies(),
