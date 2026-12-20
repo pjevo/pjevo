@@ -2302,6 +2302,8 @@ test("Only exact rebuilds retire FLACs, both fallback and Opus stay grant-bound,
   assert.equal(fixed.slots.includes("original"), false)
   assert.deepEqual((await compact(fixed, ["backing", "instrumental", "lead"])).recovered, [])
   assert.equal((await status()).compact, 2)
+  // Neither a partial mismatch nor a corrected master can enter CPU replay.
+  assert.deepEqual(await post("compact/claim", { compact: 1, cpu: true }), { idle: true })
   await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
   await a.send(path + "/feedback/revert", { jobId: repair.id })
   assert.deepEqual((await a.send(path)).audio, migrated.audio)
@@ -2313,4 +2315,61 @@ test("Only exact rebuilds retire FLACs, both fallback and Opus stay grant-bound,
   assert.equal((await post("claim", { ...options, opus: 1 })).idle, true)
   await a.send(path, {}, 200, "DELETE")
   assert.equal((await status()).versions, 0)
+})
+
+test("Legacy CPU recovery checks stored audio without modifying either playable rendition", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  const post = (url, body, status) => json(processor(mf, url, body), status)
+  const cpu = { compact: 1, cpu: true }
+  const digest = b => [sha(b).toString("hex")]
+  const flac = Buffer.alloc(42)
+  flac.write("fLaC")
+  flac.writeUInt32BE((44100 << 12) + (1 << 9), 18)
+  flac.writeUInt32BE(882000, 22)
+  const hash = digest(flac)
+  const mp3 = Buffer.alloc((Math.ceil(960000 / 1152) + 1) * 384)
+  mp3.set([255, 251, 148, 4])
+  const stems = ["backing", "instrumental", "lead"]
+  for (const match of [false, true]) {
+    const title = "Legacy " + match
+    const source = digest(title)
+    const song = await completeTrack(mf, a, title, { instrumental: false })
+    const path = "songs/" + song.id
+    const pack = opusBase(await claim(mf, capable))
+    await post(pack + "finish", await putPacks(mf, pack))
+    const job = await claim(mf, { compact: 1 })
+    const base = "compact/" + opusBase(job)
+    await post(base + "prove", { source, files: { original: hash } })
+    const files = {}, readback = {}
+    for (const k of job.slots) {
+      await put(mf, "/processor/v2/" + base + "output/" + k + "/0", worker, mp3)
+      files[k] = mp3.length
+      readback[k] = digest(mp3)
+    }
+    await post(base + "finish", { frames: 960000, files, source, readback })
+    const before = await a.send(path)
+    const trial = await post("compact/claim", cpu)
+    assert.equal(trial.cpu, true)
+    assert.deepEqual(trial.slots.sort(), stems)
+    const prefix = "compact/" + opusBase(trial)
+    const rebuilt = Object.fromEntries(stems.map(k => [k, match ? hash : digest("wrong")]))
+    await post(prefix + "prove", { source, files: rebuilt }, 422)
+    await post(prefix + "finish", { cpu: true, source: digest("wrong"), rebuilt }, 422)
+    const done = await post(prefix + "finish", { cpu: true, source, rebuilt })
+    assert.deepEqual(done.recovered.sort(), match ? stems : [])
+    assert.equal(done.retiringChunks, match ? 3 : 0)
+    assert.deepEqual((await a.send(path)).opus, before.opus)
+    assert.deepEqual((await a.send(path)).audio, before.audio)
+    assert.equal((await post("compact/claim", cpu)).idle, true)
+    if (match) {
+      await a.send(path + "/feedback", { rating: "bad", reasons: ["wrong_part"], position: 3 })
+      await delay(200)
+      assert.equal((await post("claim", { compact: 1 })).idle, true)
+      const repair = await claim(mf, { compact: 1, cpuRecovery: 1 })
+      assert.deepEqual(repair.inputs, { source: title.length })
+      assert.deepEqual(repair.recovery, { v: 1, source, cpu: true, files: { original: hash, ...rebuilt } })
+    }
+  }
 })

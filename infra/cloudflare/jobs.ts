@@ -274,7 +274,7 @@ export class Scheduler {
       if (current(db, j)) db.tx(() => retry(db, j, e instanceof Retry ? e : undefined))
     }
   }
-  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean, compact = false) {
+  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean, compact = false, cpuRecovery = false) {
     const db = this.db,
       now = Date.now()
     const jobs = sorted(db)
@@ -297,7 +297,7 @@ export class Scheduler {
       try {
         const original = version(db, song(db, j.songId), report.original)
         const inputs = repairInput(db, original)
-        if (!compact && inputs.recovery) return false
+        if (inputs.recovery && (!compact || (inputs.recovery.cpu && !cpuRecovery))) return false
         restored = inputs
         v = original
         r = report
@@ -382,14 +382,16 @@ export class Scheduler {
       return new Response(null, { status: 101, webSocket: pair[0] })
     }
     if (path === "claim" && req.method === "POST") {
-      const { acquisitionProviders = [], checkInstrumental, opus, compact } = await body(req, 4096)
+      const { acquisitionProviders = [], checkInstrumental, opus, compact, cpuRecovery } = await body(req, 4096)
       check(
         Array.isArray(acquisitionProviders) &&
           acquisitionProviders.length <= 32 &&
           acquisitionProviders.every((id) => typeof id === "string" && /^[a-z][a-z0-9-]{0,47}$/.test(id)),
       )
       db.put("worker", worker, { at: Date.now() })
-      const response = db.tx(() => this.claim(worker, acquisitionProviders, checkInstrumental === true, opus === 1, compact === 1))
+      const response = db.tx(() => this.claim(
+        worker, acquisitionProviders, checkInstrumental === true, opus === 1, compact === 1, cpuRecovery === 1,
+      ))
       this.plan(false)
       return response
     }
@@ -585,7 +587,7 @@ export class Scheduler {
       v.protectedAudio = true
       v.compact = prev.compact?.original ? { original: prev.compact.original } : undefined
       if (prev.recovery) v.recovery = {
-        ...prev.recovery,
+        v: 1, source: prev.recovery.source,
         files: prev.recovery.files.original ? { original: prev.recovery.files.original } : {},
       }
     }

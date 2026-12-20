@@ -11,7 +11,7 @@ export type Version = {
   songId: string
   files: Files
   compact?: Files
-  recovery?: { v: 1; source: string[]; files: Record<string, string[]> }
+  recovery?: { v: 1; source: string[]; files: Record<string, string[]>; cpu?: boolean }
   protectedAudio?: boolean
   lyrics: Doc[]
   instrumental?: boolean

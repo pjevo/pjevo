@@ -16,9 +16,14 @@ def command(role):
     return ["nice", "-n", priority, sys.executable, "-B", "tools/model_worker.py", role]
 
 
-async def start(role, mode):
+async def start(role, mode, *, cpu=False):
     env = dict(os.environ, PJEVO_CHECKPOINT="1", PJEVO_REPAIR_PROGRESS="1",
                OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1")
+    if cpu:
+        if role != "split" or mode != b"offline":
+            raise ValueError("CPU recovery requires the offline separator")
+        # Replay older separations without changing any other model's backend.
+        env.update(PJEVO_ACCELERATOR="cpu", PJEVO_THREADS="4")
     # Either process can disable online work. Never change review providers
     # or upload text when the worker and orchestrator disagree.
     if mode == b"offline":

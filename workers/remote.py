@@ -55,8 +55,10 @@ def local_request(role, body, names, folder, out):
 
 
 class Model:
-    def __init__(self, role):
+    def __init__(self, role, *, cpu=False):
+        wire.check(not cpu or role == "split")
         self.role = role
+        self.cpu = cpu
         self.child = None
 
     async def close(self):
@@ -67,7 +69,7 @@ class Model:
     async def run(self, ws, attempt, request):
         if self.child is None:
             # Even a trusted gateway cannot opt a Mac into online services.
-            self.child = await processor.start(self.role, b"offline")
+            self.child = await processor.start(self.role, b"offline", cpu=self.cpu)
             wire.check(await self.child.stdout.readline() == b"pjevo-ready\n")
         self.child.stdin.write(request.encode() + b"\n")
         await self.child.stdin.drain()

@@ -2,17 +2,18 @@
 
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import numpy as np
 import soundfile as sf
 
-from workers import compact, native
+from workers import backfill, compact, native, processor, remote
 
 
 def hashes(data):
@@ -59,6 +60,9 @@ class Lease:
             return dict(keep=self.keep)
         assert path == self.base + "finish"
         self.finished = fields
+        if fields.get("cpu"):
+            matches = [k for k, h in fields["rebuilt"].items() if h == hashes(self.archived[k])]
+            return dict(recovered=matches, retained=[], retiringChunks=len(matches))
         if self.proof is not None:
             return dict(recovered=sorted(set(self.uploads) - set(self.keep)), retained=sorted(self.keep))
         return {}
@@ -186,3 +190,110 @@ class Retention(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.roles, [] if stage == "source" else ["split"])
             self.assertIsNone(client.finished)
             self.assertFalse(client.uploads)
+
+    async def test_cpu_proof_and_repair_share_only_the_isolated_separator(self):
+        primary = remote.Model("split")
+        models = {"split": primary, "parts": remote.Model("parts"), "repair": remote.Model("repair")}
+        slots = list(native.STEMS[1:] + compact.SPLIT)
+        common = dict(id="1" * 32, attempt="2" * 32)
+        base = common["id"] + "/" + common["attempt"] + "/"
+        cpu = Lease(self.archive)
+        cpu.base = "compact/" + base
+        cpu_job = dict(**common, compact=1, cpu=True, slots=slots, protectedAudio=False,
+                       inputs={"source": len(self.archive["source"])})
+
+        async def run(model, ws, attempt, request):
+            self.assertEqual(model.cpu, model.role == "split")
+            if model.role == "split":
+                self.assertIsNot(model, primary)
+                self.assertIs(model, models["cpu_split"])
+                source, out = [Path(os.fsdecode(bytes.fromhex(x))) for x in request.split()]
+                await ws.send('{"progress":"voc 1/5"}')
+                return await self.infer("split", source.parent, out, {}, [source.name])
+            body = json.loads(request)
+            if model.role == "parts":
+                return await self.infer("parts", Path(body["lead"]).parent, Path(body["out"]), body, [])
+            return await self.infer("repair", Path(body["folder"]), Path(body["output"]), body,
+                                    [Path(u).name for u in body["song"]["audio"].values()])
+
+        with patch.object(remote.Model, "run", run):
+            self.assertTrue(await native.Attempt(cpu, models, cpu_job).process(self.root))
+            self.assertEqual(cpu.reads, [("input", "source")])
+            self.assertFalse(cpu.uploads)
+            self.assertIsNone(cpu.proof)
+            self.assertEqual(cpu.finished, dict(cpu=True, source=hashes(self.archive["source"]),
+                                                rebuilt={k: hashes(self.archive[k]) for k in slots}))
+            recovered = {k: cpu.finished["rebuilt"][k] for k in native.STEMS[1:]}
+            job = dict(**common, repair={"song": {}, "reasons": ["backing"]},
+                       recovery=dict(v=1, cpu=True, source=cpu.finished["source"], files=recovered),
+                       inputs={k: len(self.archive[k]) for k in ("source", "original")})
+            retry = Lease(self.archive)
+            retry.base = base
+            folder = self.root / "restore"
+            folder.mkdir()
+            self.assertTrue(await native.Attempt(retry, models, job).process(folder))
+            self.assertEqual(retry.finished["summary"], "All inputs match")
+            self.assertIs(models["split"], primary)
+            self.assertEqual(self.roles, ["split", "parts", "split", "repair"])
+            recovered["lead"] = ["0" * 64]
+            retry.finished = None
+            bad = self.root / "mismatch"
+            bad.mkdir()
+            with self.assertRaises(ValueError):
+                await native.Attempt(retry, models, job).process(bad)
+            self.assertIsNone(retry.finished)
+            self.assertEqual(self.roles[-1], "split")
+
+
+class CpuRecovery(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.job = dict(id="1" * 32, attempt="2" * 32, compact=1, cpu=True, protectedAudio=False,
+                        slots=list(native.STEMS[1:]), inputs={"source": 10})
+        self.client = Mock(post=AsyncMock())
+
+    async def test_cpu_override_confined_to_offline_separator_child(self):
+        with patch.dict(os.environ, PJEVO_SPLIT="/local/split", PJEVO_ACCELERATOR="auto", PJEVO_THREADS="9"), \
+                patch.object(processor.asyncio, "create_subprocess_exec", new_callable=AsyncMock) as spawn:
+            await processor.start("split", b"offline", cpu=True)
+            self.assertEqual(spawn.call_args.args, ("/local/split", "--worker"))
+            cpu = spawn.call_args.kwargs["env"]
+            self.assertEqual((cpu["PJEVO_ACCELERATOR"], cpu["PJEVO_THREADS"]), ("cpu", "4"))
+            self.assertEqual((os.environ["PJEVO_ACCELERATOR"], os.environ["PJEVO_THREADS"]), ("auto", "9"))
+            await processor.start("split", b"offline")
+            standard = spawn.call_args.kwargs["env"]
+            self.assertEqual((standard["PJEVO_ACCELERATOR"], standard["PJEVO_THREADS"]), ("auto", "9"))
+            with self.assertRaises(ValueError):
+                await processor.start("parts", b"offline", cpu=True)
+            self.assertEqual(spawn.await_count, 2)
+
+    async def test_cpu_claim_is_strict_before_any_io(self):
+        for invalid in (dict(cpu=1), dict(cpu="cpu"), dict(compact=True), dict(protectedAudio=True),
+                        dict(inputs={"source": -1}), dict(inputs={"../source": 1}),
+                        dict(slots=["original"]), dict(slots=["../lead"]), dict(slots=["lead", "lead"]),
+                        dict(flags=["-threads", "1"]), dict(command="custom"), dict(opus=1)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                attempt = native.Attempt(self.client, {}, self.job | invalid)
+                await attempt.process(Path("."))
+        for extra in (dict(cpu="cpu"), dict(flags=[]), dict(files={"../lead": []})):
+            recovery = dict(v=1, files={"lead": ["0" * 64]}, source=["1" * 64]) | extra
+            job = dict(id=self.job["id"], attempt=self.job["attempt"], recovery=recovery,
+                       repair={"song": {}}, inputs=dict.fromkeys(("original", "source", "backing", "instrumental"), 1))
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                await native.Attempt(self.client, {}, job).process(Path("."))
+        self.client.read.assert_not_called()
+        self.client.post.assert_not_awaited()
+
+    async def test_cli_has_one_cpu_consumer_and_releases_failures(self):
+        self.client.post.side_effect = [self.job, {}, {"idle": True}]
+        with patch("sys.argv", ["backfill", "--cpu-recovery"]), \
+                patch.dict(os.environ, PJEVO_WORKER_URL="https://unused.invalid"), \
+                patch.object(remote, "credentials", return_value={}), \
+                patch.object(native, "Client", return_value=self.client), \
+                patch.object(native.Attempt, "run", side_effect=ValueError("test")), \
+                patch.object(backfill.scratch, "recover"), patch.object(backfill.scratch, "require_space"), \
+                patch.object(backfill.asyncio, "sleep", new_callable=AsyncMock):
+            await backfill.main()
+        claim = call("compact/claim", compact=1, cpu=True)
+        self.assertEqual(self.client.post.await_args_list, [
+            claim, call("compact/" + self.job["id"] + "/" + self.job["attempt"] + "/fail"), claim,
+        ])

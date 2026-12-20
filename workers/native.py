@@ -119,6 +119,11 @@ class Attempt:
         if "compact" in job:
             transfer.check(type(job["compact"]) is int and job["compact"] == 1)
             self.base = "compact/" + self.base
+        if "cpu" in job:
+            transfer.check(job["cpu"] is True and set(job) == {
+                "id", "attempt", "compact", "cpu", "inputs", "slots", "protectedAudio",
+            })
+        self.cpu_split = False
         self.job, self.client, self.models = job, client, models
         self.last = 0
 
@@ -145,7 +150,14 @@ class Attempt:
 
     async def infer(self, role, folder, out, body, names):
         transfer.inputs(role, body, set(names))
-        model = self.models[role]
+        if role == "split" and self.cpu_split:
+            # Keep the ordinary, possibly accelerated separator intact. The
+            # owning processor closes both children on idle or shutdown.
+            if "cpu_split" not in self.models:
+                self.models["cpu_split"] = remote.Model("split", cpu=True)
+            model = self.models["cpu_split"]
+        else:
+            model = self.models[role]
         try:
             async with asyncio.timeout(2400):
                 return await model.run(self, self.job["attempt"],
@@ -178,14 +190,26 @@ class Attempt:
     async def compact_assets(self, folder):
         j = self.job
         slots = j["slots"]
-        transfer.check(set(j["inputs"]) == {"source"} and type(j["protectedAudio"]) is bool)
-        transfer.check(type(slots) is list and slots and len(set(slots)) == len(slots)
-                       and set(slots) <= set(STEMS + compact.SPLIT))
+        transfer.check(type(j["inputs"]) is dict and set(j["inputs"]) == {"source"}
+                       and type(j["protectedAudio"]) is bool)
+        transfer.valid_size("source", j["inputs"]["source"])
+        transfer.check(type(slots) is list and slots and all(s in STEMS + compact.SPLIT for s in slots)
+                       and len(set(slots)) == len(slots))
+        if j.get("cpu"):
+            transfer.check(not j["protectedAudio"] and "original" not in slots)
+            self.cpu_split = True
         await asyncio.to_thread(self.client.read, self.base + "input/source", folder / "source",
                                 j["inputs"]["source"])
         source = await asyncio.to_thread(compact.digests, folder / "source")
         candidates = [s for s in slots if s == "original" or not j["protectedAudio"]]
         rebuilt = await compact.rebuild(self, folder, candidates) if candidates else {}
+        if self.cpu_split:
+            # A second proof for existing, verified playback assets. Only
+            # the service can compare this candidate with its retained FLACs.
+            result = await self.client.post(self.base + "finish", cpu=True, source=source, rebuilt=rebuilt)
+            print("CPU verification recovered", result["recovered"], "retained", result["retained"],
+                  "retiring chunks", result["retiringChunks"], flush=True)
+            return True
         proof = await self.client.post(self.base + "prove", source=source, files=rebuilt)
         keep = proof["keep"]
         transfer.check(set(keep) <= set(slots) and set(keep) | set(rebuilt) == set(slots))
@@ -234,8 +258,12 @@ class Attempt:
         expected = set(STEMS[:3]) if scan else set(STEMS) if repair else (set() if request else {"source"})
         recovery = self.job.get("recovery")
         if recovery is not None:
-            transfer.check(repair and recovery["v"] == 1 and recovery["files"] and
-                           set(recovery["files"]) <= set(STEMS))
+            transfer.check(repair and type(recovery) is dict and set(recovery) <= {"v", "source", "files", "cpu"}
+                           and type(recovery.get("v")) is int and recovery["v"] == 1
+                           and type(recovery.get("cpu", False)) is bool and type(recovery.get("source")) is list
+                           and type(recovery.get("files")) is dict and recovery["files"]
+                           and set(recovery["files"]) <= set(STEMS))
+            self.cpu_split = recovery.get("cpu", False)
             expected = (expected - set(recovery["files"])) | {"source"}
         transfer.check(sum(map(bool, (repair, request, scan))) <= 1)
         transfer.check(set(self.job["inputs"]) == expected)
@@ -394,7 +422,7 @@ async def main():
                 scratch.recover()
                 scratch.require_space(3)
                 job = await client.post("claim", acquisitionProviders=list(providers),
-                                        checkInstrumental=True, opus=1, compact=1)
+                                        checkInstrumental=True, opus=1, compact=1, cpuRecovery=1)
                 if not job.get("idle"):
                     attempt = Attempt(client, models, job, providers)
                     try:

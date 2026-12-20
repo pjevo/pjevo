@@ -119,6 +119,8 @@ Install `workers/compact.py` with `workers/native.py` and use an FFmpeg build wi
 
 Use the authenticated `GET /processor/v2/compact/status` to compare version, queue and recovery counts. A missing checksum keeps the original files. Three failed attempts leave that version untouched for investigation. Mismatching outputs and corrected stems keep their lossless files. Preserve the original source recordings, model weights, separator and codec versions. Before upgrading the processor, verify that it reproduces the stored chunk checksums. A restore mismatch stops repair without affecting playback. See [audio delivery](audio-delivery.md) for the readback and retirement checks.
 
+For legacy recordings first separated on CPU, run `nice -n 10 python -B -m workers.backfill --cpu-recovery` on an updated processor. This optional second pass checks uncorrected versions whose original was verified and whose separated masters were retained. It uses an isolated four-thread CPU process. Verified tracks record the CPU setting for future repairs, which require an agent advertising `cpuRecovery: 1`. Mismatches keep their masters. Both outcomes preserve every playback URL. Run again after the primary migration drains to cover any late arrivals.
+
 ### Hardware acceleration for a background Mac processor
 
 On Apple silicon, keep the LaunchAgent's `ProcessType` set to `Background` and set `PJEVO_ACCELERATOR`, `PJEVO_SINGER_DEVICE` and `PJEVO_WHISPER_DEVICE` to `auto`. This lets the separator and singer models use Core ML and Whisper use Metal, with CPU fallback. The explicit CPU settings in the integration tests are for those tests only.
