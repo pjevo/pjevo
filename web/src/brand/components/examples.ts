@@ -63,7 +63,7 @@ export const examples = [
     'timing',
     'Lyric timing',
     'Player',
-    'Compare word and line timing. Use the delay buttons to move lyrics earlier or later and click the value to reset.',
+    'Compare word and line timing. Drag the lyric delay slider left for earlier lyrics or right for later lyrics. Select the time to reset.',
     ['Aligned', stage + 'mixer'],
     ['Catalog', stage + 'mixer'],
     ['Delayed', stage + 'mixer'],

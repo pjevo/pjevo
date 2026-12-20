@@ -58,11 +58,9 @@ import {
   Maximize,
   Mic2,
   Minimize,
-  Minus,
   Music2,
   Pause,
   Play,
-  Plus,
   RotateCcw,
   SkipBack,
   SkipForward,
@@ -216,6 +214,7 @@ function savedMix(): Mix {
 const number = (n: number) => String(n).padStart(2, '0')
 const clock = (s: number) => Math.floor(s / 60) + ':' + number(Math.floor(s % 60))
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
+const maxLyricDelay = 20
 const progress = (percent: number) =>
   ({ '--progress': clamp(percent, 0, 100) + '%' }) as CSSProperties
 function read(key: string, fallback: number) {
@@ -1478,7 +1477,7 @@ export default function Player(props: PlayerProps) {
     if (index === 1 && engine.tracks.length === 4) write('level.3', next[3])
   }
   function adjustDelay(n: number) {
-    const value = clamp(Math.round(n * 10) / 10, -20, 20)
+    const value = clamp(Math.round(n * 10) / 10, -maxLyricDelay, maxLyricDelay)
     setDelay(value)
     write('latency.' + id, value)
   }
@@ -1766,7 +1765,7 @@ export default function Player(props: PlayerProps) {
       setTime(0)
       return
     }
-    setDelay(clamp(read('latency.' + id, 0), -20, 20))
+    setDelay(clamp(read('latency.' + id, 0), -maxLyricDelay, maxLyricDelay))
     engine.recording = id
     if (!previous && (explicit || engine.recovery?.id !== id)) engine.forgetPlayback()
     engine.wanted = track?.playing ?? previous?.wanted ?? (explicit || retrying || !!engine.recovery?.playing)
@@ -2240,12 +2239,13 @@ export default function Player(props: PlayerProps) {
     [setup, language],
   )
   const delayText = useMemo(
-    () =>
-      delay.toLocaleString(language, {
+    () => t('{value}s', {
+      value: delay.toLocaleString(language, {
         minimumFractionDigits: 1,
         maximumFractionDigits: 1,
         signDisplay: 'exceptZero',
       }),
+    }),
     [delay, language],
   )
   const palette = useMemo(
@@ -2646,29 +2646,32 @@ export default function Player(props: PlayerProps) {
       )}
       {!!lyrics.length && (
         <div className="cp-between">
-          <span className="cp-tool-label">
-            <Clock3 size={16} aria-hidden="true" />
-            {t('Lyric delay')}
-          </span>
-          <div className="cp-stepper">
+          <div className="cp-delay-caption">
+            <label className="cp-tool-label" htmlFor="cp-lyric-delay">
+              <Clock3 size={16} aria-hidden="true" />
+              {t('Lyric delay')}
+            </label>
             <button
-              title={t('Earlier by 0.1s')}
-              aria-label={t('Show lyrics earlier')}
-              onClick={() => adjustDelay(delay - 0.1)}
+              className="cp-delay-reset"
+              title={t('Reset delay')}
+              aria-label={t('Reset delay')}
+              onClick={() => adjustDelay(0)}
             >
-              <Minus size={14} />
-            </button>
-            <button title={t('Reset delay')} onClick={() => adjustDelay(0)}>
-              {t('{value}s', { value: delayText })}
-            </button>
-            <button
-              title={t('Later by 0.1s')}
-              aria-label={t('Show lyrics later')}
-              onClick={() => adjustDelay(delay + 0.1)}
-            >
-              <Plus size={14} />
+              <RotateCcw size={16} aria-hidden="true" />
+              {delayText}
             </button>
           </div>
+          <Fader
+            id="cp-lyric-delay"
+            left={t('Earlier')}
+            right={t('Later')}
+            min={-maxLyricDelay}
+            max={maxLyricDelay}
+            step={0.1}
+            value={delay}
+            aria-valuetext={delayText}
+            onChange={adjustDelay}
+          />
         </div>
       )}
     </div>

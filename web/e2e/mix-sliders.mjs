@@ -251,12 +251,36 @@ async function run(browser, width, height) {
     }
     const saved = await levels()
     assert.deepEqual(saved, [90, 100, +(await doubles.inputValue()), 100])
+    const delay = slider('Lyric delay')
+    const reset = button('Reset delay')
+    assert.ok(await panel.locator('.cp-fader[data-centered] #cp-lyric-delay').isVisible())
+    assert.equal(await delay.inputValue(), '0')
+    await delay.press('Home')
+    assert.equal(await delay.inputValue(), '-20')
+    await delay.press('End')
+    assert.equal(await delay.inputValue(), '20')
+    await delay.scrollIntoViewIfNeeded()
+    const track = await delay.boundingBox()
+    for (const fraction of [0.25, 0.75]) {
+      const position = { x: track.width * fraction, y: track.height / 2 }
+      if (mobile) await delay.tap({ position })
+      else await delay.click({ position })
+      const seconds = Number(await delay.inputValue())
+      assert.ok(fraction < 0.5 ? seconds < 0 : seconds > 0)
+      assert.equal(await delay.getAttribute('aria-valuetext'), await reset.innerText())
+    }
+    await delay.fill('-1.2')
     await page.reload()
     await ready()
     assert.deepEqual(await levels(), saved)
+    assert.equal(await delay.inputValue(), '-1.2')
+    assert.equal(await reset.innerText(), '-1.2s')
+    await reset.click()
+    assert.equal(await delay.inputValue(), '0')
     vocalSplit = undefined
     await page.reload()
     await ready()
+    assert.equal(await delay.inputValue(), '0')
     assert.deepEqual(await levels(), [90, 100, 100])
     assert.equal(await doubles.count(), 0)
 
@@ -267,7 +291,7 @@ async function run(browser, width, height) {
       const state = await page.locator('.cp-stage').evaluate((stage) => {
         const opacity = (el, pseudo) => Number(getComputedStyle(el, pseudo).opacity)
         const labels = stage.querySelectorAll(
-          '.cp-mix > .cp-actions, .cp-tool-label, .cp-fader-text',
+          '.cp-mix > .cp-actions, .cp-tool-label, .cp-delay-reset, .cp-fader-text',
         )
         return {
           panel: opacity(stage.querySelector('.cp-mix')),
@@ -280,7 +304,7 @@ async function run(browser, width, height) {
       else assert.equal(state.panel, 1)
       assert.equal(state.bottom, idle ? 0 : 1)
       assert.ok(state.labels.every((n) => n === state.bottom))
-      assert.deepEqual(state.thumbs, Array(3).fill(state.bottom))
+      assert.deepEqual(state.thumbs, Array(4).fill(state.bottom))
       assert.deepEqual(await lyrics.boundingBox(), before)
     }
     await button('Play').click()

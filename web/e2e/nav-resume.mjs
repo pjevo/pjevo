@@ -158,7 +158,7 @@ async function run(browser, mobile) {
     if ((await mixer.getAttribute('aria-pressed')) !== 'true') await mixer.click()
     await button('Close mixer').waitFor()
     assert.equal(await player.locator('.cp-mix .cp-edit').count(), 0)
-    if (action === 'Edit lyrics') await button('Show lyrics earlier').waitFor()
+    if (action === 'Edit lyrics') await player.getByRole('slider', { name: 'Lyric delay' }).waitFor()
     else {
       assert.equal(await player.locator('.cp-lyrics-tools').count(), 0)
       await player.locator('.cp-empty').getByRole('button', { name: action }).waitFor()

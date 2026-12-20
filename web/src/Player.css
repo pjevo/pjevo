@@ -243,7 +243,7 @@
 }
 .cp-clock,
 .cp-timeline,
-.cp-stepper {
+.cp-delay-reset {
   font-variant-numeric: tabular-nums;
 }
 .cp-clock {
@@ -713,6 +713,7 @@
   .sq-stage > header,
   .cp-parts > summary,
   .cp-tool-label,
+  .cp-delay-reset,
   .cp-fader-text
 ),
 .cp-stage .cp-fader::after {
@@ -969,21 +970,34 @@
   min-width: 29px;
   white-space: nowrap;
 }
-.cp-stepper button:nth-child(2) {
-  min-width: 52px;
-  padding: 7px 3px;
-}
 .cp-stepper button:hover {
   background: #ffffff18;
 }
-.cp-lyrics-tools .cp-stepper {
+.cp-delay-caption {
   display: grid;
-  grid-template-columns: 1fr 1.4fr 1fr;
-  border-radius: 11px;
-  min-height: 37px;
-  align-items: stretch;
+}
+.cp-lyrics-tools .cp-fader {
+  background-color: var(--wash);
+}
+.cp-root .cp-delay-reset {
+  min-height: 24px;
+  justify-content: flex-start;
+  gap: 9px;
+  border-radius: 7px;
+  color: var(--gray);
+  font-size: 12px;
+  font-weight: 680;
+}
+.cp-root .cp-delay-reset:hover {
+  color: var(--white);
+  background: var(--wash);
 }
 @container (width < 300px) {
+  .cp-mix .cp-tool-label,
+  .cp-mix .cp-delay-reset {
+    gap: 5px;
+    font-size: 12px;
+  }
   .cp-compare button {
     font-size: 11px;
     padding-inline: 3px;
@@ -993,6 +1007,13 @@
 @container (width < 250px) {
   .cp-mix .cp-lyrics-tools > .cp-between {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .cp-delay-caption {
+    display: flex;
+    justify-content: space-between;
+  }
+  .cp-root .cp-delay-reset {
+    padding-inline: 8px;
   }
 }
 .cp-message {
@@ -1433,10 +1454,6 @@
   }
   .cp-presets button {
     height: 38px;
-  }
-  .cp-mix .cp-tool-label {
-    gap: 5px;
-    font-size: 12px;
   }
   .cp-stem {
     grid-template-columns: 37px minmax(0, 1fr);
