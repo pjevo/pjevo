@@ -1,6 +1,6 @@
 import { type DB, type Doc, body, check, id, ok } from "./state.ts"
 import { type Asset, type Files, MAX, collect, download, keys, publish, upload } from "./objects.ts"
-import type { Version } from "./library.ts"
+import type { AudioVersion } from "./library.ts"
 
 const tiers = ["low", "high"] as const
 const stems = ["lead", "backing", "instrumental"]
@@ -22,7 +22,7 @@ type Job = {
 // Keep the section index off the listing and the range-serving hot path.
 // Each version can publish one pair of packs, including after a repair revert.
 export function opusDetails(db: DB, songId: string, version: string) {
-  const index = db.get<Index>("opusIndex", version)
+  const index = db.media<Index>("opusIndex", version)
   if (!index) return
   const { generation, ...manifest } = index
   const url = "/media/" + songId + "/" + version + "-" + generation + "-"
@@ -56,7 +56,7 @@ function published(db: LibraryDB) {
 }
 
 export function opusAsset(db: DB, version: string, generation: string, tier: string) {
-  const packs = db.get<Packs>("opusFiles", version)
+  const packs = db.media<Packs>("opusFiles", version)
   if (packs?.generation === generation) return packs.files[tier]
 }
 
@@ -174,7 +174,7 @@ export function claimOpus(db: DB, worker: string, now: number, leaseTime: number
     }
     const attempts = old && old.version === s.version ? old.attempts : 0
     if (attempts >= maxAttempts) continue
-    const v = db.get<Version>("version", s.version)
+    const v = db.media<AudioVersion>("version", s.version)
     if (!v || v.songId !== s.id) continue
     const inputs = stems.every((k) => v.files[k])
       ? [...stems, ...(split.every((k) => v.files[k]) ? split : [])]
@@ -237,7 +237,7 @@ export async function processOpus(
   const group = "parts:" + attempt
   if (op === "input" && req.method === "GET") {
     check(file && !index && j.inputs.includes(file), "Input unavailable", 404)
-    const v = db.get<Version>("version", j.version)
+    const v = db.media<AudioVersion>("version", j.version)
     check(v && v.songId === key && v.files[file], "Input unavailable", 404)
     return download(db, v.files[file], req)
   }
@@ -278,7 +278,7 @@ export async function processOpus(
       const fresh = collect(db, group, tier, "audio/ogg", files[tier].size)
       check(JSON.stringify(fresh.parts) === JSON.stringify(files[tier].parts), "Upload changed", 409)
     }
-    const source = db.get<Version>("version", j.version)
+    const source = db.media<AudioVersion>("version", j.version)
     check(source && source.songId === key, "Recording changed", 409)
     const karaoke = manifest.low.karaoke && {
       low: manifest.low.karaoke.sizes.reduce((a, b) => a + b, 0),

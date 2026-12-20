@@ -127,7 +127,7 @@ test("Party watches, concurrent edits, safe handoff and session boundaries", asy
   await b.send("party", { ...phone, action: "resume" }, 404)
   const stale = a.send("party", watch, 409)
   await delay(50)
-  const pending = a.send("party", watch)
+  const pending = a.send("party", { ...watch, compact: true })
   await stale
   const joined = await b.send("party", { code, action: "join", name: "TV" })
   const tv = { code, token: joined.token }
@@ -160,7 +160,9 @@ test("Party watches, concurrent edits, safe handoff and session boundaries", asy
   assert.equal(remaining.room.main, self)
   assert.equal(remaining.room.devices.length, 1)
   const again = await b.send("party", { code, action: "join", name: "TV" })
-  const oldSession = b.send("party", { code, token: again.token, action: "watch", revision: again.room.revision }, 401)
+  const oldSession = b.send("party", {
+    code, token: again.token, action: "watch", revision: again.room.revision, compact: true,
+  }, 401)
   await delay(50)
   await register(b)
   await oldSession
@@ -168,6 +170,28 @@ test("Party watches, concurrent edits, safe handoff and session boundaries", asy
   assert.deepEqual((await a.send("party", watch)).room.devices, remaining.room.devices)
   await a.send("party", { ...phone, action: "leave" })
   await b.send("party", { code, action: "join", name: "TV" }, 404)
+})
+
+test("Unchanged party watches omit the queue only when the device opts in", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf), b = await browser(mf)
+  const queue = Array.from({ length: 1000 }, (_, i) => i.toString(16).padStart(32, "0"))
+  const created = await a.send("party", {
+    action: "create", name: "Phone", song: null, playing: false, position: 0, queue,
+    mix: [0, 100, 100, 100], volume: 0.75,
+  })
+  const code = created.room.code
+  const joined = await b.send("party", { action: "join", code, name: "TV" })
+  const watch = { action: "watch", code, revision: joined.room.revision }
+  const [compact, legacy] = await Promise.all([
+    a.send("party", { ...watch, token: created.token, compact: true }),
+    b.send("party", { ...watch, token: joined.token }),
+  ])
+  assert.deepEqual(compact, { unchanged: true })
+  assert.deepEqual(legacy.room, joined.room)
+  const fresh = await a.send("party", { ...watch, token: created.token, compact: true, revision: 0 })
+  assert.deepEqual(fresh.room.queue, queue)
+  assert.equal(fresh.room.isHost, true)
 })
 
 async function partySong(mf, a) {

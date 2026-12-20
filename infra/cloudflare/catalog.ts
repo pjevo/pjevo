@@ -47,14 +47,66 @@ export class Retry extends Error {
     super("Catalog temporarily unavailable")
   }
 }
+// Share only completed provider data and in-flight work within this Library.
+// Never retain requests, streams, provider credentials or personal projections.
+class Results<T> {
+  private entries = new Map<string, { value: T; size: number; until: number }>()
+  private pending = new Map<string, Promise<T>>()
+  private bytes = 0
+  constructor(
+    private capacity: number,
+    private sizeOf: (value: T) => number,
+  ) {}
+  async read(key: string, load: () => Promise<T>): Promise<T> {
+    const saved = this.entries.get(key)
+    if (saved) {
+      this.entries.delete(key)
+      if (saved.until > Date.now()) {
+        this.entries.set(key, saved)
+        return saved.value
+      }
+      this.bytes -= saved.size
+    }
+    const existing = this.pending.get(key)
+    if (existing) return existing
+    if (this.pending.size >= 64) return load()
+    const loading = load()
+    this.pending.set(key, loading)
+    try {
+      const value = await loading
+      const size = this.sizeOf(value) + key.length * 2
+      if (size <= this.capacity) {
+        this.entries.set(key, { value, size, until: Date.now() + 60_000 })
+        this.bytes += size
+        while (this.entries.size > 64 || this.bytes > this.capacity) {
+          const oldest = this.entries.keys().next().value!
+          this.bytes -= this.entries.get(oldest)!.size
+          this.entries.delete(oldest)
+        }
+      }
+      return value
+    } finally {
+      this.pending.delete(key)
+    }
+  }
+}
 export class Catalog {
   private config
   private cache?: { until: number; list: Plugin[] }
+  private discovering?: Promise<Plugin[]>
+  private searches = new Results<string>(2 * 1024 ** 2, (value) => value.length * 2)
+  private images = new Results<{ type: string; bytes: Uint8Array<ArrayBuffer> }>(
+    6 * 1024 ** 2, (value) => value.bytes.byteLength,
+  )
   constructor(public db: DB) {
     this.config = provider(db.env)
   }
   async plugins(): Promise<Plugin[]> {
     if (this.cache && this.cache.until > Date.now()) return this.cache.list
+    this.discovering ??= this.discover().finally(() => { this.discovering = undefined })
+    return this.discovering
+  }
+  private async discover() {
     const active = this.config.plugins.filter((p) => p.enabled).sort((a, b) => a.priority - b.priority)
     const legacy = this.config.plugins.find((p) => p.legacyIds)
     const all = await Promise.all(
@@ -171,10 +223,16 @@ export class Catalog {
     const until = this.db.put("cooldown", key, Date.now() + delay * 1000)
     return new Retry(key, until)
   }
-  async call(p: Plugin, op: string, args: Doc) {
+  private checkCooldown(p: Plugin, op: string) {
     const key = "plugin:" + (p.id || "default") + ":" + op,
       until = this.db.get<number>("cooldown", key)
     if (until && until > Date.now()) throw new Retry(key, until)
+  }
+  async call(p: Plugin, op: string, args: Doc) {
+    this.checkCooldown(p, op)
+    return this.send(p, op, args)
+  }
+  private async send(p: Plugin, op: string, args: Doc) {
     const url = "http://provider.internal/" + (p.id ? p.id + "/" : "") + "v1/" + op
     const res = await relay(
       this.db.env,
@@ -226,9 +284,18 @@ export class Catalog {
           : link
             ? { url: q }
             : { q, surface: video ? "video" : "music" }
-        const data = await json(await this.call(p, op, args))
-        check(Array.isArray(data) && (!link || data.length === 1))
-        return data.slice(0, 150).map((r) => this.row(p, r, video))
+        this.checkCooldown(p, op)
+        const load = async () => {
+          const data = await json(await this.send(p, op, args))
+          check(Array.isArray(data) && (!link || data.length === 1))
+          return data.slice(0, 150).map((r) => this.row(p, r, video))
+        }
+        // A pasted link may contain private query parameters. Cache only
+        // search and suggestion rows, before any user-specific filtering.
+        if (link) return load()
+        const key = JSON.stringify([p.id, p.namespace, p.legacyIds, p.capabilities.includes("artwork"), op, args, video])
+        const result = await this.searches.read(key, async () => JSON.stringify(await load()))
+        return JSON.parse(result) as Awaited<ReturnType<typeof load>>
       }),
     )
     const seen = new Set<string>()
@@ -243,10 +310,16 @@ export class Catalog {
     for (const p of await this.plugins()) {
       if (!owns(p, key) || !p.capabilities.includes("artwork")) continue
       try {
-        const res = await this.call(p, "artwork", { externalId: key.split("~").pop() })
-        const type = res.headers.get("content-type")?.split(";")[0] ?? ""
-        check(/^image\/(jpg|jpeg|png|webp|avif)$/.test(type))
-        return new Response(await bounded(res, 4 * 1024 ** 2), { headers: { "Content-Type": type } })
+        this.checkCooldown(p, "artwork")
+        const image = await this.images.read(JSON.stringify([p.id, key]), async () => {
+          const res = await this.send(p, "artwork", { externalId: key.split("~").pop() })
+          const type = res.headers.get("content-type")?.split(";")[0] ?? ""
+          check(/^image\/(jpg|jpeg|png|webp|avif)$/.test(type))
+          const bytes = await bounded(res, 4 * 1024 ** 2)
+          check(bytes.length)
+          return { type, bytes }
+        })
+        return new Response(image.bytes, { headers: { "Content-Type": image.type } })
       } catch {}
     }
     return new Response(null, { status: 404 })

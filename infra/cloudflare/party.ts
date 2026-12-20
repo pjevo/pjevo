@@ -315,6 +315,9 @@ export class Parties {
           live(this.db, a)
           this.prune(room)
           this.member(room, a, p.token)
+          // A timeout still renews presence and checks the session. Older
+          // clients expect the full queue even when nothing has changed.
+          if (p.compact === true && p.revision === room.revision) return ok({ unchanged: true })
         }
         return reply(room, device)
       }

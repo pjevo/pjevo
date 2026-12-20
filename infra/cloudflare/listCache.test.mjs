@@ -70,6 +70,8 @@ test("Repeated library polls reuse lists and isolate nested data from callers", 
     music: { id: "song", data: { artists: [{ name: "Artist" }] } },
     tracks: { release: "album", tracks: [{ title: "Recording" }] },
     "personal:alice": { id: "song", liked: true },
+    "lists:alice": { id: "playlist", songIds: ["song"] },
+    "lists:bob": { id: "playlist", songIds: ["other"] },
   }
   for (const [scope, value] of Object.entries(scopes)) {
     db.put(scope, value.id ?? value.release, structuredClone(value))
@@ -81,6 +83,7 @@ test("Repeated library polls reuse lists and isolate nested data from callers", 
     db.all("music")[0].data.artists.pop()
     db.all("tracks")[0].tracks[0].title = "Edited"
     db.all("personal:alice").splice(0)
+    db.all("lists:alice")[0].songIds.pop()
     for (const [scope, value] of Object.entries(scopes)) assert.deepEqual(db.all(scope), [value])
   }
   assert.equal(reads.length, polled)
@@ -211,12 +214,17 @@ test("Warm key reads are detached and track leases, holds, deletion and rollback
 
 test("Housekeeping evicts stale queue entries without dropping recent ones", async (t) => {
   const { db } = fixture(t)
+  const changes = []
+  db.onLibraryChange = (scope, key) => changes.push([scope, key])
   db.put("queue", "a", { at: 1, ids: ["one"] })
   const current = db.put("queue", "b", { at: Date.now(), ids: ["two"] })
   assert.equal(db.all("queue").length, 2)
   await db.clean()
   assert.deepEqual(db.all("queue"), [current])
   assert.equal(db.get("queue", "a"), undefined)
+  assert.deepEqual(changes.filter(([scope]) => scope === "queue"), [
+    ["queue", "a"], ["queue", "b"], ["queue", undefined],
+  ])
 })
 
 test("Unrelated profile, wallet and listening changes preserve reviewer projections", (t) => {
@@ -233,4 +241,84 @@ test("Unrelated profile, wallet and listening changes preserve reviewer projecti
   assert.equal(db.requesterLists.has("repair"), true)
   db.put("users", "a", { name: "Updated" })
   assert.equal(db.requesterLists.size, 0)
+})
+
+test("Media reads reuse only descriptors, with isolated values across scopes, libraries and rollback", (t) => {
+  const { db, reads } = fixture(t)
+  const other = fixture(t).db
+  const asset = { parts: [{ key: "audio/first", size: 15 }] }
+  const rows = {
+    cover: asset,
+    version: { songId: "song", files: { original: asset } },
+    opusFiles: { generation: "g", files: { low: asset } },
+    opusIndex: { generation: "g", low: { original: { sizes: [2, 13] } } },
+  }
+  for (const [scope, row] of Object.entries(rows))
+    db.put(scope, "a", scope === "version" ? { ...row, lyrics: ["text"], singers: { count: 2 } } : row)
+  for (const [scope, row] of Object.entries(rows)) assert.deepEqual(db.media(scope, "a"), row)
+  const before = reads.length
+  db.media("cover", "a").parts.pop()
+  db.media("version", "a").files.original.parts[0].size++
+  db.media("opusFiles", "a").files.low.parts.pop()
+  db.media("opusIndex", "a").low.original.sizes.reverse()
+  for (const [scope, row] of Object.entries(rows)) assert.deepEqual(db.media(scope, "a"), row)
+  assert.equal(reads.length, before)
+  assert.equal(other.media("cover", "a"), undefined)
+  assert.deepEqual(db.get("version", "a").lyrics, ["text"])
+  db.put("cover", "a", { parts: [] })
+  assert.deepEqual(db.media("cover", "a"), { parts: [] })
+  db.del("cover", "a")
+  assert.equal(db.media("cover", "a"), undefined)
+  db.del("opusFiles")
+  assert.equal(db.media("opusFiles", "a"), undefined)
+  assert.throws(() => db.tx(() => {
+    db.put("opusIndex", "a", { generation: "new" })
+    assert.equal(db.media("opusIndex", "a").generation, "new")
+    throw new Error("cancel")
+  }), /cancel/)
+  assert.deepEqual(db.media("opusIndex", "a"), rows.opusIndex)
+})
+
+test("Media eviction respects both recency and the UTF-8 byte limit", (t) => {
+  const { db, reads } = fixture(t)
+  for (let i = 0; i <= 256; i++) db.put("cover", String(i), { parts: [] })
+  for (let i = 0; i < 256; i++) db.media("cover", String(i))
+  db.media("cover", "0")
+  db.media("cover", "256")
+  db.media("cover", "0")
+  assert.equal(reads.length, 257)
+  db.media("cover", "1")
+  assert.equal(reads.length, 258)
+  for (const key of ["a", "b", "c"]) {
+    db.put("opusIndex", key, { text: "č".repeat(200000) })
+    db.media("opusIndex", key)
+  }
+  const warm = reads.length
+  db.media("opusIndex", "b")
+  db.media("opusIndex", "a")
+  assert.equal(reads.length, warm + 1)
+  db.put("opusIndex", "oversize", { text: "č".repeat(550000) })
+  db.media("opusIndex", "oversize")
+  db.media("opusIndex", "oversize")
+  db.media("opusIndex", "b")
+  assert.equal(reads.length, warm + 3)
+})
+
+test("Library change hooks include unrelated profile edits, deletes, bulk changes and rollback", (t) => {
+  const { db } = fixture(t)
+  const changes = []
+  db.onLibraryChange = (scope, key) => changes.push([scope, key])
+  db.put("users", "a", { name: "Singer" })
+  db.requesterLists.set("song", new Map())
+  db.put("users", "a", { name: "Singer", preferences: { queue: "[]" } })
+  db.del("lists:a", "mix")
+  db.clearSongDependents()
+  assert.throws(() => db.tx(() => {
+    db.put("music", "a", { title: "Edit" })
+    throw new Error("cancel")
+  }), /cancel/)
+  assert.deepEqual(changes, [
+    ["users", "a"], ["users", "a"], ["lists:a", "mix"], ["reset", undefined],
+    ["music", "a"], ["reset", undefined],
+  ])
 })

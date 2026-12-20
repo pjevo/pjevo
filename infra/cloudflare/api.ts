@@ -14,7 +14,8 @@ import {
   hash,
   text,
 } from "./state.ts"
-import { account, identity, live, session } from "./accounts.ts"
+import { account, identify, live, session, sessionKey } from "./accounts.ts"
+import { Snapshots } from "./snapshots.ts"
 import { Parties } from "./party.ts"
 import { playback, releaseRequest } from "./wallet.ts"
 import { Catalog, external } from "./catalog.ts"
@@ -45,6 +46,7 @@ import { MAX, MB, upload, collect } from "./objects.ts"
 
 export class API {
   private parties: Parties
+  private snapshots: Snapshots
   catalog: Catalog
   scheduler: Scheduler
   music: MusicBrainz
@@ -53,10 +55,37 @@ export class API {
     ctx: DurableObjectState,
   ) {
     migrateRequests(db)
+    this.snapshots = new Snapshots(db)
     this.parties = new Parties(db)
     this.music = new MusicBrainz(db)
     this.catalog = new Catalog(db)
     this.scheduler = new Scheduler(db, this.catalog, ctx)
+  }
+  private async health() {
+    const db = this.db
+    return {
+      ok: true,
+      name: "Pjevo",
+      website: "https://pjevo.com",
+      accounts: true,
+      hosted: true,
+      snapshotVersion: 1,
+      revision: db.env.PJEVO_REVISION,
+      playlists: true,
+      provider: await this.catalog.health(),
+      offline: false,
+      musicBrainz: this.music.enabled,
+      astra: false,
+      queuePriority: true,
+      resumableUpdates: true,
+      chunkedImports: true,
+      transcribe: true,
+      importLyrics: !!db.env.PJEVO_IMPORT_LYRICS,
+      modelWorkers: {
+        mode: "remote",
+        online: db.all("worker").filter((w) => w.at > Date.now() - 90000).length,
+      },
+    }
   }
   async handle(req: Request) {
     const db = this.db,
@@ -68,33 +97,15 @@ export class API {
       return this.scheduler.processor(req, req.headers.get("X-Worker-ID")!, path.slice(14))
     const get = method === "GET",
       post = method === "POST"
-    if (get && path === "/api/health")
-      return ok({
-        ok: true,
-        name: "Pjevo",
-        website: "https://pjevo.com",
-        accounts: true,
-        hosted: true,
-        revision: db.env.PJEVO_REVISION,
-        playlists: true,
-        provider: await this.catalog.health(),
-        offline: false,
-        musicBrainz: this.music.enabled,
-        astra: false,
-        queuePriority: true,
-        resumableUpdates: true,
-        chunkedImports: true,
-        transcribe: true,
-        importLyrics: !!db.env.PJEVO_IMPORT_LYRICS,
-        modelWorkers: {
-          mode: "remote",
-          online: db.all("worker").filter((w) => w.at > Date.now() - 90000).length,
-        },
-      })
+    if (get && path === "/api/health") return ok(await this.health())
     if (post && path === "/api/account/session") return session(db, req)
-    const a = await identity(db, req)
+    const library = get && path === "/api/library"
+    const since = req.headers.get("X-Pjevo-Library")
+    const health = library && (!since || q.has("health")) ? await this.health() : undefined
+    const a = identify(db, req, await sessionKey(req))
     check(a, "Sign in", 401)
     this.music.start()
+    if (library) return ok({ ...this.snapshots.read(a, since), health })
     const [, root, section, key = "", action = "", sub = "", ...extra] = path.split("/")
     if (root === "media" && (get || method === "HEAD") && valid(section) && !action)
       return media(db, a, req, visibleSong(db, a, section), key, this.parties)
@@ -109,9 +120,11 @@ export class API {
       return upload(db, req, "import:" + key, action, Number(sub), action === "file" ? MAX : 4 * MB, validate)
     }
     const p = get ? {} : await body(req, path === "/api/party" ? 64 * 1024 : undefined)
-    live(db, a)
-    // An async body read may have overlapped a concurrent account update.
-    a.user = db.get("users", a.user.id)!
+    if (!get) {
+      // An async body read may have overlapped a concurrent account update.
+      live(db, a)
+      a.user = db.get("users", a.user.id)!
+    }
     if (post && path === "/api/party") return this.parties.handle(a, p, req)
     if (section === "account") {
       if (key !== "review") {
@@ -238,7 +251,7 @@ export class API {
     if (section === "songs" && valid(key) && action === "metadata" && post && !sub)
       return this.music.edit(a, key, p)
     if (section === "songs" && !key && get) return ok(listing(db, a.user.id, a.reviewer))
-    const result = db.tx(() => {
+    const route = () => {
       if (section === "playlists")
         return playlist(db, a, method, key, method === "DELETE" ? { revision: Number(q.get("revision")) } : p)
       if (section === "queue" && key === "events" && post) return event(db, a, p)
@@ -339,7 +352,10 @@ export class API {
       }
       if (action === "review" && post) throw new Problem(503, "Online text review is disabled")
       throw new Problem(404, "Unknown route")
-    })
+    }
+    // A read-only miss (for example a removed song) must not roll back a
+    // transaction and discard the warm Library for every other session.
+    const result = get ? route() : db.tx(route)
     if (!get && ["feedback", "retry", "prioritize", "cancel"].includes(action)) this.scheduler.plan()
     return result
   }

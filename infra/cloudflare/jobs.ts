@@ -39,13 +39,15 @@ function progress(db: DB, j: Doc, patch: Doc) {
   check(old, "Missing job", 409)
   db.put(scope, key, { ...old, ...patch })
 }
-function sorted(db: DB) {
+type QueueValidity = { until: number; queued: boolean }
+function sorted(db: DB, validity?: QueueValidity) {
   const jobs = db.all("jobs")
   if (jobs.length < 2) return jobs
   const pending = new Set(jobs.filter((j) => !j.repair).map((j) => j.songId))
   const rank = new Map<string, number>()
   for (const queue of pending.size ? db.all("queue") : []) {
     if (queue.at < Date.now() - 120000) continue
+    if (validity) validity.until = Math.min(validity.until, queue.at + 120001)
     let pos = 0
     for (const key of queue.ids) if (pending.has(key)) rank.set(key, Math.min(pos++, rank.get(key) ?? Infinity))
   }
@@ -65,14 +67,15 @@ export function waitingForProcessing(s: Doc, j?: Doc) {
   return s.status === "processing" && s.stage === "Queued" && !s.retry &&
     !!j && !j.repair && !j.started && !j.resubmitted && j.phase !== "leased"
 }
-export function listing(db: DB, owner: string, admin: boolean) {
+export function listing(db: DB, owner: string, admin: boolean, validity?: QueueValidity): Doc[] {
   const personal = new Map(db.all("personal:" + owner).map((p) => [p.id, p]))
   const items = db
     .all("song")
     .sort((x, y) => y.createdAt - x.createdAt)
     .map((s) => summary(s, personal.get(s.id), admin) as Doc)
   const map = new Map(items.map((s) => [s.id, s]))
-  const jobs = sorted(db)
+  const jobs = sorted(db, validity)
+  if (validity) validity.queued = jobs.length > 0
   // Only for the reviewer display. Cancellation itself always checks the
   // current membership inside the transaction, even for an old browser tab.
   const people = admin && db.requesterLists.get("song")
@@ -84,10 +87,9 @@ export function listing(db: DB, owner: string, admin: boolean) {
       s.canCancel = canCancel(s)
   const rates = jobs.length ? db.all("speed") : []
   const rate = rates.length ? rates.reduce((sum, r) => sum + r.ratio, 0) / rates.length : 0.6
-  const lanes = Array.from(
-    { length: jobs.length ? Math.max(1, db.all("worker").filter((w) => w.at > Date.now() - 90000).length) : 0 },
-    () => 0,
-  )
+  const online = jobs.length ? db.all("worker").filter(w => w.at > Date.now() - 90000) : []
+  if (validity) for (const worker of online) validity.until = Math.min(validity.until, worker.at + 90000)
+  const lanes = Array.from({ length: Math.max(1, online.length) }, () => 0)
   // Estimate against the entire workload, but number only visible jobs.
   let position = 0
   for (const j of [...jobs.filter((j) => j.phase === "leased"), ...jobs.filter((j) => j.phase !== "leased")]) {

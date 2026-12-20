@@ -21,6 +21,7 @@ export type Version = {
   credit?: string
   repairCredit?: string
 }
+export type AudioVersion = Pick<Version, "songId" | "files">
 export function version(db: DB, s: Doc, v = s.version) {
   const current = db.get<Version>("version", v || "")
   check(current && current.songId === s.id, "Version unavailable", 404)
@@ -126,7 +127,7 @@ export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
 }
 export function media(db: DB, a: Actor, req: Request, s: Doc, path: string, parties: Parties) {
   if (path === "cover") {
-    const file = db.get<Asset>("cover", s.id)
+    const file = db.media<Asset>("cover", s.id)
     check(file, "Missing artwork", 404)
     return coverDownload(db, file, req)
   }
@@ -156,7 +157,13 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string, part
       403,
     )
   }
-  const file = pack ? opusAsset(db, pack[1], pack[2], pack[3]) : version(db, s, m[1]).files[m[2]]
+  let file: Asset | undefined
+  if (pack) file = opusAsset(db, pack[1], pack[2], pack[3])
+  else {
+    const current = db.media<AudioVersion>("version", m[1])
+    check(current && current.songId === s.id, "Version unavailable", 404)
+    file = current.files[m[2]]
+  }
   check(file, "Missing recording", 404)
   // The path includes the immutable version and stem or pack generation. Revalidate each reuse
   // after checking the current play, even if the previous play was authorized.
@@ -221,12 +228,16 @@ export async function suggestions(db: DB, a: Actor, catalog: Catalog, q: URLSear
   const seed = after && visible(db, a, after) ? after : undefined
   const exclude = new Set((q.get("exclude") || "").split(","))
   const ready = db.all("song").filter((s) => s.status === "ready" && s.id !== seed?.id)
-  const counts = new Map(
-    db
-      .all("learn")
-      .filter((l) => l.from === seed?.id)
-      .map((l) => [l.to, l.count]),
-  )
+  const counts = new Map<string, number>()
+  // Transition keys are "from:to". Seek only the prefix for this song.
+  if (seed) {
+    for (const row of db.sql.exec(
+      "SELECT value FROM records WHERE scope='learn' AND key>=? AND key<?", seed.id + ":", seed.id + ";",
+    )) {
+      const pair = JSON.parse(String(row.value))
+      counts.set(pair.to, pair.count)
+    }
+  }
   const local = ready
     .sort(
       (a, b) =>
@@ -491,11 +502,11 @@ export function visibleRepairs(db: DB, a: Actor, songId?: string) {
             min(json_extract(i.value,'$.position')) position
      FROM records i INDEXED BY reports_by_user
      JOIN records r ON r.scope='repair' AND r.key=json_extract(i.value,'$.job')
-     WHERE i.scope='reports' AND json_extract(i.value,'$.user')=?1
-       AND (?2 IS NULL OR json_extract(i.value,'$.songId')=?2)
+     WHERE i.scope='reports' AND json_extract(i.value,'$.user')=?
+       ${songId === undefined ? "" : "AND json_extract(i.value,'$.songId')=?"}
      GROUP BY r.key ORDER BY json_extract(r.value,'$.createdAt') DESC`,
     a.user.id,
-    songId ?? null,
+    ...(songId === undefined ? [] : [songId]),
   )
   for (const row of rows) {
     const { original, fixed, note, partPositions, ...job } = JSON.parse(String(row.job))
@@ -615,10 +626,16 @@ export function feedback(db: DB, a: Actor, s: Doc, method: string, action: strin
       }
     }
   } else check(method === "GET")
-  const votes = db.all("votes").filter((v) => v.songId === s.id)
+  const votes = db.sql.exec(
+    `SELECT count(*) FILTER (WHERE json_extract(value,'$.rating')='good') AS good,
+            count(*) FILTER (WHERE json_extract(value,'$.rating')='bad') AS bad
+     FROM records INDEXED BY votes_by_song
+     WHERE scope='votes' AND json_extract(value,'$.songId')=?`,
+    s.id,
+  ).one()
   return ok({
-    good: votes.filter((v) => v.rating === "good").length,
-    bad: votes.filter((v) => v.rating === "bad").length,
+    good: votes.good,
+    bad: votes.bad,
     job: visibleRepairs(db, a, s.id)[0] ?? null,
   })
 }

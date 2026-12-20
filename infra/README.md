@@ -35,11 +35,15 @@ For an optional Chromium check, install Playwright separately with its browser, 
 
 ### Track Library usage
 
-After `make cloud-build`, run `(cd infra/cloudflare && node --test readCosts.test.mjs listCache.test.mjs)` for SQLite read counts and cache invalidation checks. The local fixture counts rows on consumed SQL cursors, including rows filtered out by SQLite. It covers warm queue polls and a processor waking the object after a restart. Run `node --test web/test/libraryPoll.test.mjs` to check the hosted polling cadence.
+After `make cloud-build`, run `(cd infra/cloudflare && node --test readCosts.test.mjs listCache.test.mjs)` for SQLite read counts and cache invalidation checks. The local fixture counts rows on consumed SQL cursors, including rows filtered out by SQLite. It covers warm queue polls and a processor waking the object after a restart. Run `node --test web/test/{libraryPoll,accountSync,songDetails}.test.mjs` to check the hosted polling cadence, browser reuse and account isolation.
 
 In Cloudflare Analytics, filter both `durableObjectsPeriodicGroups` and `durableObjectsInvocationsAdaptiveGroups` to the `pjevo_Library` namespace. Compare sums of rows read, rows written and requests over the same complete UTC intervals. Separate deployments, active backfills, idle periods and outages. Worker log counts can identify frequent routes but do not attribute individual SQLite reads.
 
 SQLite is authoritative. Use `DB.put` and `DB.del` for cached scopes and invalidate affected lists after any bulk SQL change. Publish new recording versions through `publishVersion` to invalidate the drained Opus backlog marker immediately. The marker also expires after 15 minutes and is ignored across revisions. Checks for live sessions and playback grants run on each protected media request, including conditional requests.
+
+Hosted clients opt in when health advertises `snapshotVersion: 1`. The first `GET /api/library` returns the projected song list, request history, health and a revision. Subsequent requests send `X-Pjevo-Library`. The server compares only against that authenticated session’s last two revisions. A patch includes whole changed songs and, on membership or sort changes, their new ID order. A miss returns a complete list and history. Each browser requests health again every 12 seconds while polling. Same-session tabs may reuse a matching poll less than 350 ms old. The separate `GET /api/account/sync` reads current balance, preferences and playlists every 15 seconds while visible. Existing routes stay available for older clients.
+
+The Library retains up to eight session projections and four million serialized characters combined. Invalidate those projections when adding new sources of song or request data. Queue and worker deadlines also expire the projection without a write. Provider caches expire after 60 seconds and exclude pasted links and personalized results. Media caches hold file descriptors and section indexes only. Never include a grant, balance or session decision in a reusable response.
 
 ## Production settings
 

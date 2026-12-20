@@ -57,7 +57,17 @@ export async function body(req: Request, max?: number): Promise<Doc> {
 const cachedLists = new Set([
   "jobs", "music", "tracks", "queue", "worker", "speed", "repair", "holds", "opusJob", "instrumentalScan",
 ])
+// Only descriptors for authorized reads. Leave lyrics and singer timelines
+// out of range requests, even on the first read of a lossless version.
+const mediaColumns = {
+  version: "json_object('songId',json_extract(value,'$.songId'),'files',json_extract(value,'$.files'))",
+  cover: "value",
+  opusIndex: "value",
+  opusFiles: "value",
+}
+const maxMediaBytes = 1024 * 1024
 export class DB {
+  onLibraryChange?: (scope: string, key?: string) => void
   // Most UI polls read the same library. Keep an in-memory copy while the
   // object is active. SQLite remains authoritative across hibernation.
   private songs?: Map<string, Doc>
@@ -67,6 +77,37 @@ export class DB {
   private lists = new Map<string, Map<string, string>>()
   private listChars = 0
   private readonly maxListChars = 6_000_000
+  private mediaCache = new Map<string, { value: string; bytes: number }>()
+  private mediaBytes = 0
+  private dropMedia(id: string) {
+    this.mediaBytes -= this.mediaCache.get(id)?.bytes ?? 0
+    this.mediaCache.delete(id)
+  }
+  private invalidateMedia(scope: string, key?: string) {
+    if (!Object.hasOwn(mediaColumns, scope)) return
+    if (key !== undefined) return this.dropMedia(scope + ":" + key)
+    for (const id of this.mediaCache.keys()) if (id.startsWith(scope + ":")) this.dropMedia(id)
+  }
+  media<T>(scope: keyof typeof mediaColumns, key: string): T | undefined {
+    const id = scope + ":" + key
+    let entry = this.mediaCache.get(id)
+    if (entry) this.mediaCache.delete(id)
+    else {
+      const row = this.sql.exec(
+        `SELECT ${mediaColumns[scope]} AS value FROM records WHERE scope=? AND key=?`, scope, key,
+      ).toArray()[0]
+      if (!row) return
+      const value = String(row.value)
+      const bytes = enc.encode(value).length + enc.encode(id).length
+      if (bytes > maxMediaBytes) return JSON.parse(value)
+      entry = { value, bytes }
+      this.mediaBytes += bytes
+    }
+    this.mediaCache.set(id, entry)
+    while (this.mediaCache.size > 256 || this.mediaBytes > maxMediaBytes)
+      this.dropMedia(this.mediaCache.keys().next().value!)
+    return JSON.parse(entry.value)
+  }
   // The reviewer view joins requesters with display names on each poll.
   // Only its input tables can change the projection, including deletions.
   readonly requesterLists = new Map<"song" | "repair", Map<string, Doc[]>>()
@@ -89,6 +130,7 @@ export class DB {
     for (const scope of this.lists.keys()) if (scope.startsWith("personal:")) this.dropList(scope)
     this.dropList("repair")
     this.requesterLists.clear()
+    this.onLibraryChange?.("reset")
   }
   constructor(
     public storage: DurableObjectStorage,
@@ -99,6 +141,9 @@ export class DB {
     )
     storage.sql.exec(
       "CREATE INDEX IF NOT EXISTS reports_by_user ON records(json_extract(value,'$.user'),json_extract(value,'$.songId')) WHERE scope='reports'",
+    )
+    storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS votes_by_song ON records(json_extract(value,'$.songId'),json_extract(value,'$.rating')) WHERE scope='votes'",
     )
     storage.sql.exec(
       "CREATE INDEX IF NOT EXISTS requesters_by_song ON records(key) WHERE scope GLOB 'personal:*' AND json_extract(value,'$.requestedByMe')=1",
@@ -119,6 +164,9 @@ export class DB {
       this.requesterLists.clear()
       this.lists.clear()
       this.listChars = 0
+      this.mediaCache.clear()
+      this.mediaBytes = 0
+      this.onLibraryChange?.("reset")
       throw e
     }
   }
@@ -136,7 +184,7 @@ export class DB {
   }
   all<T = Doc>(scope: string): T[] {
     if (scope === "song" && this.songs) return [...this.songs.values()] as T[]
-    if (cachedLists.has(scope) || scope.startsWith("personal:")) {
+    if (cachedLists.has(scope) || scope.startsWith("personal:") || scope.startsWith("lists:")) {
       let list = this.lists.get(scope)
       if (!list) {
         list = new Map()
@@ -171,6 +219,7 @@ export class DB {
       (scope.startsWith("personal:") && this.requesterLists.has("song") &&
         this.get(scope, key)?.requestedByMe === (v as Doc).requestedByMe)
     this.sql.exec("INSERT OR REPLACE INTO records VALUES (?,?,?)", scope, key, data)
+    this.invalidateMedia(scope, key)
     if (!keepRequesters) this.changed(scope)
     if (scope === "song") this.songs?.set(key, JSON.parse(data))
     const list = this.lists.get(scope)
@@ -179,9 +228,11 @@ export class DB {
       list.set(key, data)
       this.trimLists()
     }
+    this.onLibraryChange?.(scope, key)
     return v
   }
   del(scope: string, key?: string) {
+    this.invalidateMedia(scope, key)
     this.changed(scope)
     if (scope === "song" && this.songs) key === undefined ? this.songs.clear() : this.songs.delete(key)
     if (key === undefined) this.sql.exec("DELETE FROM records WHERE scope=?", scope)
@@ -192,6 +243,7 @@ export class DB {
       this.listChars -= list?.get(key)?.length ?? 0
       list?.delete(key)
     }
+    this.onLibraryChange?.(scope, key)
   }
   throttle(key: string, n: number, ms = 60000) {
     const now = Date.now()
@@ -240,6 +292,7 @@ export class DB {
       this.sql.exec("DELETE FROM records WHERE scope='events' AND CAST(value AS INTEGER)<?", now - 86400000)
       this.sql.exec("DELETE FROM records WHERE scope='queue' AND json_extract(value,'$.at')<?", now - 86400000)
       this.dropList("queue")
+      this.onLibraryChange?.("queue")
     }
     const keys = this.sql
       .exec("SELECT key FROM garbage WHERE expires<=? LIMIT 128", Date.now())

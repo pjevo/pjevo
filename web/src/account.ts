@@ -1,3 +1,5 @@
+import type { Playlist } from './usePlaylists'
+
 export type Wallet = {
   unlimited: boolean
   available: number
@@ -22,6 +24,24 @@ export type Account = {
   preferences: Settings
 }
 let current: Account | undefined
+let snapshots = false
+export const snapshotsEnabled = () => snapshots && !!current
+export function disableSnapshots() {
+  if (!snapshots) return
+  snapshots = false
+  window.dispatchEvent(new Event('pjevo:legacy-sync'))
+}
+type AccountSync = { balance: Wallet; preferences: Settings; playlists: Playlist[] }
+// Capture the playlist generation before sending a combined read. An edit
+// acknowledged during the request must take precedence over its response.
+type PlaylistRead = () => (rows: Playlist[]) => void
+let beginPlaylistRead: PlaylistRead | undefined
+export function subscribePlaylistSync(start: PlaylistRead) {
+  beginPlaylistRead = start
+  return () => {
+    if (beginPlaylistRead === start) beginPlaylistRead = undefined
+  }
+}
 export const account = () => current
 export const librarian = () => !current || current.reviewer
 export const metered = () => !!current && !current.balance.unlimited
@@ -64,7 +84,9 @@ export async function accountCall<T>(
   if (!response.ok) {
     if (response.status === 402 && creditError) throw new Error(creditError)
     handleStatus(response.status)
-    throw new Error((await response.json().catch(() => ({}))).error || 'Account unavailable')
+    throw Object.assign(new Error((await response.json().catch(() => ({}))).error || 'Account unavailable'), {
+      status: response.status,
+    })
   }
   return response.json()
 }
@@ -148,7 +170,13 @@ export async function syncSettings(keepalive = false) {
 }
 export let chunkedImports = false
 export async function bootstrap() {
-  const health = await accountCall<{ accounts?: boolean; chunkedImports?: boolean }>('health')
+  const health = await accountCall<{
+    accounts?: boolean
+    chunkedImports?: boolean
+    hosted?: boolean
+    snapshotVersion?: number
+  }>('health')
+  snapshots = health.hosted === true && health.snapshotVersion === 1
   chunkedImports = health.chunkedImports === true
   if (!health.accounts) return
   if (location.hostname === '127.0.0.1') {
@@ -183,13 +211,9 @@ export async function bootstrap() {
   const sync = () => void syncSettings().catch(() => {})
   setInterval(sync, 1200)
   window.addEventListener('pagehide', () => void syncSettings(true).catch(() => {}))
-  async function pull() {
-    if (!current || document.hidden || localStorage.getItem(ownerKey) !== current.id) return
-    await refreshBalance()
-    await syncSettings()
-    const before = baseline
-    const remote = await accountCall<Settings>('account/preferences')
-    if (before !== baseline || busy || localStorage.getItem(ownerKey) !== current.id) return
+  const ownsSession = () => current?.session === data.session && localStorage.getItem(ownerKey) === data.id
+  function applyPreferences(before: Settings, remote: Settings) {
+    if (before !== baseline || busy || !ownsSession()) return
     const local = read()
     // Never switch an active performance or change the mix under a singer.
     // Apply those defaults at next launch. Queue changes are safe live.
@@ -202,9 +226,53 @@ export async function bootstrap() {
         window.dispatchEvent(new StorageEvent('storage', { key: 'pjevo.queue' }))
     }
   }
-  const refresh = () => void pull().catch(() => {})
+  let latest = 0
+  async function pull(id: number) {
+    if (!current || !ownsSession()) return
+    if (snapshotsEnabled()) {
+      // Preference changes already have a pending-write and baseline guard.
+      // Neither a slow push nor a failed push should block a credit check.
+      sync()
+      const before = baseline
+      const balance = current.balance
+      const acceptLists = beginPlaylistRead?.()
+      try {
+        const next = await accountCall<AccountSync>('account/sync')
+        if (id !== latest || !ownsSession()) return
+        // A playback or credit mutation can settle while the GET is in flight.
+        if (balance === current.balance) wallet(next.balance)
+        acceptLists?.(next.playlists)
+        applyPreferences(before, next.preferences)
+        return
+      } catch (error) {
+        if ((error as { status?: number }).status !== 404) throw error
+        if (id !== latest || !ownsSession()) return
+        disableSnapshots()
+      }
+    }
+    await refreshBalance()
+    await syncSettings()
+    const before = baseline
+    const remote = await accountCall<Settings>('account/preferences')
+    if (id === latest) applyPreferences(before, remote)
+  }
+  // Focus and visibility events often coincide. Let the next heartbeat
+  // supersede a stuck request even if neither event fires again.
+  let pulling = false
+  const refresh = () => {
+    if (document.hidden) return
+    const id = ++latest
+    pulling = true
+    void pull(id).catch(() => {}).finally(() => {
+      if (id === latest) pulling = false
+    })
+  }
+  const visible = () => {
+    if (snapshotsEnabled() && !pulling) refresh()
+  }
+  document.addEventListener('visibilitychange', visible)
   setInterval(refresh, 15000)
-  window.addEventListener('focus', refresh)
+  window.addEventListener('focus', () => { if (!pulling) refresh() })
   await syncSettings()
 }
 export function reloadAccount() {

@@ -36,7 +36,7 @@ type Session = {
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function call(body: Command, clock: PartyClock, signal?: AbortSignal): Promise<PartyReply> {
+async function call<T = PartyReply>(body: Command, clock: PartyClock, signal?: AbortSignal): Promise<T> {
   const start = performance.now()
   const timeout = AbortSignal.timeout(body.action === 'watch' ? 14000 : 6000)
   const response = await fetch('/api/party', {
@@ -154,14 +154,16 @@ export function useParty(
       s.resuming = resume
       const playId = activeTurn()
       try {
-        const result = await call(resume
+        const result = await call<PartyReply | { unchanged: true }>(resume
           ? { action: 'resume', ...grant(s), playId }
-          : { action: 'watch', ...grant(s), revision: s.room.revision },
+          : { action: 'watch', ...grant(s), revision: s.room.revision, compact: true },
           s.clock, signal,
         )
         if (signal.aborted) return
         setOffline(false)
         missed = 0
+        // Desktop and earlier hosted versions always send a full snapshot.
+        if ('unchanged' in result) continue
         const next = result.room
         if (resume && next.revision >= s.room.revision &&
             next.track.generation === s.room.track.generation &&

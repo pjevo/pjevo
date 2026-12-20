@@ -64,7 +64,8 @@ import Requests, {
 } from './Requests'
 import { LibraryCredits, MusicContext, MusicPage, MusicResults } from './MusicLibrary'
 import { musicIndex } from './musicIndex'
-import { fetchLibrary, idleRefreshMs, repairing, type LibrarySnapshot } from './libraryPoll'
+import { invalidateSongDetails } from './songDetails'
+import { fetchLibrary, forgetPeerPoll, idleRefreshMs, repairing, type LibrarySnapshot } from './libraryPoll'
 import { artists, pageRoute, playlistRoute, resolveModal, urlFor } from './navigation'
 import { PlaylistContext, usePlaylistStore } from './usePlaylists'
 import { PlaylistDialog, PlaylistLinks, PlaylistPage } from './PlaylistLibrary'
@@ -328,11 +329,25 @@ function App({layout}: {layout?: LibraryLayout}) {
   const lastLibrary = useRef<LibrarySnapshot | undefined>(undefined)
   const receivedAt = useRef(0)
   const refreshing = useRef(false)
+  // Keep the server revision intact. Personal replies that arrive during an
+  // older poll override only that poll's display, until the next live read.
+  const duringPoll = useRef(new Map<string, Partial<Song>>())
+  function personal(id: string, patch: Partial<Song>) {
+    if (!lastLibrary.current?.items.some((item) => item.id === id)) return refresh()
+    forgetPeerPoll()
+    invalidateSongDetails(id)
+    if (refreshing.current) {
+      const updates = duringPoll.current
+      updates.set(id, { ...updates.get(id), ...patch })
+    }
+    setSongs((items) => items.map((item) => item.id === id ? { ...item, ...patch } : item))
+  }
   function refresh() {
     return refreshLibrary()
   }
   async function refreshLibrary(previous?: LibrarySnapshot) {
     const i = ++fetchNo.current
+    duringPoll.current.clear()
     const before = localQueue.snapshot()
     refreshing.current = true
     try {
@@ -349,7 +364,8 @@ function App({layout}: {layout?: LibraryLayout}) {
         }
         lastLibrary.current = result
         receivedAt.current = performance.now()
-        setSongs(items)
+        const updates = duringPoll.current
+        setSongs(updates.size ? items.map((s) => updates.has(s.id) ? { ...s, ...updates.get(s.id) } : s) : items)
         setRequestHistory(overview)
         setOffline(false)
         setLoaded(true)
@@ -784,8 +800,11 @@ function App({layout}: {layout?: LibraryLayout}) {
   }
   async function like(s: Song) {
     try {
-      await send('songs/' + s.id, { liked: !s.liked }, 'PATCH')
-      await refresh()
+      const session = account()?.session
+      const result = await send<Song>('songs/' + s.id, { liked: !s.liked }, 'PATCH')
+      if (session !== account()?.session) return
+      if (result.id === s.id && typeof result.liked === 'boolean') personal(s.id, { liked: result.liked })
+      else await refresh()
     } catch (e) {
       notify(() => tIfKnown((e as Error).message))
     }
@@ -796,8 +815,14 @@ function App({layout}: {layout?: LibraryLayout}) {
       started.current = id
       saveStore('started', id)
     }
-    send('songs/' + id + '/played')
-      .then(refresh)
+    const session = account()?.session
+    send<Song>('songs/' + id + '/played')
+      .then((result) => {
+        if (session !== account()?.session) return
+        if (result.id !== id || !Number.isSafeInteger(result.plays) || result.playedAt === undefined)
+          return refresh()
+        personal(id, { plays: result.plays, playedAt: result.playedAt })
+      })
       .catch(() => {})
   }
   async function request(r: SearchResult, acquire = true, fromQueue = false, audio?: File) {

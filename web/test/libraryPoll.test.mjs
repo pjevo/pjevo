@@ -72,3 +72,103 @@ test('fresh reads on explicit refresh, account or role mismatch, and desktop pol
   await fetchLibrary(await fetchLibrary())
   assert.deepEqual(calls, { songs: 6, health: 6, requests: 6 })
 })
+
+test('hosted library merges deltas, validates sessions and only reuses fresh same-base peer updates', async (t) => {
+  const { bootstrap } = await import('../src/account.ts')
+  const target = new EventTarget()
+  const sent = []
+  let peer
+  target.BroadcastChannel = class {
+    constructor(name) { this.name = name; peer = this }
+    postMessage(data) { sent.push(data) }
+    close() { this.closed = true }
+  }
+  const store = new Map()
+  const storage = {
+    length: 0, getItem: key => store.get(key), setItem: (key, value) => store.set(key, value),
+  }
+  for (const [key, value] of Object.entries({
+    window: target, document: new EventTarget(), location: { hostname: 'example.org' },
+    localStorage: storage, sessionStorage: storage,
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { value, configurable: true })
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key])
+  }
+  t.mock.method(globalThis, 'setInterval', () => 1)
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const user = { id: 'guest', reviewer: false, session: 'one', preferences: {} }
+  const health = { accounts: true, hosted: true, snapshotVersion: 1 }
+  const items = [{ id: 'a', progress: 10 }, { id: 'b' }]
+  const overview = { songs: ['a'], repairs: [] }
+  const full = { revision: 'r1', items, health, overview }
+  const calls = []
+  let response = full
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === '/api/health') return Response.json(health)
+    if (url === '/api/account/session') return Response.json(user)
+    if (url === '/api/songs') return Response.json(items)
+    if (url === '/api/requests') return Response.json(overview)
+    assert.equal(init.headers.get('X-Pjevo-Account'), user.id)
+    assert.equal(init.cache, 'no-store')
+    calls.push([url, init.headers.get('X-Pjevo-Library')])
+    return response instanceof Response ? response : Response.json(response)
+  })
+  await bootstrap()
+  let previous = await fetchLibrary()
+  assert.deepEqual(calls, [['/api/library', null]])
+  const unchanged = { revision: 'r1' }
+  response = unchanged
+  const next = await fetchLibrary(previous)
+  assert.equal(next.items, previous.items)
+  assert.equal(next.overview, previous.overview)
+  assert.equal(next.health, previous.health)
+  assert.deepEqual(sent[0].update, unchanged)
+  const delta = { revision: 'r2', changes: [{ id: 'a', progress: 20 }] }
+  const offer = (base, age = 0) => peer.onmessage({ data: { base, at: Date.now() - age, update: delta } })
+  offer('r1')
+  previous = await fetchLibrary(next)
+  assert.equal(previous.items[0].progress, 20)
+  assert.equal(previous.items[1], next.items[1])
+  assert.equal(calls.length, 2)
+  assert.equal(sent.length, 1)
+  offer('r1')
+  response = { revision: 'r2' }
+  previous = await fetchLibrary(previous)
+  assert.deepEqual(calls.at(-1), ['/api/library', 'r2'])
+  offer('r2', 500)
+  response = { revision: 'r3', order: ['c', 'a'], changes: [{ id: 'c' }], overview: { songs: [], repairs: [] } }
+  previous = await fetchLibrary(previous)
+  assert.deepEqual(previous.items.map(song => song.id), ['c', 'a'])
+  assert.deepEqual(previous.overview.songs, [])
+  assert.equal(sent.length, 2)
+  offer('r3')
+  now = 12_000
+  response = { revision: 'r3', health }
+  previous = await fetchLibrary(previous)
+  assert.deepEqual(calls.at(-1), ['/api/library?health', 'r3'])
+  const old = peer
+  offer('r3')
+  updateAccount({ ...user, session: 'two' })
+  response = full
+  previous = await fetchLibrary(previous)
+  assert.equal(old.closed, true)
+  assert.notEqual(peer.name, old.name)
+  assert.deepEqual(calls.at(-1), ['/api/library', null])
+  for (const interval of [450, 1200]) {
+    const start = calls.length
+    for (now = 0; now < 60_000; now += interval) {
+      response = now ? { revision: 'r1', health } : full
+      previous = await fetchLibrary(now ? previous : undefined)
+    }
+    assert.equal(calls.length - start, Math.ceil(60_000 / interval))
+  }
+  response = new Response('{}', { status: 404 })
+  previous = await fetchLibrary(previous)
+  assert.equal(previous.revision, undefined)
+  assert.deepEqual(previous.items, items)
+  const count = calls.length
+  await fetchLibrary()
+  assert.equal(calls.length, count)
+})

@@ -1,7 +1,7 @@
 import { t } from './i18n.ts'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeftRight, Check } from 'lucide-react'
-import { api } from './api'
+import { songDetails } from './songDetails'
 import { partColors } from './lyricParts'
 import {
   loadPlayers,
@@ -72,7 +72,7 @@ export function UpcomingPlayers({ song }: { song: Song }) {
     const { signal } = controller
     async function load() {
       try {
-        const details = await api<Details>('songs/' + encodeURIComponent(id), { signal })
+        const details = await songDetails(song, signal)
         const count = details.singers?.count
         if (signal.aborted || !count || count < 2) return
         const base = loadPlayers(id, count)

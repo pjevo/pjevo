@@ -2,6 +2,7 @@ import { t, plural, tIfKnown, useLanguage, type MessageKey } from './i18n.ts'
 import { LibraryCredits } from './MusicLibrary'
 import { AccountButton, AccountDock } from './AccountButton'
 import { account, accountHeaders, librarian } from './account'
+import { invalidateSongDetails, songDetails } from './songDetails'
 import { audioProgress, type AudioDownload, type AudioProgress } from './audioDownload'
 import { layout, sameLayout, sectionEnd, OpusPlayback, type Layout } from './opusMix'
 import {
@@ -832,6 +833,7 @@ function Editor({
       })
       const data = await r.json()
       if (!r.ok) throw new Error(data.error || 'Unable to save lyrics')
+      invalidateSongDetails(song.id)
       if (drafts.get(song.id) === src) drafts.delete(song.id)
       onSave(data)
     } catch (e) {
@@ -1642,15 +1644,14 @@ export default function Player(props: PlayerProps) {
   }, [playing])
   // Word alignment and part assignments can change without replacing any audio.
   // Never publish stale work over another track, a newer pass or a manual edit.
-  function refreshTimeline(trackId: string, version?: string, fix?: string) {
+  function refreshTimeline(snapshot: Song, version?: string, fix?: string) {
+    const trackId = snapshot.id
     pendingLyrics.current?.abort()
     const request = new AbortController()
     pendingLyrics.current = request
     const { signal } = request
-    void fetch('/api/songs/' + encodeURIComponent(trackId), { signal, cache: 'no-store' })
-      .then(async (response) => {
-        if (!response.ok) throw new Error()
-        const updated: Details = await response.json()
+    void songDetails(snapshot, signal, revision)
+      .then((updated) => {
         const current = propsRef.current.song
         if (signal.aborted || current?.id !== trackId || updated.id !== trackId) return
         if (
@@ -1722,16 +1723,16 @@ export default function Player(props: PlayerProps) {
   const editing = dock === 'editor'
   useEffect(() => {
     const version = song?.alignmentVersion
-    if (!id || editing || details?.id !== id) return
+    if (!song || !id || editing || details?.id !== id) return
     const repaired = revision && revision !== loadedRepair.current
     if (repaired && props.repair?.previewAudio) setPendingAudio(id)
     if (repaired && (revisedParts || props.repair?.previewLyrics !== false)) {
-      const request = refreshTimeline(id, undefined, revision)
+      const request = refreshTimeline(song, undefined, revision)
       return () => request.abort()
     }
     if (repaired) loadedRepair.current = revision
     if (!version || details.alignmentVersion === version) return
-    const request = refreshTimeline(id, version)
+    const request = refreshTimeline(song, version)
     return () => request.abort()
   }, [id, revision, song?.alignmentVersion, details?.id, details?.alignmentVersion, editing])
   useEffect(() => {
@@ -1776,7 +1777,7 @@ export default function Player(props: PlayerProps) {
     setPitchBlock(undefined)
     setLoad(id ? {} : null)
     lastPlayToken.current = playToken
-    if (!id) {
+    if (!id || !song) {
       setTime(0)
       return
     }
@@ -1839,13 +1840,9 @@ export default function Player(props: PlayerProps) {
       if (account()) void finishTurn(true).then(advance)
       else advance()
     }
-    async function prepare(trackId: string) {
-      const response = await fetch('/api/songs/' + encodeURIComponent(trackId), {
-        signal,
-        cache: 'no-store',
-      })
-      if (!response.ok) throw new Error('Song details unavailable')
-      const data: Details = await response.json()
+    async function prepare(snapshot: Song) {
+      const trackId = snapshot.id
+      const data = await songDetails(snapshot, signal, revision)
       signal.throwIfAborted()
       setDetails(data)
       if (account() && !engine.wanted) {
@@ -2005,7 +2002,7 @@ export default function Player(props: PlayerProps) {
       if (engine.wanted) play()
       else engine.remember()
     }
-    prepare(id).catch((e) => {
+    prepare(song).catch((e) => {
       if (signal.aborted) return
       controller.abort()
       void finishTurn(false)
@@ -2888,7 +2885,10 @@ export default function Player(props: PlayerProps) {
               // Starting the same song restores its current panel in the URL.
               onDockChange(null)
             }}
-            onUpdated={props.onFeedbackUpdated}
+            onUpdated={() => {
+              invalidateSongDetails(song.id)
+              props.onFeedbackUpdated?.()
+            }}
           />
         </aside>
       )}

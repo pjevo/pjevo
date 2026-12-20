@@ -94,14 +94,14 @@ async function meter(t, initialize) {
   const bundle = await readFile(".cloudflare/output/v1/workers/default/bundle/index.js", "utf8")
   const mf = new Miniflare(await options())
   t.after(() => mf.dispose())
-  async function poll(path, user = 1, body) {
+  async function poll(path, user = 1, body, headers = {}, status = 200) {
     const res = await mf.dispatchFetch(origin + path, {
-      headers: user ? { Cookie: "__Host-pjevo=" + cookie(user), Origin: origin } : worker,
+      headers: user ? { Cookie: "__Host-pjevo=" + cookie(user), Origin: origin, ...headers } : worker,
       method: body ? "POST" : "GET",
       body: JSON.stringify(body),
     })
     const result = await res.json()
-    assert.equal(res.status, 200, JSON.stringify(result).slice(0, 120))
+    assert.equal(res.status, status, JSON.stringify(result).slice(0, 120))
     return result
   }
   return { poll, restart: async () => mf.setOptions(await options()) }
@@ -162,4 +162,119 @@ test("An idle processor can wake a cold Library without scanning published audio
   assert.equal(next.data.idle, true)
   assert.ok(next.reads < 10)
   t.diagnostic("Idle claim rows on initial scan and after restart: " + first.reads + ", " + next.reads)
+})
+
+test("Playlist polls and song-specific feedback and suggestions skip unrelated rows", async (t) => {
+  const { poll } = await meter(t, (db, sessions) => {
+    const user = key(2)
+    db.put("sessions", sessions[1], { id: key(10), user, expires: Date.now() + 600000 })
+    db.put("users", user, { id: user, registered: true, month: new Date().toISOString().slice(0, 7) + ":1" })
+    for (let i = 0; i < 100; i++) {
+      const id = key(1000 + i), job = key(2000 + i)
+      db.put("song", id, { id, status: "ready", createdAt: i })
+      db.put("lists:" + user, id, { id, songIds: [id] })
+      db.put("votes", user + ":" + id, { user, songId: id, rating: "good" })
+      db.put("reports", job, { id: job, user, job, songId: id, reason: "early" })
+      db.put("repair", job, { id: job, songId: id, createdAt: i, status: "applied" })
+      const to = key(1000 + (i + 1) % 100)
+      db.put("learn", id + ":" + to, { from: id, to, count: i + 1 })
+    }
+    db.put("votes", key(3) + ":" + key(1000), { user: key(3), songId: key(1000), rating: "bad" })
+  })
+  const after = key(1000)
+  await poll("/api/playlists", 2)
+  const playlists = await poll("/api/playlists", 2)
+  assert.equal(playlists.data.length, 100)
+  const feedback = await poll("/api/songs/" + after + "/feedback", 2)
+  assert.equal(feedback.data.good, 1)
+  assert.equal(feedback.data.bad, 1)
+  assert.equal(feedback.data.job.id, key(2000))
+  const path = "/api/suggestions?after=" + after
+  await poll(path, 2)
+  const suggestions = await poll(path, 2)
+  assert.equal(suggestions.data.items[0].id, key(1001))
+  assert.equal(suggestions.data.items[0].count, 1)
+  assert.equal(suggestions.data.items[1].source, "library")
+  const reads = [playlists.reads, feedback.reads, suggestions.reads]
+  t.diagnostic("Playlist, feedback and suggestion reads: " + reads.join(", "))
+  assert.ok(playlists.reads < 10 && feedback.reads < 20 && suggestions.reads < 10)
+})
+
+test("Only the current session can reuse a library revision, including after a queue change", async (t) => {
+  const { poll, restart } = await meter(t, seed)
+  const read = (user, base, path = "/api/library", status) =>
+    poll(path, user, undefined, base ? { "X-Pjevo-Library": base.revision } : {}, status)
+  const { data: full } = await read(1)
+  assert.equal(full.health.snapshotVersion, 1)
+  const songs = await poll("/api/songs")
+  const history = await poll("/api/requests")
+  assert.deepEqual(full.items, songs.data)
+  assert.deepEqual(full.overview, history.data)
+  await poll("/api/songs/" + key(9999), 1, undefined, {}, 404)
+  const idle = await read(1, full)
+  assert.deepEqual(idle.data, { revision: full.revision })
+  assert.equal(idle.reads, 2)
+  const member = (await read(2, full)).data
+  assert.notEqual(member.revision, full.revision)
+  assert.deepEqual(member.items, (await poll("/api/songs", 2)).data)
+  assert.deepEqual(member.overview, (await poll("/api/requests", 2)).data)
+  assert.equal(member.overview.requesters, undefined)
+  await poll("/processor/v2/" + key(3181) + "/" + key(4000) + "/progress", 0, {
+    stage: "Separating vocals", progress: 10,
+  })
+  const delta = await read(1, full)
+  assert.equal(delta.reads, 2)
+  assert.notEqual(delta.data.revision, full.revision)
+  assert.equal(delta.data.overview, undefined)
+  assert.equal(delta.data.items, undefined)
+  assert.equal(delta.data.changes.find(song => song.id === key(1181)).progress, 10)
+  const rows = new Map(delta.data.changes.map(song => [song.id, song]))
+  assert.deepEqual(full.items.map(song => rows.get(song.id) ?? song), (await poll("/api/songs")).data)
+  assert.deepEqual((await read(1, full)).data, delta.data)
+  assert.deepEqual((await read(1, delta.data, "/api/library?health")).data, {
+    revision: delta.data.revision, health: full.health,
+  })
+  await poll("/api/songs/" + key(1180) + "/cancel", 2, {})
+  const removed = (await read(2, member)).data
+  assert.ok(!removed.order.includes(key(1180)))
+  assert.deepEqual(removed.overview, (await poll("/api/requests", 2)).data)
+  const changed = (await read(1, delta.data)).data
+  assert.equal(changed.changes.find(song => song.id === key(1180)).canCancel, true)
+  assert.deepEqual(changed.overview, (await poll("/api/requests")).data)
+  assert.deepEqual((await read(1, full)).data.items, (await poll("/api/songs")).data)
+  await restart()
+  const cold = (await read(1, changed)).data
+  assert.ok(cold.items && cold.overview)
+  assert.notEqual(cold.revision, changed.revision)
+  await poll("/api/account/security", 1, { action: "logout" })
+  await read(1, cold, "/api/library", 401)
+  const bytes = data => Buffer.byteLength(JSON.stringify(data))
+  t.diagnostic(JSON.stringify({ oldSongBytes: bytes(songs.data), oldHistoryBytes: bytes(history.data),
+    unchangedBytes: bytes(idle.data), progressBytes: bytes(delta.data),
+    progressSongs: rows.size, unchangedReads: idle.reads, progressReads: delta.reads }))
+})
+
+test("Queue ranks and lane estimates refresh on time even when nobody writes", async (t) => {
+  const { poll } = await meter(t, (db, sessions) => {
+    const now = Date.now()
+    const user = key(1)
+    db.put("sessions", sessions[0], { id: key(10), user, expires: now + 600000 })
+    db.put("users", user, { id: user, registered: true, month: new Date().toISOString().slice(0, 7) + ":1" })
+    for (let i = 1; i < 3; i++) {
+      const songId = key(i)
+      db.put("song", songId, { id: songId, duration: 100, status: "processing", createdAt: i })
+      db.put("jobs", songId, { id: songId, songId, createdAt: i, phase: "ready" })
+    }
+    db.put("worker", "a", { at: now })
+    db.put("worker", "b", { at: now - 89000 })
+    db.put("queue", user, { at: now - 119000, ids: [key(2)] })
+  })
+  const initial = (await poll("/api/library")).data
+  assert.deepEqual(initial.items.map(row => row.processingPosition), [1, 2])
+  assert.deepEqual(initial.items.map(row => row.etaSeconds), [60, 60])
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  const { data } = await poll("/api/library", 1, undefined, { "X-Pjevo-Library": initial.revision })
+  assert.deepEqual(data.changes, (await poll("/api/songs")).data)
+  assert.deepEqual(data.changes.map(row => row.processingPosition), [2, 1])
+  assert.deepEqual(data.changes.map(row => row.etaSeconds), [120, 60])
 })

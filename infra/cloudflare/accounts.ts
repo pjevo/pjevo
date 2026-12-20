@@ -26,11 +26,15 @@ const cookie = "__Host-pjevo",
 const ip = (req: Request) => req.headers.get("X-Pjevo-Client-IP") || "unknown"
 const protectedAction = (a: Actor) =>
   check(!a.user.registered || a.session.verified > Date.now() - 300000, "Verify your passkey again", 403)
-export async function identity(db: DB, req: Request, optional = false): Promise<Actor | undefined> {
+export async function sessionKey(req: Request) {
   const token = /(?:^|; *)__Host-pjevo=([a-f0-9]{64})(?:;|$)/.exec(req.headers.get("Cookie") || "")?.[1]
-  const key = token ? await hash(token) : ""
+  return token ? hash(token) : ""
+}
+// Read the session and user together after the last asynchronous step.
+// Synchronous GET handlers can then use them without a second SQL lookup.
+export function identify(db: DB, req: Request, key: string, optional = false): Actor | undefined {
   const session = db.get<Session>("sessions", key)
-  if (!session || session.expires < Date.now()) {
+  if (!session || session.expires <= Date.now()) {
     if (session) db.del("sessions", key)
     if (optional) return
     throw new Problem(401, "Session expired")
@@ -73,7 +77,7 @@ async function issue(req: Request, registered: boolean) {
   return { key, session, headers: setCookie(raw, ttl / 1000) }
 }
 export async function session(db: DB, req: Request) {
-  const current = await identity(db, req, true)
+  const current = identify(db, req, await sessionKey(req), true)
   if (current) return ok(describe(db, current))
   db.throttle("guest:" + ip(req), 25, 3600000)
   const { key, session, headers } = await issue(req, false)
@@ -332,6 +336,12 @@ export async function account(db: DB, req: Request, a: Actor, path: string, p: D
     return ok({ conflicts })
   }
   if (path === "balance" && !post) return ok(balance(db, a))
+  if (path === "sync" && !post)
+    return ok({
+      balance: balance(db, a),
+      preferences: a.user.preferences,
+      playlists: db.all("lists:" + u),
+    })
   if (path === "" && post) {
     check(text(p.name, 60))
     a.user.name = text(p.name, 60)

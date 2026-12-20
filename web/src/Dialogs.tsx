@@ -19,6 +19,7 @@ import { RequestAttribution } from './Requests'
 import { LibraryCredits } from './MusicLibrary'
 import Feedback, { repairVersion, type Repair } from './Feedback'
 import { queueStatus } from './Preparation'
+import { invalidateSongDetails, songDetails } from './songDetails'
 import type { Song, Details, Line, Requester } from './types'
 import { api, asSong, canRetrySource, hasSyncedReplacement, send, type Modal, type Page } from './api'
 import {
@@ -98,7 +99,7 @@ export default function Dialogs({
   useEffect(() => {
     if (modal.type !== 'details' || reviewing) return
     const request = new AbortController()
-    api<Details>('songs/' + modal.song.id, { cache: 'no-store', signal: request.signal })
+    songDetails(modal.song, request.signal, revision)
       .then((fresh) => {
         if (!request.signal.aborted) setDetails(fresh)
       })
@@ -130,6 +131,7 @@ export default function Dialogs({
               ? 'Cancel request?'
               : hosted ? 'Hosted library' : 'Local library'
   const save = async (msg: MessageKey) => {
+    if (song) invalidateSongDetails(song.id)
     await refresh()
     close()
     notify(msg)
@@ -236,7 +238,8 @@ export default function Dialogs({
   }
   function apply() {
     run('Updating', async () => {
-      const fresh = await api<Details>('songs/' + song!.id)
+      // The stale-edit check needs its own read after the user chose Apply.
+      const fresh = await api<Details>('songs/' + song!.id, { cache: 'no-store' })
       if (JSON.stringify(fresh.lyrics) !== JSON.stringify(details?.lyrics))
         throw Error('Lyrics have changed. Reopen this song and run a new review.')
       const updated = await send<Details>('songs/' + song!.id, { lyrics: review }, 'PATCH')
@@ -469,7 +472,10 @@ export default function Dialogs({
                 close()
                 notify(receipt)
               }}
-              onUpdated={() => void refresh()}
+              onUpdated={() => {
+                invalidateSongDetails(song.id)
+                void refresh()
+              }}
             />
           )}
           {song.status === 'ready' && (

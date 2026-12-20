@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { api, send } from './api'
+import { snapshotsEnabled, subscribePlaylistSync } from './account'
 import { t } from './i18n.ts'
 
 export type Playlist = { id: string; name: string; songIds: string[]; revision: number }
@@ -28,15 +29,27 @@ export function usePlaylistStore(enabled: boolean) {
     void refresh()
     // Other browsers can edit the shared list. Keep this independent of the
     // much faster preparation polls, and stop polling in the background.
+    const unsubscribe = subscribePlaylistSync(() => {
+      const id = generation.current
+      return (rows) => {
+        if (id !== generation.current) return
+        generation.current++
+        setLists(rows)
+        setFailed(false)
+      }
+    })
     const check = () => {
-      if (!document.hidden) void refresh()
+      if (!snapshotsEnabled() && !document.hidden) void refresh()
     }
     const timer = window.setInterval(check, 15_000)
     document.addEventListener('visibilitychange', check)
+    window.addEventListener('pjevo:legacy-sync', check)
     return () => {
       generation.current++
+      unsubscribe()
       clearInterval(timer)
       document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('pjevo:legacy-sync', check)
     }
   }, [enabled, refresh])
 
