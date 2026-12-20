@@ -72,6 +72,7 @@ try {
     ], { encoding: 'utf8', timeout: 20000 })
     assert.match(html, /<svg [^>]*class="party-tv-code"[^>]*>.*Scan to pair this TV/s)
     assert.match(html, /Check that both screens show [A-F0-9]{4}/)
+    assert.doesNotMatch(html, /class="shelfRow"/)
     console.log('Chromium 63 opened the TV pairing screen')
   }
   browser = await (process.env.ENGINE === 'webkit' ? webkit : chromium).launch()
@@ -527,9 +528,12 @@ try {
   await Promise.all([reply(tv, 'tvCancel'), button(tv, 'Close dialog').click()])
   await tv.locator('.party-tv-code').waitFor({ state: 'detached' })
   await Promise.all([reply(tv, 'tvStart'), tv.goto(base + '/tv')])
+  assert.equal(await tv.locator('.shelfRow').count(), 0, 'skip artwork while pairing')
   await Promise.all([reply(tv, 'tvCancel'), button(tv, 'Enter invite code instead').click()])
   assert.equal(await tv.getByLabel('Device name').inputValue(), 'TV')
   await button(tv, 'Close dialog').click()
+
+  await tv.locator('.shelfRow').first().waitFor()
 
   // Reverse pairing starts with the TV. The phone's scanner opens a new
   // tab, which can approve the TV without taking over the original player.

@@ -27,8 +27,6 @@ import { TvCode } from './TvPairing'
 import { smartTv, tvName } from './useTvStage'
 import './PartyControls.css'
 
-let tvLaunch = smartTv && location.pathname === '/' && !location.hash
-
 function defaultName() {
   const agent = navigator.userAgent
   if (smartTv) return t('TV')
@@ -239,14 +237,12 @@ function PartyControls({ party }: { party: Party }) {
 
   useEffect(() => {
     setEnding(false)
-    const launch = tvLaunch
-    tvLaunch = false
     // Keep the invitation on screen for the creator. Guests see the song.
     if (room) {
       if (tv || self !== room.main) close()
       return
     }
-    if (/^\/tv\/?$/.test(location.pathname) || (launch && !restoring && !party.pairing)) {
+    if (party.tvLaunch) {
       setTvMode('pair')
       setOpen(true)
     }

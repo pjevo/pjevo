@@ -526,6 +526,10 @@ function App({layout}: {layout?: LibraryLayout}) {
   const term = q.trim(),
     isLink = looksLikeLink(term),
     searching = !!term && !isLink
+  // TVs without native image lazy loading otherwise request every cover
+  // behind the pairing dialog, competing with the QR code and stage audio.
+  const deferHome = !layout && page === 'Home' && !term &&
+    (party.tvLaunch || party.takingStage || presenting)
   const validLink = isLink && acceptsLink(term)
   const videoSearch = videos && (!music || (searching && scope === 'Videos'))
   const searchLibrary = (!music && !videos) || scope === 'Library'
@@ -626,7 +630,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     setFinding(false)
   }, [catalog])
   useEffect(() => {
-    if (!charts || suggested.length || (page !== 'Home' && page !== 'Explore') || term || genre)
+    if (deferHome || !charts || suggested.length || (page !== 'Home' && page !== 'Explore') || term || genre)
       return
     const c = new AbortController()
     const cached = getStore<{ key: string; list: SearchResult[]; at: number } | null>('chart-v4', null)
@@ -648,7 +652,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         if (!c.signal.aborted) setFinding(false)
       })
     return () => c.abort()
-  }, [page, term, genre, reload, charts, chartKey, suggested.length])
+  }, [deferHome, page, term, genre, reload, charts, chartKey, suggested.length])
   function go(dest: Page) {
     setDrawer(false)
     navigate({ ...pageRoute(dest), sort }, 'push', true)
@@ -1835,7 +1839,7 @@ function App({layout}: {layout?: LibraryLayout}) {
           {offline && <div className="err">{t('Local server disconnected. Reconnecting…')}</div>}
           {loaded ? (
             <div className="view" key={view}>
-              {content()}
+              {!deferHome && content()}
             </div>
           ) : (
             <div className="empty">

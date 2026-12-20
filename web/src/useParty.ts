@@ -88,6 +88,12 @@ export function useParty(
       ? undefined
       : savedParty(account()?.session ?? ''),
   )
+  // Decide before the first library render. A stored party takes priority
+  // on the TV home page, while a direct /tv visit always starts pairing.
+  const [tvLaunch, setTvLaunch] = useState(() =>
+    /^\/tv\/?$/.test(location.pathname) ||
+    (smartTv && location.pathname === '/' && !location.hash && !pending),
+  )
   const [room, setRoom] = useState<Room>()
   const [past, setPast] = useState<string[]>([])
   const [connecting, setConnecting] = useState(false)
@@ -221,6 +227,7 @@ export function useParty(
       stop: new AbortController(), tail: Promise.resolve(),
     }
     current.current = s
+    setTvLaunch(false)
     rememberParty(saved)
     setOffline(false)
     publish(s, s.room)
@@ -530,7 +537,11 @@ export function useParty(
     player, room, past, self: session?.self, performanceId, connecting, offline, calibration,
     advance: main ? -soundMs : calibration.advance,
     stageTiming: { soundMs, lyricsMs }, adjustStage, soundCheck,
-    tvStage, dismissInvite: () => setInviting(false),
+    tvStage, tvLaunch,
+    dismissInvite() {
+      setTvLaunch(false)
+      setInviting(false)
+    },
     adjust(ms: number) {
       if (main) return adjustStage('soundMs', -ms)
       calibration.save(ms)
