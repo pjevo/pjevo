@@ -1,6 +1,7 @@
 // Run from the repository root with a built server and web/dist.
 // Generated PCM, an isolated library, an anonymous TV and a second visitor.
 import assert from 'node:assert/strict'
+import { testOutputMemory } from './output-memory.mjs'
 import { testSoundCheck } from './sound-check.mjs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -148,7 +149,7 @@ try {
   const tv = await devices({ width: 1280, height: 800 })
   // Headless engines differ on native fullscreen. Exercise both an initial
   // denial (the TV needs a remote gesture) and successful automatic entry.
-  await tv.addInitScript(() => {
+  const mockFullscreen = () => {
     let active = null
     window.fullscreenRequests = 0
     Object.defineProperty(document, 'fullscreenEnabled', { value: true })
@@ -163,7 +164,8 @@ try {
       active = null
       document.dispatchEvent(new Event('fullscreenchange'))
     }
-  })
+  }
+  await tv.addInitScript(mockFullscreen)
   const tvStage = tv.locator('.cp-stage[data-tv-stage]')
   const lyricsOnly = async () => {
     await tvStage.locator('.cp-lyric.cp-current').waitFor()
@@ -613,6 +615,8 @@ try {
     headers: { 'X-Pjevo-Account': owner.id }, data: claim,
   })
   assert.ok([404, 409].includes(replay.status()), 'an approved pairing link is single use')
+  // The phone's mixer may have faded while the TV was being approved.
+  await mobile.mouse.move(160, 80)
   await button(mobile, 'Main stage').click()
   await fader(mobile, 'Stage volume').fill('62')
   await tv.waitForFunction(() => window.handoffs.at(-1)?.value === 0.62)
@@ -864,6 +868,7 @@ try {
   await leave(reopened)
   await disconnected(newPhone)
   console.log('Fresh phone invite, explicit TV pairing while paused and remote playback passed')
+  await testOutputMemory({ base, song: ids[0], devices, reply, button, mockFullscreen })
   assert.deepEqual(errors, [])
   console.log('Anonymous TV, starter-only credits, handoff, solo, remote mix, transport, queue and leave passed')
 } finally {

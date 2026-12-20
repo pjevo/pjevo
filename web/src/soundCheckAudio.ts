@@ -52,7 +52,7 @@ function listen(ctx: AudioContext, stream: MediaStream, seconds: number, signal:
 }
 
 export async function checkSound(engine: CheckEngine, party: Party, controller: AbortController,
-  listening: () => void) {
+  listening: (profile: string) => void) {
   const { signal } = controller
   const ctx = engine.context()
   if (ctx.state !== 'running') await ctx.resume()
@@ -79,9 +79,14 @@ export async function checkSound(engine: CheckEngine, party: Party, controller: 
     engine.devices.addEventListener('change', interrupt, { signal })
     if (ctx.state !== 'running') await ctx.resume()
     signal.throwIfAborted()
+    // Permission can reveal the actual output for the first time. Bind the
+    // measurement to that route before scheduling either set of tones.
+    const profile = await party.calibration.refresh()
+    signal.throwIfAborted()
+    if (!profile) throw 409
+    listening(profile)
     at = await party.soundCheck()
     signal.throwIfAborted()
-    listening()
     ctx.addEventListener('statechange', interrupt, { signal })
     navigator.mediaDevices.addEventListener('devicechange', interrupt, { signal })
     tones(engine, 'phone', at, party.now, 0.7, signal)

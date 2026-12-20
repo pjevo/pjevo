@@ -269,6 +269,23 @@
 .party-timing {
   margin-top: 20px;
 }
+.party-panel .party-profile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 7px 12px;
+  align-items: center;
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+.party-profile .dv-select {
+  position: relative;
+  min-width: 0;
+}
+@media (max-width: 440px) {
+  .party-panel .party-profile {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .party-timing .cp-delay {
   grid-template-columns: 44px minmax(0, 1fr);
 }

@@ -289,6 +289,72 @@ test("Party timing targets the active stage and song without moving playback or 
   assert.equal(restored.room.stageTiming, undefined)
 })
 
+test("Party stage output changes keep lyric timing and reject stale edits and measurements", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const tv = await browser(mf), phone = await browser(mf)
+  await register(tv)
+  const { song } = await partySong(mf, tv)
+  const { room: { code, track }, self, token } = await tv.send("party", {
+    action: "create", name: "TV", song, playing: false, position: 2, queue: [song],
+    mix: [0, 100, 100, 100], volume: 0.75,
+  })
+  const balance = await tv.send("account/balance")
+  const joined = await phone.send("party", { action: "join", name: "Phone", code })
+  const local = "a".repeat(32), external = "b".repeat(32)
+  const output = { action: "output", code, token, device: self, output: local, soundMs: -1500 }
+  const guest = { code, token: joined.token, device: self }
+  const timing = { ...guest, action: "timing", generation: track.generation, soundMs: 0, lyricsMs: -70 }
+  const check = { ...guest, action: "soundCheck", trackRevision: track.revision }
+  await phone.send("party", { ...output, ...guest }, 403)
+  await tv.send("party", { ...output, device: joined.self }, 409)
+  await tv.send("party", { ...output, previousOutput: external }, 409)
+  for (const invalid of [
+    { output: "A".repeat(32) }, { output: "TV speakers" }, { output: null }, { previousOutput: "x" },
+    { previousOutput: null }, { soundMs: 1501 }, { soundMs: -1501 }, { soundMs: 2.5 }, { soundMs: "20" },
+  ]) await tv.send("party", { ...output, ...invalid }, 400)
+  for (const edit of [timing, check]) {
+    await phone.send("party", { ...edit, stageOutput: null }, 400)
+    await phone.send("party", { ...edit, stageOutput: local }, 409)
+  }
+  const adjusted = await phone.send("party", timing)
+  const pending = await phone.send("party", check)
+  const watch = phone.send("party", { ...guest, action: "watch", compact: true, revision: pending.room.revision })
+  const first = await tv.send("party", output)
+  const expected = { ...adjusted.room, revision: pending.room.revision + 1, stageOutput: local }
+  assert.deepEqual((await watch).room, expected)
+  assert.deepEqual(first.room, { ...expected, isHost: true })
+  const active = await phone.send("party", { ...check, stageOutput: local })
+  const replay = await tv.send("party", { ...output, previousOutput: external })
+  assert.deepEqual(replay.room, { ...active.room, isHost: true })
+  await tv.send("party", { ...output, output: external }, 409)
+  // Even identical timing on a different speaker invalidates the microphone measurement.
+  const switched = await tv.send("party", { ...output, output: external, previousOutput: local, soundMs: 0 })
+  assert.deepEqual(switched.room, { ...first.room, revision: active.room.revision + 1, stageOutput: external })
+  for (const edit of [timing, check, { ...check, cancel: true }])
+    await phone.send("party", { ...edit, stageOutput: local }, 409)
+  await phone.send("party", { ...timing, stageOutput: external, soundMs: 50 })
+  const back = await tv.send("party", { ...output, previousOutput: external })
+  assert.deepEqual(back.room.stageTiming, { soundMs: -1500, lyricsMs: -70 })
+  assert.deepEqual(back.room.track, track)
+  assert.deepEqual(await tv.send("account/balance"), balance)
+  assert.deepEqual(await phone.send("account/balance"), phone.guest.balance)
+  const next = await tv.send("party", {
+    action: "select", code, token, song, queue: [], queueRevision: back.room.queueRevision, trackRevision: track.revision,
+  })
+  assert.equal(next.room.stageOutput, local)
+  assert.deepEqual(next.room.stageTiming, { soundMs: -1500 })
+  const handed = await tv.send("party", { action: "main", code, token, device: joined.self })
+  assert.equal(handed.room.stageOutput, undefined)
+  const seeded = await phone.send("party", { ...output, ...guest, device: joined.self, output: external, soundMs: 1500 })
+  assert.deepEqual(seeded.room.stageTiming, { soundMs: 1500 })
+  assert.equal(seeded.room.stageOutput, external)
+  await phone.send("party", { ...guest, action: "leave" })
+  const restored = await tv.send("party", { action: "resume", code, token })
+  assert.equal(restored.room.main, self)
+  assert.equal(restored.room.stageOutput, undefined)
+  assert.equal(restored.room.stageTiming, undefined)
+})
+
 test("Party sound checks schedule one pair of tones on a paused track without spending credits", async (t) => {
   const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
   const tv = await browser(mf), phone = await browser(mf), guest = await browser(mf)

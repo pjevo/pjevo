@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Check,
+  ChevronDown,
   CirclePlus,
   LoaderCircle,
   Link2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { metered } from './account'
+import { modes, type Mode } from './calibration'
 import { TimingFader } from './Fader'
 import { plural, t, useLanguage } from './i18n.ts'
 import type { Party } from './useParty'
@@ -411,6 +413,24 @@ function PartyControls({ party }: { party: Party }) {
             {showControls && room && (
               <>
                 <div className="party-timing">
+                  <label className="party-profile">
+                    {t('Timing profile')}
+                    <span className="dv-select">
+                      <select
+                        aria-label={t('Timing profile')}
+                        value={party.calibration.mode}
+                        disabled={!party.calibration.id}
+                        onChange={(e) => party.calibration.choose(e.target.value as Mode)}
+                      >
+                        {Object.entries(modes).map(([key, name]) => (
+                          <option key={key} value={key}>
+                            {t(name)}{key === 'auto' && party.calibration.label ? ' · ' + party.calibration.label : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown size={17} aria-hidden="true" />
+                    </span>
+                  </label>
                   <TimingFader
                     resetLabel={t('Reset sound timing')}
                     left={t('Sound timing')}

@@ -6,6 +6,7 @@ import { t, type MessageKey } from './i18n'
 import { lyricDelayMs, maxTimingMs, PartyClock, queueEdit, type Mix, type Room, type StageTiming } from './party'
 import { forgetParty, partyKey, rememberParty, savedParty, type Monitor, type SavedParty } from './partySession'
 import { partyRequest } from './partyRequest'
+import { useCalibration } from './useCalibration'
 import { smartTv, tvName, useTvStage } from './useTvStage'
 import type { Action } from './useUpNext'
 
@@ -91,10 +92,6 @@ export function useParty(
   const [past, setPast] = useState<string[]>([])
   const [connecting, setConnecting] = useState(false)
   const [inviting, setInviting] = useState(false)
-  const [localAdvance, setAdvance] = useState(() => {
-    const ms = getStore('partyAdvance', 0)
-    return Number.isInteger(ms) && Math.abs(ms) <= maxTimingMs ? ms : 0
-  })
   const [offline, setOffline] = useState(false)
   const [error, setError] = useState<MessageKey>()
   // A brand new performance needs a fresh grant even if the song is the
@@ -105,6 +102,8 @@ export function useParty(
     if (s !== current.current || next.revision < s.room.revision) return
     if (s.room.main !== next.main || s.room.track.generation !== next.track.generation)
       s.timing = undefined
+    if (s.room.stageOutput && s.room.stageOutput !== next.stageOutput && s.timing)
+      delete s.timing.soundMs
     if (s.room.track.generation !== next.track.generation) {
       // The server has already invalidated the old performance. Retire its
       // ticket before unloading can send a stale progress checkpoint.
@@ -428,7 +427,8 @@ export function useParty(
     // value, which another controller may have changed in the meantime.
     send(
       () => s.timing === timing && timing[field] === ms
-        ? { action: 'timing', device: room.main, generation: room.track.generation, [field]: ms }
+        ? { action: 'timing', device: room.main, generation: room.track.generation,
+            stageOutput: field === 'soundMs' ? room.stageOutput : undefined, [field]: ms }
         : undefined,
       () => {
         if (s.timing !== timing || timing[field] !== ms) return
@@ -455,11 +455,12 @@ export function useParty(
     if (!room || !s || s !== session || s.leaving || s.room.main === s.self) throw 409
     const result = await call({
       action: 'soundCheck', ...grant(s), device: room.main, trackRevision: room.track.revision,
+      stageOutput: room.stageOutput,
       ...(at === undefined ? {} : { cancel: true, at }),
     }, s.clock, s.stop.signal)
     publish(s, result.room)
     if (s !== current.current || s.leaving || s.room.main !== room.main ||
-        s.room.track.revision !== room.track.revision ||
+        s.room.track.revision !== room.track.revision || s.room.stageOutput !== room.stageOutput ||
         s.room.stageTiming?.soundMs !== room.stageTiming?.soundMs) throw 409
     if (at !== undefined) return at
     const check = s.room.soundCheck
@@ -484,23 +485,30 @@ export function useParty(
   const song = room?.track.song
   const localLyrics = useMemo(() => main && song ? savedStageLyrics(song) : 0,
     [main, song, room?.code, room?.track.generation])
-  const soundMs = room?.stageTiming?.soundMs ?? (main ? -localAdvance : 0)
+  const calibration = useCalibration(room, main)
+  const output = calibration.id
+  const registered = !!output && room?.stageOutput === output
+  const switching = main && room?.stageOutput && !registered
+  const soundMs = switching ? -calibration.advance
+    : room?.stageTiming?.soundMs ?? (main ? -calibration.advance : 0)
   const lyricsMs = room?.stageTiming?.lyricsMs ?? localLyrics
   useEffect(() => {
-    if (!main || !session) return
-    // Seed unassigned fields on a handoff or new song. The server fills
-    // only missing values, so a phone edit can safely beat this request.
-    const { main: device, track, stageTiming } = session.room
-    if (stageTiming?.soundMs !== undefined && (!song || stageTiming.lyricsMs !== undefined)) return
+    if (!main || !session || !output) return
+    const { main: device, track, stageTiming, stageOutput } = session.room
+    // Register the active output independently of the song. The server
+    // accepts a replacement only if it still has the expected old output.
+    const request = stageOutput !== output ? {
+      action: 'output', device, output, previousOutput: stageOutput, soundMs: -calibration.advance,
+    } : song && stageTiming?.lyricsMs === undefined ? {
+      action: 'timing', device, generation: track.generation, initialize: true, lyricsMs: localLyrics,
+    } : undefined
+    if (!request) return
     const controller = new AbortController()
     const { signal } = controller
-    async function initialize(s: Session) {
+    async function initialize(s: Session, command: Command) {
       for (let attempt = 0; !signal.aborted; attempt++) {
         try {
-          const result = await call({
-            action: 'timing', ...grant(s), device, generation: track.generation, initialize: true,
-            soundMs: -localAdvance, lyricsMs: song ? localLyrics : undefined,
-          }, s.clock, signal)
+          const result = await call({ ...grant(s), ...command }, s.clock, signal)
           if (!signal.aborted) publish(s, result.room)
           return
         } catch (e) {
@@ -509,26 +517,23 @@ export function useParty(
         }
       }
     }
-    void initialize(session)
+    void initialize(session, request)
     return () => controller.abort()
-  }, [session, main, song, room?.track.generation])
+  }, [session, main, song, room?.track.generation, room?.stageOutput, output])
   useEffect(() => {
-    if (!main) return
-    if (-soundMs !== localAdvance) {
-      setAdvance(-soundMs)
-      saveStore('partyAdvance', -soundMs)
-    }
-    if (song && lyricsMs !== savedStageLyrics(song)) saveStore('stageLyrics.' + song, lyricsMs)
-  }, [main, song, soundMs, lyricsMs])
+    if (main && registered && -soundMs !== calibration.advance) calibration.save(-soundMs)
+  }, [main, registered, output, soundMs, calibration.advance])
+  useEffect(() => {
+    if (main && song && lyricsMs !== savedStageLyrics(song)) saveStore('stageLyrics.' + song, lyricsMs)
+  }, [main, song, lyricsMs])
   return {
-    player, room, past, self: session?.self, performanceId, connecting, offline,
-    advance: main ? -soundMs : localAdvance,
+    player, room, past, self: session?.self, performanceId, connecting, offline, calibration,
+    advance: main ? -soundMs : calibration.advance,
     stageTiming: { soundMs, lyricsMs }, adjustStage, soundCheck,
     tvStage, dismissInvite: () => setInviting(false),
     adjust(ms: number) {
       if (main) return adjustStage('soundMs', -ms)
-      setAdvance(ms)
-      saveStore('partyAdvance', ms)
+      calibration.save(ms)
     },
     error: error && t(error),
     clearError: () => setError(undefined),

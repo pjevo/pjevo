@@ -30,14 +30,16 @@ export function useStageSoundCheck(engine: CheckEngine, party: Party) {
   }, [engine, at, now])
 }
 
-type Status = { message?: MessageKey; active?: boolean; saved?: { before: number; after: number } }
+type Status = { message?: MessageKey; active?: boolean; saved?: { before: number; after: number; id: string } }
 const interrupted = 'Sound check interrupted. Try again.'
 export function SoundCheck({ engine, party }: { engine: CheckEngine; party: Party }) {
   const { room } = party
   const current = useRef<AbortController | null>(null)
+  const latest = useRef(party)
+  const measuring = useRef<string | undefined>(undefined)
   const [status, setStatus] = useState<Status>({})
   const muted = !room?.volume
-  const ready = room?.stageTiming?.soundMs !== undefined && !party.offline
+  const ready = !!party.calibration.id && !!room?.stageOutput && room.stageTiming?.soundMs !== undefined && !party.offline
   const playing = room?.track.playing
   const supported = !!navigator.mediaDevices?.getUserMedia && typeof AudioWorkletNode !== 'undefined'
   function stop(message?: MessageKey) {
@@ -61,23 +63,35 @@ export function SoundCheck({ engine, party }: { engine: CheckEngine; party: Part
   }, [])
   useLayoutEffect(() => {
     if (current.current) stop(interrupted)
-  }, [room?.track.revision, room?.main, room?.stageTiming?.soundMs, party.advance, muted, ready])
+  }, [room?.track.revision, room?.main, room?.stageTiming?.soundMs, muted, ready])
+  useLayoutEffect(() => {
+    const previous = latest.current
+    latest.current = party
+    if (current.current && measuring.current &&
+        (measuring.current !== party.calibration.id ||
+          (previous.calibration.id === measuring.current && previous.advance !== party.advance))) stop(interrupted)
+  })
 
   async function begin() {
     if (current.current) return
     const controller = new AbortController()
+    measuring.current = undefined
     current.current = controller
     controller.signal.onabort = () => { if (current.current === controller) stop(interrupted) }
     setStatus({ active: true, message: 'Allow microphone access for the sound check.' })
     try {
-      const ms = await checkSound(engine, party, controller, () => {
+      const ms = await checkSound(engine, party, controller, (profile) => {
+        measuring.current = profile
         setStatus({ active: true, message: 'Listening for both sets of tones…' })
       })
       if (current.current !== controller) return
+      const device = latest.current
+      const id = device.calibration.id
+      if (!id || id !== measuring.current) return stop(interrupted)
       if (ms === null) return stop('Could not hear both sets of tones clearly. Move closer and try again.')
       current.current = null
-      party.adjust(-ms)
-      setStatus({ saved: { before: party.advance, after: -ms } })
+      device.adjust(-ms)
+      setStatus({ saved: { id, before: device.advance, after: -ms } })
     } catch (error) {
       if (current.current !== controller) return
       stop(error === 429 ? 'Too many attempts. Try again in a minute.'
@@ -90,7 +104,8 @@ export function SoundCheck({ engine, party }: { engine: CheckEngine; party: Part
       controller.abort()
     }
   }
-  const saved = status.saved?.after === party.advance ? status.saved : undefined
+  const saved = status.saved?.after === party.advance && status.saved.id === party.calibration.id
+    ? status.saved : undefined
   const disabled = !supported || playing || muted || !ready
   const help = !supported ? t('Use HTTPS and a browser with microphone support.')
     : playing ? t('Pause the song to check sound.')
@@ -98,6 +113,9 @@ export function SoundCheck({ engine, party }: { engine: CheckEngine; party: Part
     : !ready ? t('Waiting for the main stage…')
     : status.message ? t(status.message)
     : saved ? t('This device · {offset} ms', { offset: (saved.after < 0 ? '+' : '') + -saved.after })
+    : party.calibration.hasValue ? t('Saved timing · {offset} ms', {
+      offset: (party.advance < 0 ? '+' : '') + -party.advance,
+    })
     : t('The mic compares short tones from both devices. Audio stays here.')
   return (
     <div className="cp-sound-check" data-listening={status.active || undefined}>

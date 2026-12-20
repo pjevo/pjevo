@@ -47,7 +47,7 @@ CREATE TEMP TRIGGER sleep_party_device AFTER UPDATE OF active ON party_devices
  DELETE FROM party_turns WHERE device=OLD.id;
  UPDATE party_rooms SET revision=revision+1,
     body=CASE
-        WHEN main=OLD.id THEN json_remove(body,'$.mainAt','$.stageTiming','$.soundCheck')
+        WHEN main=OLD.id THEN json_remove(body,'$.mainAt','$.stageTiming','$.stageOutput','$.soundCheck')
         WHEN json_extract(body,'$.soundCheck.from')=OLD.id THEN json_remove(body,'$.soundCheck')
         ELSE body END,
     main=CASE WHEN main=OLD.id THEN
@@ -63,7 +63,7 @@ END;
 CREATE TEMP TRIGGER remove_party_device AFTER DELETE ON party_devices BEGIN
  UPDATE party_rooms SET revision=revision+1,
     body=CASE
-        WHEN main=OLD.id THEN json_remove(body,'$.mainAt','$.stageTiming','$.soundCheck')
+        WHEN main=OLD.id THEN json_remove(body,'$.mainAt','$.stageTiming','$.stageOutput','$.soundCheck')
         WHEN json_extract(body,'$.soundCheck.from')=OLD.id THEN json_remove(body,'$.soundCheck')
         ELSE body END,
     main=CASE WHEN main=OLD.id THEN

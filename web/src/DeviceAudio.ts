@@ -21,6 +21,10 @@ export class DeviceAudio extends EventTarget {
   output = ''
   problem: MessageKey | '' = ''
   switching = false
+  get selectedOutput() {
+    // On a restored party the mixer may mount before audio is unlocked.
+    return this.ctx ? this.output : rememberDevice('output')
+  }
   get canRoute() {
     return (
       !!this.ctx &&
@@ -37,13 +41,16 @@ export class DeviceAudio extends EventTarget {
     ctx.addEventListener('sinkchange', this.checkSink)
     const previous = rememberDevice('output')
     if (previous && this.canRoute) void this.route(previous)
+    else this.changed()
   }
   private changed() {
     this.dispatchEvent(new Event('change'))
   }
   private checkSink = () => {
     const sink = (this.ctx as { sinkId?: unknown })?.sinkId
-    if (!this.switching && this.output && sink === '') void this.fallback()
+    if (this.switching) return
+    if (this.output && sink === '') void this.fallback()
+    else this.changed()
   }
   private reconcile = async () => {
     if (!this.output || this.switching) return

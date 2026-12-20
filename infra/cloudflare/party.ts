@@ -27,6 +27,7 @@ type Room = {
   main: string
   mainAt?: number
   phase?: number
+  stageOutput?: string
   stageTiming?: { soundMs?: number; lyricsMs?: number }
   soundCheck?: { from: string; at: number }
   queue: string[]
@@ -82,6 +83,29 @@ function timing(song: string | null, { position, playing }: Doc) {
   check(within(position, 86400) && typeof playing === "boolean" && (song || !playing))
   return { position, playing }
 }
+function setStage(room: Room, main: string) {
+  if (main === room.main) return
+  room.main = main
+  delete room.mainAt
+  delete room.stageOutput
+  delete room.stageTiming
+  delete room.soundCheck
+}
+function setOutput(room: Room, device: Device, p: Doc) {
+  check(p.device === room.main, "The main stage changed", 409)
+  check(device.id === room.main, "Only the main stage can register its output", 403)
+  check(valid(p.output) && (p.previousOutput === undefined || valid(p.previousOutput)))
+  check(Number.isInteger(p.soundMs) && Math.abs(p.soundMs) <= 1500)
+  if (room.stageOutput === p.output) return false
+  check(room.stageOutput === p.previousOutput, "The stage output changed", 409)
+  // The phone may have adjusted timing before the TV's first registration.
+  // Switching speakers later always restores that output's own sound setting.
+  if (room.stageOutput || room.stageTiming?.soundMs === undefined)
+    room.stageTiming = { ...room.stageTiming, soundMs: p.soundMs }
+  room.stageOutput = p.output
+  delete room.soundCheck
+  return true
+}
 function adjustTiming(room: Room, device: Device, p: Doc) {
   check(p.device === room.main && p.generation === room.track.generation, "The stage or song changed", 409)
   check(p.initialize === undefined || typeof p.initialize === "boolean")
@@ -109,12 +133,7 @@ function changed(room: Room) {
 function rosterChanged(room: Room) {
   const active = online(room)
   if (room.soundCheck && !active.some((d) => d.id === room.soundCheck?.from)) delete room.soundCheck
-  if (!active.some((d) => d.id === room.main)) {
-    room.main = active[0]?.id ?? ""
-    delete room.mainAt
-    delete room.stageTiming
-    delete room.soundCheck
-  }
+  if (!active.some((d) => d.id === room.main)) setStage(room, active[0]?.id ?? "")
   changed(room)
 }
 function reply(
@@ -365,6 +384,10 @@ export class Parties {
     // Long polls sample the clock after the wait instead.
     const now = Date.now()
     const track = room.track
+    if ((p.action === "timing" || p.action === "soundCheck") && p.stageOutput !== undefined) {
+      check(valid(p.stageOutput))
+      check(p.stageOutput === room.stageOutput, "The stage output changed", 409)
+    }
     switch (p.action) {
       case "resume": {
         const inactive = device.dormant
@@ -412,11 +435,7 @@ export class Parties {
         return ok()
       case "main":
         check(online(room).some((d) => d.id === p.device))
-        if (room.main !== p.device) {
-          delete room.stageTiming
-          delete room.soundCheck
-        }
-        room.main = p.device
+        setStage(room, p.device)
         room.mainAt = now + 180
         break
       case "soundCheck":
@@ -445,12 +464,15 @@ export class Parties {
           room.soundCheck = { from: device.id, at: now + 2800 }
         }
         break
-      case "timing":
-        if (!adjustTiming(room, device, p)) {
+      case "output":
+      case "timing": {
+        const updated = p.action === "output" ? setOutput(room, device, p) : adjustTiming(room, device, p)
+        if (!updated) {
           device.seen = now
           return reply(room, device, now)
         }
         break
+      }
       case "mix":
         Object.assign(room, levels(p))
         break

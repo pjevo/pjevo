@@ -36,6 +36,11 @@ export async function testSoundCheck(phone, tv) {
     navigator.mediaDevices.getUserMedia = async () => {
       window.micCalls++
       if (!mobile || window.deny) throw new DOMException('Denied', 'NotAllowedError')
+      // Some browsers expose outputs only after the first mic permission.
+      navigator.mediaDevices.enumerateDevices = async () => [{
+        kind: 'audiooutput', deviceId: window.headset ? 'test-bt' : 'test-speaker',
+        label: window.headset ? 'Test headphones' : 'Test speaker', groupId: '',
+      }]
       window.fakeContext ??= new AudioContext()
       window.mic = window.fakeContext.createMediaStreamDestination()
       // Keep frames flowing between and after tones, just like a real mic.
@@ -86,6 +91,16 @@ export async function testSoundCheck(phone, tv) {
   assert.ok(commands.every((body) => JSON.stringify(body).length < 512))
   assert.equal(await tv.evaluate(() => localStorage.getItem('pjevo.partyAdvance') || '0'), '0')
 
+  const switchOutput = (headset) => phone.evaluate((value) => {
+    window.headset = value
+    navigator.mediaDevices.dispatchEvent(new Event('devicechange'))
+  }, headset)
+  await switchOutput(true)
+  await status.getByText(/The mic compares short tones/).waitFor()
+  assert.equal(await panel.getByRole('button', { name: 'Undo' }).count(), 0)
+  await switchOutput(false)
+  await status.getByText('This device · +120 ms').waitFor()
+  assert.equal(await phone.evaluate(() => window.micCalls), 2)
   await panel.getByRole('button', { name: 'Undo' }).click()
   assert.equal(await advance(), before)
 

@@ -49,7 +49,11 @@ On your phone, open **Mix → Main stage** to adjust the TV without leaving full
 
 To match your phone to the TV automatically, pause the song and tap **Check sound** in **Mix** on your phone. Allow microphone access and keep the phone where you normally listen. Both devices play short tones, even if personal sound is off. The microphone needs to hear both outputs. If you use headphones, hold one earpiece near the microphone. The check takes about seven seconds and uses no credits. Audio is analyzed on the phone and discarded.
 
-The result updates only this phone’s **Party → Sound timing**. Tap **Undo** to restore the previous value. The setting lasts across songs and refreshes. Repeat the check if you change speakers, headphones or the main stage. If the tones are unclear, the old setting stays in place. Use HTTPS for microphone access, or adjust timing manually if your browser or headphones prevent a reliable check.
+The result updates only this phone’s **Party → Sound timing**. Tap **Undo** to restore the previous value. If the tones are unclear, the old setting stays in place. Use HTTPS for microphone access, or adjust timing manually if your browser or headphones prevent a reliable check.
+
+**Party → Timing profile** defaults to **Automatic**. Check sound once for each combination of phone output and main stage output. For example, your phone speaker and Bluetooth headphones can each have a different delay for the same TV. Pjevo remembers both manual adjustments and sound checks in this browser, across songs, refreshes and new parties. Switching back restores the saved timing without opening the microphone. A new combination starts at zero. Your previous browser-wide setting carries over to the first combination you use.
+
+If the browser always reports the same system output, choose **Built-in speaker** or **Bluetooth headphones** under **Timing profile** when you switch. This selects the saved timing only. Use **Audio devices → Speakers** or your system settings to route the sound. Clearing site data removes saved profiles.
 
 The TV’s QR code expires after three minutes and works once. If the camera opens a browser outside your party, enter the party invite code on the phone first. The TV never needs a login or credits.
 

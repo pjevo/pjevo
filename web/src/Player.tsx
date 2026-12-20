@@ -104,7 +104,7 @@ import {
 } from './players'
 import Feedback, { rateGood, repairVersion, type Repair } from './Feedback'
 import RecordingCredits, { CreditsDetails } from './RecordingCredits'
-import { DeviceAudio } from './DeviceAudio'
+import type { DeviceAudio } from './DeviceAudio'
 import DeviceControls, { DeviceButton } from './DeviceControls'
 import PlaylistPicker from './PlaylistPicker'
 import { usePlaylists } from './usePlaylists'
@@ -237,7 +237,10 @@ function write(key: string, value: number) {
 // The gain graph and the clock span every section of a performance. A refill
 // schedules new sources on that same clock without restarting the mixer.
 class Transport {
-  devices = new DeviceAudio()
+  devices: DeviceAudio
+  constructor(devices: DeviceAudio) {
+    this.devices = devices
+  }
   ctx: AudioContext | null = null
   tracks: Stem[] = []
   blocks: AudioBlock[] = []
@@ -1241,7 +1244,7 @@ export default function Player(props: PlayerProps) {
   const id = song?.id
   const { enabled: canSave, savedIds } = usePlaylists()
   const inPlaylist = !!id && savedIds.has(id)
-  const [engine] = useState(() => new Transport())
+  const [engine] = useState(() => new Transport(party.calibration.devices))
   const [details, setDetails] = useState<Details | null>(null)
   const [introSong, setIntroSong] = useState<string>()
   const pendingLyrics = useRef<AbortController | null>(null)
@@ -2781,7 +2784,7 @@ export default function Player(props: PlayerProps) {
               />
             </div>
           )}
-          {!main && <SoundCheck engine={engine} party={party} />}
+          {!main && <SoundCheck key={room.stageOutput} engine={engine} party={party} />}
         </div>
       )}
       {levelsPanel}

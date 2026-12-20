@@ -62,9 +62,18 @@ enum Action {
     Main {
         device: String,
     },
+    Output {
+        device: String,
+        output: String,
+        #[serde(default, deserialize_with = "present")]
+        previous_output: Option<String>,
+        sound_ms: i16,
+    },
     Timing {
         device: String,
         generation: u32,
+        #[serde(default, deserialize_with = "present")]
+        stage_output: Option<String>,
         #[serde(default)]
         initialize: bool,
         #[serde(flatten)]
@@ -73,6 +82,8 @@ enum Action {
     SoundCheck {
         device: String,
         track_revision: u32,
+        #[serde(default, deserialize_with = "present")]
+        stage_output: Option<String>,
         #[serde(default)]
         cancel: bool,
         #[serde(default, deserialize_with = "present")]
@@ -178,6 +189,8 @@ struct Room {
     #[serde(default, skip_serializing_if = "StageTiming::is_empty")]
     stage_timing: StageTiming,
     #[serde(skip_serializing_if = "Option::is_none")]
+    stage_output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     sound_check: Option<SoundCheck>,
     queue: Vec<String>,
     queue_revision: u32,
@@ -216,6 +229,18 @@ fn conflict() -> ApiError {
 fn fresh(expected: u32, actual: u32) -> Result<()> {
     if expected != actual {
         return Err(conflict());
+    }
+    Ok(())
+}
+fn valid_output(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+fn guard_output(expected: Option<&str>, room: &Room) -> Result<()> {
+    if let Some(output) = expected {
+        check(valid_output(output))?;
+        if room.stage_output.as_deref() != Some(output) {
+            return Err(conflict());
+        }
     }
     Ok(())
 }
@@ -594,6 +619,7 @@ fn update(
                     main_at: None,
                     phase: None,
                     stage_timing: StageTiming::default(),
+                    stage_output: None,
                     sound_check: None,
                     queue: queue.clone(),
                     queue_revision: 1,
@@ -683,17 +709,51 @@ fn update(
             )?;
             if main != *device {
                 room.stage_timing = StageTiming::default();
+                room.stage_output = None;
                 room.sound_check = None;
                 main.clone_from(device);
             }
             room.main_at = Some(at + 180);
         }
+        Action::Output {
+            device: target,
+            output,
+            previous_output,
+            sound_ms,
+        } => {
+            if main != *target {
+                return Err(conflict());
+            }
+            if main != device {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Only the main stage can register its output.".into(),
+                ));
+            }
+            check(valid_output(output) && previous_output.as_deref().is_none_or(valid_output))?;
+            check((-1500..=1500).contains(sound_ms))?;
+            changed = room.stage_output.as_ref() != Some(output);
+            if changed {
+                if room.stage_output != *previous_output {
+                    return Err(conflict());
+                }
+                // Preserve a phone edit that reached a new stage first, but
+                // never carry one speaker's correction over to the next.
+                if room.stage_output.is_some() || room.stage_timing.sound_ms.is_none() {
+                    room.stage_timing.sound_ms = Some(*sound_ms);
+                }
+                room.stage_output = Some(output.clone());
+                room.sound_check = None;
+            }
+        }
         Action::Timing {
             device: target,
             generation,
+            stage_output,
             initialize,
             offsets,
         } => {
+            guard_output(stage_output.as_deref(), &room)?;
             if main != *target || room.track.generation != *generation {
                 return Err(conflict());
             }
@@ -713,9 +773,11 @@ fn update(
         Action::SoundCheck {
             device: target,
             track_revision,
+            stage_output,
             cancel,
             at: expected,
         } => {
+            guard_output(stage_output.as_deref(), &room)?;
             check(*cancel || expected.is_none())?;
             // Unconditional cleanup is idempotent. Completing a measurement
             // with its timestamp requires the exact check to still be live.
