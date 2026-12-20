@@ -2,11 +2,19 @@
 
 ## Hosted playback
 
-Pjevo stores the FLAC originals and stems for editing, analysis and fallback. The Mac processor creates two indexed packs per published version. Both use stereo 48 kHz Opus with constrained variable bitrate. Original, Guide, Karaoke and Instrumental use 96 or 128 kbps. Individual vocal streams use 48 or 64 kbps. Original is the sum of the published parts so approved repairs are audible. Guide adds lead at 25% to Karaoke. Recordings without stems use the original alone.
+Pjevo keeps the source recording and any lossless parts that the processor cannot reproduce exactly. The Mac processor creates two indexed packs per published version. Both use stereo 48 kHz Opus with constrained variable bitrate. Original, Guide, Karaoke and Instrumental use 96 or 128 kbps. Individual vocal streams use 48 or 64 kbps. Original is the sum of the published parts so approved repairs are audible. Guide adds lead at 25% to Karaoke. Recordings without stems use the original alone.
 
 The player requests just the first 1.5 seconds, then up to four seconds per refill within its ten-second window. Each range contains an independently decodable Ogg stream. The encoder reuses packets from a continuous encode and the player blends a 20 ms overlap after up to 80 ms of decoder history. A seek can start directly in the target section. All parts use a shared clock, including on 44.1 kHz output devices.
 
-The player uses actual pack sizes to favor a preset under 5 MB and respects Save-Data. A slow refill lowers the quality for the audible mix together. An upgrade requires three timely refills and enough headroom. The player reuses decoded sections when possible. A server error gets one attempt at the other quality. A browser without suitable Opus decoding can use the existing FLAC stream.
+The player uses actual pack sizes to favor a preset under 5 MB and respects Save-Data. A slow refill lowers the quality for the audible mix together. An upgrade requires three timely refills and enough headroom. The player reuses decoded sections when possible. A server error gets one attempt at the other quality.
+
+## Lossless recovery and browser fallback
+
+The Mac verifies each retained source and reruns the original decode and separation offline. Only identical 8 MiB chunk hashes qualify a FLAC for removal. Audio repairs keep their corrected stems. The processor fetches and verifies any other unmatched FLAC before making its compatibility rendition. A future repair fetches the source and retained tracks and checks rebuilt lossless inputs against the recorded hashes before invoking the repair model. A different model or encoder can invalidate this check. Preserve the processor build and model versions when upgrading.
+
+Each track has a pre-encoded 48 kHz stereo MP3 at 128 kbps without an inter-frame bit reservoir. The player seeks by frame and accounts for decoder delay. Reviewers can hear the source recording independently of the corrected mix. Playback uses the existing Opus packs and only reads the fallback after an error. The processor reads back and verifies the uploaded MP3s before the library switches the fallback URLs. Versions still waiting for verification retain their FLAC paths. Old URLs remain available for one hour to let open players finish. The last version referencing a lossless chunk schedules its deletion.
+
+Run `node web/e2e/compact.mjs` with the processor Python environment and Playwright installed after building the web app. It exercises bounded MP3 loads, seeks and reviewer playback with failing Opus requests.
 
 A custom mix requests only audible channels, including upcoming automatic vocal cues. Harmony and doubles share the combined backing render while their gains match. A change of source keeps the old mix playing until the replacement is ready, then fades between aligned samples over 30 ms. Moving an already active fader adjusts gain directly. The play grant, listening counter and song clock stay in place.
 

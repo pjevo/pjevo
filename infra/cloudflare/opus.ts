@@ -17,6 +17,7 @@ type Job = {
   attempts: number
   expires: number
   background?: boolean
+  historical?: boolean
 }
 
 // Keep the section index off the listing and the range-serving hot path.
@@ -31,11 +32,14 @@ export function opusDetails(db: DB, songId: string, version: string) {
 
 type Packs = {
   generation: string
+  // When metadata-only repairs share all chunks, each URL still has its own generation.
+  sharedFrom?: string
   files: Files
   karaoke?: { low: number; high: number; flac: number }
 }
 type Size = { low: number; high: number; karaoke?: Packs["karaoke"] }
-type LibraryDB = DB & { opusSizes?: Map<string, Size> }
+type Target = { id: string; version: string; completedAt?: number }
+type LibraryDB = DB & { opusSizes?: Map<string, Size>; opusVersions?: Target[] }
 
 // Keep only sizes on this Library instance. Polling idle processors shouldn't
 // reread every published version. SQLite remains authoritative on cold start.
@@ -60,22 +64,68 @@ export function opusAsset(db: DB, version: string, generation: string, tier: str
   if (packs?.generation === generation) return packs.files[tier]
 }
 
+function identical(a: Files = {}, b: Files = {}) {
+  const slots = Object.keys(a)
+  return slots.length === Object.keys(b).length &&
+    slots.every((name) => JSON.stringify(a[name]) === JSON.stringify(b[name]))
+}
+
+// Called in the same transaction as publishing a metadata-only repair.
+// Validate the stored inputs, even when some lossless slots have been retired.
+export function reuseOpus(db: LibraryDB, fromVersion: string, toVersion: string) {
+  if (fromVersion === toVersion || db.media("opusFiles", toVersion) || db.media("opusIndex", toVersion)) return false
+  const packs = db.media<Packs>("opusFiles", fromVersion)
+  const index = db.media<Index>("opusIndex", fromVersion)
+  if (!packs || !index || index.generation !== packs.generation) return false
+  const from = db.media<AudioVersion>("version", fromVersion)
+  const to = db.media<AudioVersion>("version", toVersion)
+  if (!from || !to || from.songId !== to.songId ||
+      !identical(from.files, to.files) || !identical(from.compact, to.compact)) return false
+  const generation = id()
+  const sharedFrom = packs.sharedFrom ?? packs.generation
+  db.put("opusOwners", sharedFrom, (db.get<number>("opusOwners", sharedFrom) ?? 1) + 1)
+  db.put<Packs>("opusFiles", toVersion, { ...packs, generation, sharedFrom })
+  db.put<Index>("opusIndex", toVersion, { ...index, generation })
+  const slot = from.files.lead || from.compact?.lead ? "lead" : "original"
+  if (from.files[slot] && !from.compact?.[slot])
+    db.put("compactQueue", toVersion, { songId: from.songId, version: toVersion, attempts: 0, expires: 0 })
+  db.opusSizes = undefined
+  return true
+}
+
 export function removeOpus(db: LibraryDB, version: string) {
   // Invalidate instead of mutating the cache inside the song deletion transaction.
   db.opusSizes = undefined
+  db.opusVersions = undefined
+  dropLease(db, version)
   db.del("clock", "opusIdle")
   const packs = db.get<Packs>("opusFiles", version)
-  if (packs) db.retire(keys(packs.files))
+  if (packs) {
+    const sharedFrom = packs.sharedFrom ?? packs.generation
+    const count = db.get<number>("opusOwners", sharedFrom) ?? 1
+    if (count === 1) db.retire(keys(packs.files))
+    else if (count === 2) db.del("opusOwners", sharedFrom)
+    else db.put("opusOwners", sharedFrom, count - 1)
+  }
   db.del("opusFiles", version)
   db.del("opusIndex", version)
 }
 
-export function cancelOpus(db: DB, songId: string) {
-  const job = db.get<Job>("opusJob", songId)
+function dropLease(db: DB, key: string) {
+  const job = db.get<Job>("opusJob", key)
   if (!job) return
   // Unpublished chunks are already in the normal R2 garbage queue.
   db.del("parts:" + job.attempt)
-  db.del("opusJob", songId)
+  db.del("opusJob", key)
+}
+
+// Selection changes and deletion invalidate work for that song, including
+// any historical version which may now be selected or no longer exist.
+export function cancelOpus(db: LibraryDB, songId: string) {
+  db.opusVersions = undefined
+  dropLease(db, songId)
+  for (const j of db.all<Job>("opusJob"))
+    if (j.historical && j.songId === songId) dropLease(db, j.version)
 }
 
 const eligible = (s: Doc) => s.status === "ready" && s.version && s.duration > 0 && s.duration <= 1200
@@ -96,7 +146,7 @@ export function opusStatus(db: DB, since: string | null = null) {
     }
   }
   const sizes = published(db)
-  const jobs = new Map(db.all<Job>("opusJob").map((j) => [j.songId, j]))
+  const jobs = new Map(db.all<Job>("opusJob").filter((j) => !j.historical).map((j) => [j.songId, j]))
   let total = 0, ready = 0, active = 0, failed = 0, lowBytes = 0, highBytes = 0
   const karaoke = { count: 0, lowBytes: 0, highBytes: 0, flacBytes: 0, lowOver5MB: 0 }
   for (const s of db.all("song")) {
@@ -145,32 +195,49 @@ export function opusStatus(db: DB, since: string | null = null) {
   })
 }
 
-// Derive the backlog from active versions. This covers existing recordings,
-// new publications and repairs without a bulk rewrite or a second queue.
-export function claimOpus(db: DB, worker: string, now: number, leaseTime: number, background = false) {
-  const jobs = new Map(db.all<Job>("opusJob").map((j) => [j.songId, j]))
+// Only an explicit historical backfill scans version IDs. Keep this small
+// projection for the rest of the batch, without reading complete lyric sheets.
+function historicalTargets(db: LibraryDB, ready: Map<string, Size>) {
+  db.opusVersions ??= db.sql.exec(
+    "SELECT key,json_extract(value,'$.songId') AS songId FROM records WHERE scope='version'",
+  ).toArray().map((row) => ({ id: String(row.songId), version: String(row.key) }))
+  const songs = new Map(db.all("song").filter(eligible).map((s) => [s.id, s.version]))
+  return db.opusVersions.filter((v) =>
+    !ready.has(v.version) && songs.has(v.id) && songs.get(v.id) !== v.version)
+}
+
+export function claimOpus(
+  db: DB, worker: string, now: number, leaseTime: number, background = false, historical = false,
+) {
+  check(!historical || background)
+  const leases = db.all<Job>("opusJob")
   // An explicit backfill on the same machine can coexist with a foreground
   // model job. Bound the total number of concurrent encodes per processor.
-  const active = [...jobs.values()].filter((j) => j.worker === worker && j.expires > now)
+  const active = leases.filter((j) => j.worker === worker && j.expires > now)
   if (active.length >= (background ? 2 : 1)) return
+  const jobs = new Map(leases.filter((j) => !!j.historical === historical)
+    .map((j) => [historical ? j.version : j.songId, j]))
   // The processor can wake a cold object every minute. Remember only a
   // completely drained backlog. New versions invalidate this in the same
   // transaction, and a deployment or periodic check forces a fresh scan.
-  if (!jobs.size) {
+  if (!historical && !jobs.size) {
     const idle = db.get("clock", "opusIdle")
     if (idle && idle.revision === db.env.PJEVO_REVISION && idle.until > now) return
   }
   const ready = published(db)
-  const pending = db.all("song").filter((s) => eligible(s) && !ready.has(s.version))
-  if (!pending.length && !jobs.size)
+  const pending = historical
+    ? historicalTargets(db, ready)
+    : db.all("song").filter((s) => eligible(s) && !ready.has(s.version))
+  if (!historical && !pending.length && !jobs.size)
     db.put("clock", "opusIdle", { revision: db.env.PJEVO_REVISION, until: now + 15 * 60000 })
   pending.sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0))
   for (const s of pending) {
-    const old = jobs.get(s.id)
+    const key = historical ? s.version : s.id
+    const old = jobs.get(key)
     if (old?.expires && old.expires > now) continue
     if (old?.expires) {
       db.del("parts:" + old.attempt)
-      if (old.attempts >= maxAttempts) db.put("opusJob", s.id, { ...old, expires: 0 })
+      if (old.attempts >= maxAttempts) db.put("opusJob", key, { ...old, expires: 0 })
     }
     const attempts = old && old.version === s.version ? old.attempts : 0
     if (attempts >= maxAttempts) continue
@@ -181,12 +248,12 @@ export function claimOpus(db: DB, worker: string, now: number, leaseTime: number
       : ["original"]
     if (!inputs.every((k) => v.files[k])) continue
     const attempt = id()
-    db.put<Job>("opusJob", s.id, {
-      songId: s.id, version: s.version, inputs, attempt, worker, background,
+    db.put<Job>("opusJob", key, {
+      songId: s.id, version: s.version, inputs, attempt, worker, background, historical,
       expires: now + leaseTime, attempts: attempts + 1,
     })
     return {
-      id: s.id, attempt, opus: 1,
+      id: key, attempt, opus: 1,
       inputs: Object.fromEntries(inputs.map((k) => [k, v.files[k].size])),
     }
   }
@@ -229,8 +296,9 @@ export async function processOpus(
   const leased = () => {
     const j = db.get<Job>("opusJob", key)
     check(j && j.attempt === attempt && j.worker === worker && j.expires > Date.now(), "Lease expired", 409)
-    const s = db.get("song", key)
-    check(s && s.version === j.version && eligible(s), "Recording changed", 409)
+    const s = db.get("song", j.songId)
+    check(s && eligible(s) && (j.historical ? s.version !== j.version : s.version === j.version),
+      "Recording changed", 409)
     return { j, s }
   }
   const { j, s } = leased()
@@ -238,7 +306,7 @@ export async function processOpus(
   if (op === "input" && req.method === "GET") {
     check(file && !index && j.inputs.includes(file), "Input unavailable", 404)
     const v = db.media<AudioVersion>("version", j.version)
-    check(v && v.songId === key && v.files[file], "Input unavailable", 404)
+    check(v && v.songId === j.songId && v.files[file], "Input unavailable", 404)
     return download(db, v.files[file], req)
   }
   if (op === "output" && req.method === "PUT") {
@@ -279,7 +347,7 @@ export async function processOpus(
       check(JSON.stringify(fresh.parts) === JSON.stringify(files[tier].parts), "Upload changed", 409)
     }
     const source = db.media<AudioVersion>("version", j.version)
-    check(source && source.songId === key, "Recording changed", 409)
+    check(source && source.songId === j.songId, "Recording changed", 409)
     const karaoke = manifest.low.karaoke && {
       low: manifest.low.karaoke.sizes.reduce((a, b) => a + b, 0),
       high: manifest.high.karaoke.sizes.reduce((a, b) => a + b, 0),
@@ -287,8 +355,9 @@ export async function processOpus(
     }
     db.put<Packs>("opusFiles", j.version, { generation: manifest.generation, files, karaoke })
     db.put("opusIndex", j.version, manifest)
+    db.put("compactQueue", j.version, { songId: j.songId, version: j.version, attempts: 0, expires: 0 })
     publish(db, files)
-    cancelOpus(db, key)
+    dropLease(db, key)
     return { low: files.low.size, high: files.high.size, karaoke }
   })
   db.opusSizes?.set(j.version, size)

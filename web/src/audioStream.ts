@@ -1,5 +1,6 @@
 import { readAudio, type AudioDownload } from './audioDownload.ts'
 import { Flac } from './flac.ts'
+import { compactPath, mp3, mp3Size } from './mp3.ts'
 
 export const bufferSeconds = 10
 export const startSeconds = 1.5
@@ -34,11 +35,12 @@ export function audioBlock(
 // The same grant is required even for a seek probe or a background refill.
 export async function openTrack(
   path: string,
-  ticket: string | undefined,
+  ticket: string | Headers | undefined,
   ctx: BaseAudioContext,
   offset: number,
   signal: AbortSignal,
   progress?: { file: AudioDownload; update: () => void },
+  duration?: number,
 ): Promise<Track> {
   // An embedded player inherits its origin even when its URL is about:srcdoc.
   const url = new URL(path, globalThis.document?.baseURI ?? location.href)
@@ -46,13 +48,20 @@ export async function openTrack(
   if (!path || url.origin !== origin || !/^https?:$/.test(url.protocol))
     throw new Error('No local audio file')
 
-  let size = 0
+  const compact = compactPath(url.pathname)
+  const review = ticket instanceof Headers
+  let size = compact && duration ? mp3Size(duration) : 0
+  let first = true
   async function range(start: number, length: number, signal: AbortSignal) {
-    const headers = new Headers({ Range: `bytes=${start}-${start + length - 1}` })
-    if (ticket) headers.set('X-Pjevo-Play', ticket)
+    const initial = first ? progress : undefined
+    first = false
+    const headers = new Headers(review ? ticket : undefined)
+    headers.set('Range', `bytes=${start}-${start + length - 1}`)
+    if (ticket && !review) headers.set('X-Pjevo-Play', ticket)
     const r = await fetch(url, {
       signal,
       headers,
+      cache: review ? 'no-store' : 'default',
       mode: 'same-origin',
       redirect: 'error',
     })
@@ -80,11 +89,11 @@ export async function openTrack(
       size = Number(match[3])
     }
     const bytes =
-      !start && (progress || standalone)
+      compact || (!start && (progress || standalone))
         ? await readAudio(
             r,
-            progress?.file ?? { received: 0, total: 0, done: false },
-            progress?.update ?? (() => {}),
+            initial?.file ?? { received: 0, total: 0, done: false },
+            initial?.update ?? (() => {}),
             standalone ? maxPreviewBytes : length,
           )
         : await r.arrayBuffer()
@@ -97,6 +106,7 @@ export async function openTrack(
     return new Uint8Array(bytes)
   }
 
+  if (compact) return mp3(duration ?? 0, range, ctx)
   const head = await range(
     0,
     /\.wav$/i.test(url.pathname) ? 8192 : offset > 0 ? 16384 : 192 * 1024,
@@ -172,7 +182,8 @@ export class Stem {
     ctx: BaseAudioContext,
     progress?: { file: AudioDownload; update: () => void },
   ) {
-    this.open = (offset, signal) => openTrack(path, ticket, ctx, offset, signal, progress)
+    this.open = (offset, signal) =>
+      openTrack(path, ticket, ctx, offset, signal, progress, this.expectedDuration)
   }
 
   get duration() {

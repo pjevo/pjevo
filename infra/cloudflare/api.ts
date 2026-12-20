@@ -43,6 +43,7 @@ import {
 import { MusicBrainz, clearMusic, queueMusic, withMusic } from "./musicbrainz.ts"
 import { Scheduler, waitingForProcessing, listing } from "./jobs.ts"
 import { MAX, MB, upload, collect } from "./objects.ts"
+import { reuseOpus } from "./opus.ts"
 
 export class API {
   private parties: Parties
@@ -342,6 +343,7 @@ export class API {
             catalogLyrics: undefined,
             alignmentModel: undefined,
           })
+          reuseOpus(db, v.id, s.version)
         }
         db.put("song", s.id, s)
         return ok(details(db, s, a))

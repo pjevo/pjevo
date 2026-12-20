@@ -178,7 +178,10 @@ export async function previewPitches(
       const selected = turns.filter((s) => !!s.ensemble === ensemble)
       if (!path || !selected.length) continue
       try {
-        const track = await openTrack(path, undefined, context, selected[0].start, signal)
+        const duration = details.opus ? details.opus.frames / 48_000 : details.duration
+        const track = await openTrack(
+          path, undefined, context, selected[0].start, signal, undefined, duration,
+        )
         for (const turn of selected) {
           const start = Math.max(0, (turn.start + turn.end) / 2 - 0.75)
           const clip = await track.clip(start, Math.min(start + 1.5, track.duration), signal)

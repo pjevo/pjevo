@@ -29,7 +29,7 @@ terraform -chdir=infra/cloudflare test
 make test-cloud
 ```
 
-The Terraform tests use a mock provider. The cloud tests use the bundled Worker with Miniflare, test credentials, temporary SQLite and R2, simulated private catalogs, and a CLI dry run. For an integrated Mac test, run `./setup.sh` once on a fresh machine, install the local Whisper Turbo model with `tools/transcribe-setup.sh` if needed, then run `make test-native`. This also processes a generated tone with a supplied timed line and checks authenticated playback of all four main FLACs. It uses CPU and temporary files. No live catalog or desktop database is required.
+The Terraform tests use a mock provider. The cloud tests use the bundled Worker with Miniflare, test credentials, temporary SQLite and R2, simulated private catalogs, and a CLI dry run. For an integrated Mac test, run `./setup.sh` once on a fresh machine, install the local Whisper Turbo model with `tools/transcribe-setup.sh` if needed, then run `make test-native`. This also processes a generated tone with a supplied timed line and checks lossless reconstruction and authenticated playback of both Opus tiers and all four compatibility tracks. It uses CPU and temporary files. No live catalog or desktop database is required.
 
 For an optional Chromium check, install Playwright separately with its browser, set `PLAYWRIGHT` to its absolute module path and run `(cd infra/cloudflare && node --test ui-smoke.mjs)` after building. It uses the web bundle, a virtual passkey and local API dispatch to verify registration and chunked import. Static page requests stay local.
 
@@ -112,6 +112,12 @@ Install `workers/opus.py` with `workers/native.py`. Use the locked Python enviro
 For a large migration, run `nice -n 10 python -B -m workers.backfill` in the same configured processor environment. It claims only Opus work, allows foreground imports to continue and exits when no more jobs are available. The service limits the machine to two simultaneous Opus leases. Rerunning skips published packs.
 
 The authenticated processor endpoint `GET /processor/v2/opus/status` gives aggregate counts. Include `X-Pjevo-Since` with a Unix timestamp in milliseconds to check Opus coverage for recently completed songs and see how many foreground jobs are queued or processing. `remaining` includes in-flight and exhausted attempts. `bytes` counts all published low and high packs for active versions. The nested `karaoke` sums compare one full listen to each encoded preset with the same recordings’ backing and instrumental FLACs. See [audio delivery](audio-delivery.md) for quality selection and limitations.
+
+### Verify and retire reproducible lossless tracks
+
+Install `workers/compact.py` with `workers/native.py` and use an FFmpeg build with libmp3lame and libopus. Deploy the player and Worker before enabling cleanup. After the ordinary Opus backfill, run `python -B -m workers.backfill --historical` in the configured processor environment to cover inactive versions. Submit `{"compact":1}` to the authenticated processor endpoint `POST /processor/v2/compact/seed` once for an existing library. New Opus publications enqueue verification automatically. The agent advertises `compact: 1` and takes this work after foreground requests, classification and playback encoding. Each attempt renews its lease until publication.
+
+Use the authenticated `GET /processor/v2/compact/status` to compare version, queue and recovery counts. A missing checksum keeps the original files. Three failed attempts leave that version untouched for investigation. Mismatching outputs and corrected stems keep their lossless files. Preserve the original source recordings, model weights, separator and codec versions. Before upgrading the processor, verify that it reproduces the stored chunk checksums. A restore mismatch stops repair without affecting playback. See [audio delivery](audio-delivery.md) for the readback and retirement checks.
 
 ### Hardware acceleration for a background Mac processor
 

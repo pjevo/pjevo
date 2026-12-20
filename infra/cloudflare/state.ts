@@ -60,7 +60,7 @@ const cachedLists = new Set([
 // Only descriptors for authorized reads. Leave lyrics and singer timelines
 // out of range requests, even on the first read of a lossless version.
 const mediaColumns = {
-  version: "json_object('songId',json_extract(value,'$.songId'),'files',json_extract(value,'$.files'))",
+  version: "json_patch(json_object('songId',json_extract(value,'$.songId'),'files',json_extract(value,'$.files')),json_object('compact',json_extract(value,'$.compact')))",
   cover: "value",
   opusIndex: "value",
   opusFiles: "value",
@@ -152,6 +152,12 @@ export class DB {
     storage.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON limits(until)")
     storage.sql.exec("CREATE TABLE IF NOT EXISTS garbage(key TEXT PRIMARY KEY, expires INTEGER)")
     storage.sql.exec("CREATE INDEX IF NOT EXISTS clean ON garbage(expires)")
+    storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS versions_by_song ON records(json_extract(value,'$.songId')) WHERE scope='version'",
+    )
+    storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS compact_waiting ON records(json_extract(value,'$.expires')) WHERE scope='compactQueue'",
+    )
   }
   get sql() {
     return this.storage.sql
@@ -292,6 +298,7 @@ export class DB {
       this.sql.exec("DELETE FROM records WHERE scope='events' AND CAST(value AS INTEGER)<?", now - 86400000)
       this.sql.exec("DELETE FROM records WHERE scope='queue' AND json_extract(value,'$.at')<?", now - 86400000)
       this.dropList("queue")
+      this.sql.exec("DELETE FROM records WHERE scope='retiringAudio' AND json_extract(value,'$.expires')<=?", now)
       this.onLibraryChange?.("queue")
     }
     const keys = this.sql

@@ -172,7 +172,7 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         client.post.return_value = {"deferred": True}
         with patch.object(native, "codec", new_callable=AsyncMock), patch.object(
                 native, "recording_tags", new_callable=AsyncMock), patch.object(
-                native.sf, "info", return_value=Mock(duration=90)):
+                native.compact, "decode_source", return_value=90):
             self.assertFalse(await attempt.run())
         job.update(checkInstrumental=True, inputs=dict.fromkeys(native.STEMS[:3], 1))
         with patch.object(native, "is_instrumental", return_value=True):

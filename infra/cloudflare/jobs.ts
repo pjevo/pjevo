@@ -5,7 +5,8 @@ import { type Asset, type Files, upload, collect, download, MAX, MB, publish, ke
 import { type Version, version, publishVersion, decision, sharedRequest, summary } from "./library.ts"
 import { settleRequest } from "./wallet.ts"
 import { claimScan, eligibleForDetection, scanInputs } from "./instrumentals.ts"
-import { claimOpus, opusStatus, processOpus } from "./opus.ts"
+import { claimOpus, opusStatus, processOpus, reuseOpus } from "./opus.ts"
+import { claimCompact, compactRequest, repairInput } from "./compact.ts"
 
 const leaseTime = 120000
 const outputs = ["original", "lead", "backing", "instrumental", "harmony", "doubles"]
@@ -273,7 +274,7 @@ export class Scheduler {
       if (current(db, j)) db.tx(() => retry(db, j, e instanceof Retry ? e : undefined))
     }
   }
-  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean) {
+  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean, compact = false) {
     const db = this.db,
       now = Date.now()
     const jobs = sorted(db)
@@ -285,6 +286,7 @@ export class Scheduler {
     const j = jobs.find(
       (j) =>
         j.phase === "ready" &&
+        (compact || !j.repair || !db.get<Version>("version", db.get("repair", j.id)?.original ?? "")?.recovery) &&
         j.readyAt <= now &&
         (!j.acquire ||
           (providers.includes(j.acquire.provider) &&
@@ -294,14 +296,16 @@ export class Scheduler {
     if (!j) {
       const scan = checkInstrumental && !jobs.length && claimScan(db, worker, now, leaseTime)
       const pack = !scan && opus && claimOpus(db, worker, now, leaseTime)
-      return ok(scan || pack || { idle: true })
+      const cleanup = !scan && !pack && !jobs.length && compact && claimCompact(db, worker, now, leaseTime)
+      return ok(scan || pack || cleanup || { idle: true })
     }
     const s = song(db, j.songId),
       sheet = db.get("sheet", s.id)
     const r = j.repair ? db.get("repair", j.id) : undefined
     const v = r ? version(db, s, r.original) : undefined
-    const inputs: Files = v
-      ? Object.fromEntries(Object.entries(v.files).filter(([k]) => outputs.slice(0, 4).includes(k)))
+    const restored = v && repairInput(db, v)
+    const inputs: Files = restored
+      ? restored.files
       : j.acquire
         ? {}
         : { source: db.get<Asset>("source", s.id)! }
@@ -341,6 +345,7 @@ export class Scheduler {
       attempt,
       acquire: j.acquire,
       repair: info,
+      recovery: restored?.recovery,
       sheet,
       duration: s.duration,
       inputs: Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.size])),
@@ -348,10 +353,12 @@ export class Scheduler {
   }
   async processor(req: Request, worker: string, path: string) {
     const db = this.db
+    if (path.startsWith("compact/")) return compactRequest(db, req, path.slice(8), worker, leaseTime)
     if (path === "opus/status" && req.method === "GET") return opusStatus(db, req.headers.get("X-Pjevo-Since"))
     if (path === "opus/claim" && req.method === "POST") {
-      check((await body(req, 4096)).opus === 1)
-      const pack = db.tx(() => claimOpus(db, worker, Date.now(), leaseTime, true))
+      const p = await body(req, 4096)
+      check(p.opus === 1)
+      const pack = db.tx(() => claimOpus(db, worker, Date.now(), leaseTime, true, p.historical === true))
       return ok(pack || { idle: true })
     }
     if (path === "events" && req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
@@ -361,14 +368,14 @@ export class Scheduler {
       return new Response(null, { status: 101, webSocket: pair[0] })
     }
     if (path === "claim" && req.method === "POST") {
-      const { acquisitionProviders = [], checkInstrumental, opus } = await body(req, 4096)
+      const { acquisitionProviders = [], checkInstrumental, opus, compact } = await body(req, 4096)
       check(
         Array.isArray(acquisitionProviders) &&
           acquisitionProviders.length <= 32 &&
           acquisitionProviders.every((id) => typeof id === "string" && /^[a-z][a-z0-9-]{0,47}$/.test(id)),
       )
       db.put("worker", worker, { at: Date.now() })
-      const response = db.tx(() => this.claim(worker, acquisitionProviders, checkInstrumental === true, opus === 1))
+      const response = db.tx(() => this.claim(worker, acquisitionProviders, checkInstrumental === true, opus === 1, compact === 1))
       this.plan(false)
       return response
     }
@@ -412,8 +419,8 @@ export class Scheduler {
     if (op === "input" && req.method === "GET") {
       const s = song(db, job.songId)
       const asset =
-        job.repair && outputs.slice(0, 4).includes(file)
-          ? version(db, s, db.get("repair", job.id)!.original).files[file]
+        job.repair && (outputs.slice(0, 4).includes(file) || file === "source")
+          ? repairInput(db, version(db, s, db.get("repair", job.id)!.original)).files[file]
           : !job.repair && file === "source"
             ? db.get<Asset>("source", s.id)
             : undefined
@@ -560,6 +567,13 @@ export class Scheduler {
     if (audio && prev) {
       delete v.files.doubles
       delete v.files.harmony
+      // Only the source recording survives an audio repair unchanged.
+      v.protectedAudio = true
+      v.compact = prev.compact?.original ? { original: prev.compact.original } : undefined
+      if (prev.recovery) v.recovery = {
+        ...prev.recovery,
+        files: prev.recovery.files.original ? { original: prev.recovery.files.original } : {},
+      }
     }
     if (p.singers) {
       const { count, segments } = p.singers
@@ -646,7 +660,10 @@ export class Scheduler {
         JSON.stringify(prev.lyrics) !== JSON.stringify(v.lyrics) ||
         JSON.stringify(prev.singers) !== JSON.stringify(v.singers)
       const applied = changed && s.version === prev.id
-      if (applied) publishVersion(db, s, v)
+      if (applied) {
+        publishVersion(db, s, v)
+        if (!audio) reuseOpus(db, prev.id, v.id)
+      }
       progress(db, j, {
         status: applied ? "applied" : "unchanged",
         fixed: applied ? v.id : undefined,

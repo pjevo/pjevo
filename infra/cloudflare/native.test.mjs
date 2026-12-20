@@ -1234,7 +1234,7 @@ test("Only capable processors can backfill Opus, with atomic publication and pri
   assert.equal((await opusStatus(mf)).total, 0)
 })
 
-test("A drained Opus backlog wakes immediately for new publications and replacements after restart", async (t) => {
+test("A drained Opus backlog wakes for publications and reuses metadata-only edits after restart", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const a = await browser(mf)
   await register(a)
@@ -1250,11 +1250,44 @@ test("A drained Opus backlog wakes immediately for new publications and replacem
   await idle()
   await mf.reconfigure({})
   await idle()
-  await a.send("songs/" + track.id, { lyrics: [{ start: 1, end: 3, text: "Updated" }] }, 200, "PATCH")
-  const next = await json(processor(mf, "claim", capable))
+  const path = "songs/" + track.id
+  const before = (await a.send(path)).opus
+  const edited = await a.send(path, { lyrics: [{ start: 1, end: 3, text: "Updated" }] }, 200, "PATCH")
+  assert.deepEqual(edited.opus.low, before.low)
+  assert.deepEqual(edited.opus.high, before.high)
+  assert.notEqual(edited.opus.urls.low, before.urls.low)
+  assert.notEqual(edited.opus.urls.high, before.urls.high)
+  await idle()
+  assert.equal((await opusStatus(mf)).ready, 1)
+})
+
+test("The manual historical Opus route only encodes inactive versions", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
+  const track = await completeTrack(mf, a, "Prior version", { instrumental: false })
+  const path = "songs/" + track.id
+  const historical = () => json(processor(mf, "opus/claim", { ...capable, historical: true }))
+  assert.equal((await historical()).idle, true)
+  await a.send(path, { lyrics: [{ start: 1, end: 3, text: "Updated" }] }, 200, "PATCH")
+  const previous = await historical()
+  assert.equal(previous.opus, 1)
+  assert.ok(track.audio.original.endsWith("/" + previous.id + "-original.flac"))
+  assert.equal((await opusStatus(mf)).active, 0)
+  const base = opusBase(previous)
+  const lead = await mf.dispatchFetch(origin + "/processor/v2/" + base + "input/lead", { headers: worker })
+  assert.equal(lead.status, 200)
+  assert.equal((await lead.arrayBuffer()).byteLength, previous.inputs.lead)
+  await json(processor(mf, base + "finish", await putPacks(mf, base)))
+  assert.equal((await historical()).idle, true)
+  assert.equal((await a.send(path)).opus, undefined)
+  const next = await claim(mf, capable)
   assert.equal(next.id, track.id)
-  assert.equal(next.opus, 1)
-  assert.notEqual(next.attempt, first.attempt)
+  const selected = opusBase(next)
+  await json(processor(mf, selected + "finish", await putPacks(mf, selected)))
+  assert.equal((await opusStatus(mf)).ready, 1)
+  assert.equal((await historical()).idle, true)
 })
 
 test("Explicit Opus backfills run beside foreground jobs with bounded concurrency", async (t) => {
@@ -1877,7 +1910,11 @@ test(
     })
     for (let i = 0; i < 300; i++) {
       const details = await a.send("songs/" + s.id)
-      if (details.status === "ready" && details.opus) {
+      if (details.status === "ready" && details.opus && details.audio.original.endsWith(".mp3")) {
+        const status = await json(mf.dispatchFetch(origin + "/processor/v2/compact/status", { headers: worker }))
+        assert.equal(status.remaining, 0)
+        assert.equal(status.originals, 1)
+        assert.equal(status.leads, 1)
         assert.equal(details.lyrics[0].text, "Sample")
         assert.equal(details.alignmentModel, "Whisper large-v3 turbo")
         assert.equal(Object.keys(details.audio).length, 4)
@@ -1889,8 +1926,8 @@ test(
           })
           assert.equal(res.status, 200)
           const audio = Buffer.from(await res.arrayBuffer())
-          assert.equal(audio.toString("ascii", 0, 4), "fLaC")
-          assert.ok(audio.length > 42)
+          assert.equal(audio.toString("hex", 0, 3), "fffb94")
+          assert.equal(audio.length, (Math.ceil(96000 / 1152) + 1) * 384)
         }
         assert.equal(details.opus.frames, 96000)
         for (const tier of ["low", "high"]) {
@@ -2157,4 +2194,114 @@ test("Processor acquisition requires a matching lease and saves the source exact
   for (const [client] of requesters)
     assert.equal((await client.send("account/balance")).reserved, client === joiner ? 10 : 0)
   assert.ok(!calls.includes("audio"))
+})
+
+test("Only exact rebuilds retire FLACs, both fallback and Opus stay grant-bound, protected repairs survive", async (t) => {
+  const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
+  const a = await browser(mf)
+  await register(a)
+  const title = "Rebuild"
+  const track = await completeTrack(mf, a, title, { instrumental: false })
+  const path = "songs/" + track.id
+  const post = (url, body, status) => json(processor(mf, url, body), status)
+  const status = () => json(mf.dispatchFetch(origin + "/processor/v2/compact/status", { headers: worker }))
+  const ready = async () => {
+    const base = opusBase(await claim(mf, capable))
+    await post(base + "finish", await putPacks(mf, base))
+  }
+  const options = { compact: 1 }
+  assert.equal((await post("compact/claim", options)).idle, true)
+  assert.equal((await processor(mf, "compact/seed", options, a.headers)).status, 401)
+  await ready()
+  const details = await a.send(path)
+  assert.equal((await post("compact/seed", options)).added, 0)
+  assert.equal((await status()).remaining, 1)
+  const digest = b => [sha(b).toString("hex")]
+  const flac = Buffer.alloc(42)
+  flac.write("fLaC")
+  flac.writeUInt32BE((44100 << 12) + (1 << 9), 18)
+  flac.writeUInt32BE(882000, 22)
+  const source = digest(title)
+  const all = { original: digest(flac), lead: digest(flac), backing: digest(flac), instrumental: digest(flac) }
+  const pack = Buffer.alloc((Math.ceil(960000 / 1152) + 1) * 384)
+  for (let i = 0; i < pack.length; i += 384) pack.set([255, 251, 148, 4], i)
+  const compact = async (job, retained) => {
+    const base = "compact/" + opusBase(job)
+    const get = name => mf.dispatchFetch(origin + "/processor/v2/" + base + name, { headers: worker })
+    assert.equal(await (await get("input/source")).text(), title)
+    await post(base + "prove", { source: digest("wrong"), files: all }, 422)
+    const rebuilt = job.protectedAudio ? all : { ...all, lead: digest("different") }
+    const proof = await post(base + "prove", { source, files: rebuilt })
+    assert.deepEqual(Object.keys(proof.keep).sort(), retained)
+    assert.equal((await get("input/original")).status, 400)
+    assert.equal((await get("input/lead")).status, 200)
+    const files = {}, readback = {}
+    for (const slot of job.slots) {
+      await put(mf, "/processor/v2/" + base + "output/" + slot + "/0", worker, pack)
+      const bytes = Buffer.from(await (await get("verify/" + slot)).arrayBuffer())
+      assert.deepEqual(bytes, pack)
+      files[slot] = bytes.length
+      readback[slot] = digest(bytes)
+    }
+    const finish = { frames: 960000, files, source, readback }
+    await post(base + "finish", { ...finish, frames: 456 }, 409)
+    await post(base + "finish", { ...finish, readback: {} }, 422)
+    assert.equal((await a.send(path)).audio.lead.endsWith(".flac"), true)
+    const result = await post(base + "finish", finish)
+    assert.deepEqual(result.retained.sort(), retained)
+    await post(base + "finish", finish, 409)
+    return result
+  }
+  const first = await post("compact/claim", options)
+  assert.equal(first.protectedAudio, false)
+  const result = await compact(first, ["lead"])
+  assert.equal(result.retiringChunks, 3)
+  const migrated = await a.send(path)
+  assert.deepEqual(migrated.opus, details.opus)
+  assert.equal((await status()).originals, 1)
+  for (const field of ["compact", "recovery", "files", "protectedAudio"]) assert.ok(!(field in migrated))
+  assert.ok(Object.values(migrated.audio).every(url => url.endsWith(".mp3")))
+  const play = { song: track.id, id: "c".repeat(32), elapsed: 0 }
+  const get = url => mf.dispatchFetch(origin + url, {
+    headers: { ...a.headers, "X-Pjevo-Play": play.id, Range: "bytes=0-3" },
+  })
+  assert.equal((await get(migrated.audio.lead)).status, 403)
+  await a.send("playback", { ...play, action: "start" })
+  assert.equal(await (await get(track.audio.original)).text(), "fLaC")
+  assert.equal(await (await get(details.opus.urls.high)).text(), "OggS")
+  const fallback = await get(migrated.audio.original)
+  assert.equal(fallback.status, 206)
+  assert.equal(fallback.headers.get("content-type"), "audio/mpeg")
+  assert.deepEqual(Buffer.from(await fallback.arrayBuffer()), pack.subarray(0, 4))
+  await a.send(path + "/feedback", { rating: "bad", reasons: ["lead_bleed"], position: 3 })
+  await delay(150)
+  assert.equal((await post("claim", {})).idle, true)
+  const repair = await claim(mf, options)
+  assert.deepEqual(repair.inputs, { source: title.length, lead: flac.length })
+  assert.deepEqual(repair.recovery, {
+    v: 1, source, files: { original: all.original, backing: all.backing, instrumental: all.instrumental },
+  })
+  const base = opusBase(repair)
+  const input = k => mf.dispatchFetch(origin + "/processor/v2/" + base + "input/" + k, { headers: worker })
+  assert.equal(await (await input("source")).text(), title)
+  assert.equal((await input("original")).status, 404)
+  const replacement = await putOutputs(mf, base, ["lead", "backing", "instrumental"])
+  await post(base + "finish", { files: replacement })
+  await ready()
+  const fixed = await claim(mf, options)
+  assert.equal(fixed.protectedAudio, true)
+  assert.equal(fixed.slots.includes("original"), false)
+  assert.deepEqual((await compact(fixed, ["backing", "instrumental", "lead"])).recovered, [])
+  assert.equal((await status()).compact, 2)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
+  await a.send(path + "/feedback/revert", { jobId: repair.id })
+  assert.deepEqual((await a.send(path)).audio, migrated.audio)
+  await a.send(path, { lyrics: [{ start: 0, end: 1, text: "One" }] }, 200, "PATCH")
+  const edited = await a.send(path)
+  assert.equal(edited.hasStems, true)
+  assert.equal(edited.opus.frames, 960000)
+  assert.ok(edited.audio.lead.endsWith(".mp3"))
+  assert.equal((await post("claim", { ...options, opus: 1 })).idle, true)
+  await a.send(path, {}, 200, "DELETE")
+  assert.equal((await status()).versions, 0)
 })

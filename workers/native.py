@@ -9,10 +9,9 @@ import time
 from urllib.parse import urlsplit
 
 import requests
-import soundfile as sf
 
 from tools.instrumental import is_instrumental
-from workers import acquisition, opus, remote, rollout, scratch, transfer
+from workers import acquisition, compact, opus, remote, rollout, scratch, transfer
 
 BLOCK = 8 * 1024**2
 STEMS = ("original", "lead", "backing", "instrumental")
@@ -117,6 +116,9 @@ class Attempt:
         for key in ("id", "attempt"):
             transfer.check(re.fullmatch("[a-f0-9]{32}", job[key]))
         self.base = job["id"] + "/" + job["attempt"] + "/"
+        if "compact" in job:
+            transfer.check(type(job["compact"]) is int and job["compact"] == 1)
+            self.base = "compact/" + self.base
         self.job, self.client, self.models = job, client, models
         self.last = 0
 
@@ -126,6 +128,8 @@ class Attempt:
 
     async def send(self, raw):
         # Adapt the existing long-lived model's progress callback.
+        if "compact" in self.job or getattr(self, "restoring", False):
+            return  # The independent lease renewal stays active during reconstruction.
         if time.monotonic() - self.last < 0.6:
             return
         line = json.loads(raw)["progress"]
@@ -171,21 +175,81 @@ class Attempt:
         await self.client.post(self.base + "finish", files=files, opus=manifest)
         return True
 
+    async def compact_assets(self, folder):
+        j = self.job
+        slots = j["slots"]
+        transfer.check(set(j["inputs"]) == {"source"} and type(j["protectedAudio"]) is bool)
+        transfer.check(type(slots) is list and slots and len(set(slots)) == len(slots)
+                       and set(slots) <= set(STEMS + compact.SPLIT))
+        await asyncio.to_thread(self.client.read, self.base + "input/source", folder / "source",
+                                j["inputs"]["source"])
+        source = await asyncio.to_thread(compact.digests, folder / "source")
+        candidates = [s for s in slots if s == "original" or not j["protectedAudio"]]
+        rebuilt = await compact.rebuild(self, folder, candidates) if candidates else {}
+        proof = await self.client.post(self.base + "prove", source=source, files=rebuilt)
+        keep = proof["keep"]
+        transfer.check(set(keep) <= set(slots) and set(keep) | set(rebuilt) == set(slots))
+
+        # Never pass a merely similar estimate to the compatibility encoder.
+        async def original(name, spec):
+            path = folder / (name + ".flac")
+            scratch.discard(path)
+            await asyncio.to_thread(self.client.read, self.base + "input/" + name, path, spec["size"])
+            transfer.check(await asyncio.to_thread(compact.digests, path) == spec["digests"])
+
+        async with asyncio.TaskGroup() as tasks:
+            for name, spec in keep.items():
+                tasks.create_task(original(name, spec))
+        frames = await compact.encode(folder, slots, codec)
+        sizes, verified = {}, {}
+
+        async def publish(name):
+            path = folder / (name + ".mp3")
+            sizes[name] = await asyncio.to_thread(self.client.write, self.base + "output/" + name, path)
+            copy = folder / (name + ".readback")
+            await asyncio.to_thread(self.client.read, self.base + "verify/" + name, copy, sizes[name])
+            verified[name] = await asyncio.to_thread(compact.digests, copy)
+            transfer.check(verified[name] == await asyncio.to_thread(compact.digests, path))
+
+        async with asyncio.TaskGroup() as tasks:
+            for name in slots:
+                tasks.create_task(publish(name))
+        result = await self.client.post(self.base + "finish", files=sizes, readback=verified,
+                                        source=source, frames=frames)
+        print("Verified compatibility audio", len(slots), "recovered", result["recovered"],
+              "retained", result["retained"], flush=True)
+        return True
+
     async def process(self, folder):
         sheet = self.job.get("sheet") or {}
         repair = self.job.get("repair")
         request = self.job.get("acquire")
         scan = self.job.get("checkInstrumental")
+        if "compact" in self.job:
+            transfer.check(not (repair or request or scan or "opus" in self.job))
+            return await self.compact_assets(folder)
         if "opus" in self.job:
             transfer.check(not (repair or request or scan))
             return await self.stream_assets(folder)
         expected = set(STEMS[:3]) if scan else set(STEMS) if repair else (set() if request else {"source"})
+        recovery = self.job.get("recovery")
+        if recovery is not None:
+            transfer.check(repair and recovery["v"] == 1 and recovery["files"] and
+                           set(recovery["files"]) <= set(STEMS))
+            expected = (expected - set(recovery["files"])) | {"source"}
         transfer.check(sum(map(bool, (repair, request, scan))) <= 1)
         transfer.check(set(self.job["inputs"]) == expected)
         files = {}
         for name, size in self.job["inputs"].items():
-            dest = folder / (name + ".flac" if repair or scan else "source")
+            dest = folder / ("source" if name == "source" else name + ".flac")
             await asyncio.to_thread(self.client.read, self.base + "input/" + name, dest, size)
+        if recovery is not None:
+            self.restoring = True
+            await self.stage("Restoring repair inputs", 3)
+            transfer.check(await asyncio.to_thread(compact.digests, folder / "source") == recovery["source"])
+            await compact.rebuild(self, folder, recovery["files"], expected=recovery["files"])
+            self.restoring = False
+            scratch.discard(folder / "source")
         if scan:
             instrumental = await asyncio.to_thread(is_instrumental, folder)
             await self.client.post(self.base + "finish", instrumental=instrumental)
@@ -212,11 +276,7 @@ class Attempt:
             fields = {k: result[k] for k in ("singers", "lyrics", "repairCredit", "summary",
                                              "catalogVerified") if k in result}
         else:
-            await codec(folder, "-format_whitelist", FORMATS, "-threads", "1", "-i", "source",
-                        "-t", "1201", "-vn", "-map", "0:a:0", "-map_metadata", "-1", "-ac", "2",
-                        "-ar", "44100", "-c:a", "pcm_f32le", "original.wav")
-            duration = sf.info(folder / "original.wav").duration
-            transfer.check(0 < duration <= 1200)
+            duration = await compact.decode_source(folder, codec, FORMATS)
             if request:
                 size = await asyncio.to_thread(self.client.write, self.base + "output/source", folder / "source")
                 await self.client.post(self.base + "acquired", size=size)
@@ -250,10 +310,7 @@ class Attempt:
                 return await self.infer("speech", folder, out, request, ["lead.wav"])
 
             async def encode(name):
-                await codec(folder, "-i", name + ".wav", "-filter:a", "volume=0.70",
-                            "-c:a", "flac", "-sample_fmt", "s32", "-compression_level", "3",
-                            name + ".flac")
-                files[name] = folder / (name + ".flac")
+                files[name] = await compact.encode_stem(folder, name, codec)
 
             async with asyncio.TaskGroup() as work:
                 transcript = work.create_task(speech())
@@ -337,7 +394,7 @@ async def main():
                 scratch.recover()
                 scratch.require_space(3)
                 job = await client.post("claim", acquisitionProviders=list(providers),
-                                        checkInstrumental=True, opus=1)
+                                        checkInstrumental=True, opus=1, compact=1)
                 if not job.get("idle"):
                     attempt = Attempt(client, models, job, providers)
                     try:

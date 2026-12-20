@@ -1865,6 +1865,8 @@ export default function Player(props: PlayerProps) {
           ctx,
           enabled ? { file, update: updateProgress } : undefined,
         )
+        if (url?.endsWith('.mp3'))
+          stem.expectedDuration = data.opus ? data.opus.frames / 48_000 : data.duration
         const ready = enabled ? stem.clip(offset, offset + startSeconds, signal) : undefined
         return { file, stem, ready }
       }

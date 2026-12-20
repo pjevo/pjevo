@@ -30,7 +30,10 @@ class OpusDelivery(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await backfill.drain(self.client)
             run.assert_awaited_once()
-        self.client.post.assert_called_with("opus/claim", opus=1)
+        self.client.post.assert_called_with("opus/claim", opus=1, historical=False)
+        self.client.post.side_effect = [{"idle": True}]
+        await backfill.drain(self.client, historical=True)
+        self.client.post.assert_called_with("opus/claim", opus=1, historical=True)
 
     async def test_unavailable_service_during_failure_does_not_cancel_sibling(self):
         outage = RuntimeError("Processor HTTP 500")

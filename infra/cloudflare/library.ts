@@ -10,6 +10,9 @@ export type Version = {
   id: string
   songId: string
   files: Files
+  compact?: Files
+  recovery?: { v: 1; source: string[]; files: Record<string, string[]> }
+  protectedAudio?: boolean
   lyrics: Doc[]
   instrumental?: boolean
   catalogLyrics?: Doc[]
@@ -21,7 +24,7 @@ export type Version = {
   credit?: string
   repairCredit?: string
 }
-export type AudioVersion = Pick<Version, "songId" | "files">
+export type AudioVersion = Pick<Version, "songId" | "files" | "compact">
 export function version(db: DB, s: Doc, v = s.version) {
   const current = db.get<Version>("version", v || "")
   check(current && current.songId === s.id, "Version unavailable", 404)
@@ -47,7 +50,7 @@ export function publishVersion(db: DB, s: Doc, v: Version) {
   publish(db, v.files)
   Object.assign(s, {
     version: v.id,
-    hasStems: !!v.files.lead,
+    hasStems: !!(v.files.lead || v.compact?.lead),
     ...lyricStatus(v),
     vocalVersion: v.id,
     alignmentVersion: v.id,
@@ -110,8 +113,9 @@ export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
   const info = summary(withMusic(db, s), a ? db.get("personal:" + a.user.id, s.id) : undefined, a?.reviewer)
   if (!v) return { ...info, lyrics: [], audio: {} }
   const selected = version(db, s, v)
-  const { files, id: key, songId, ...record } = selected
-  const url = (slot: string) => "/media/" + s.id + "/" + key + "-" + slot + ".flac"
+  const { files: lossless, compact, recovery, protectedAudio, id: key, songId, ...record } = selected
+  const files = { ...lossless, ...compact }
+  const url = (slot: string) => "/media/" + s.id + "/" + key + "-" + slot + (compact?.[slot] ? ".mp3" : ".flac")
   const audio = Object.fromEntries(
     ["original", "lead", "backing", "instrumental"].filter((k) => files[k]).map((k) => [k, url(k)]),
   )
@@ -132,7 +136,7 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string, part
     return coverDownload(db, file, req)
   }
   const pack = /^([0-9a-f]{32})-([0-9a-f]{32})-(low|high)\.opus$/.exec(path)
-  const m = pack || /^([0-9a-f]{32})-(original|lead|backing|instrumental|harmony|doubles)\.flac$/.exec(path)
+  const m = pack || /^([0-9a-f]{32})-(original|lead|backing|instrumental|harmony|doubles)\.(flac|mp3)$/.exec(path)
   check(m, "Missing recording", 404)
   const review = req.headers.get("X-Pjevo-Review"),
     ticket = req.headers.get("X-Pjevo-Play")
@@ -162,7 +166,12 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string, part
   else {
     const current = db.media<AudioVersion>("version", m[1])
     check(current && current.songId === s.id, "Version unavailable", 404)
-    file = current.files[m[2]]
+    file = m[3] === "mp3" ? current.compact?.[m[2]] : current.files[m[2]]
+    if (!file && m[3] === "flac") {
+      // Old tabs may still have the previous set of range URLs.
+      const old = db.get("retiringAudio", m[1])
+      if (old && old.expires > Date.now()) file = old.files[m[2]]
+    }
   }
   check(file, "Missing recording", 404)
   // The path includes the immutable version and stem or pack generation. Revalidate each reuse
@@ -402,7 +411,12 @@ export function remove(db: DB, s: Doc) {
   for (const row of db.sql
     .exec("SELECT key,value FROM records WHERE scope='version' AND json_extract(value,'$.songId')=?", s.id)
     .toArray()) {
-    db.retire(keys(JSON.parse(String(row.value)).files))
+    const v: Version = JSON.parse(String(row.value))
+    db.retire([...keys(v.files), ...keys(v.compact ?? {})])
+    const work = db.get("compactQueue", v.id)
+    if (work?.attempt) db.del("parts:" + work.attempt)
+    db.del("compactQueue", v.id)
+    db.del("retiringAudio", v.id)
     removeOpus(db, String(row.key))
     db.del("version", String(row.key))
   }

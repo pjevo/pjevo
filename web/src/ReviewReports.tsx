@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, Crosshair, Pause, Play, X } from 'lucide-react'
 import { accountHeaders } from './account'
 import { api } from './api'
+import { bufferSeconds, openTrack, startSeconds, type Clip, type Track } from './audioStream'
+import { compactPath } from './mp3'
 import { DeviceAudio } from './DeviceAudio'
 import { reasonLabels, repairTitles } from './Feedback'
 import { partColor } from './lyricParts'
@@ -17,7 +19,7 @@ export type Issue = {
   status: string
   repair: keyof typeof repairTitles | null
 }
-type Snapshot = Pick<Details, 'audio' | 'lyrics' | 'singers' | 'instrumental'>
+type Snapshot = Pick<Details, 'audio' | 'lyrics' | 'singers' | 'instrumental' | 'opus'>
 type Comparison = {
   status: keyof typeof repairTitles
   duration: number
@@ -46,7 +48,8 @@ class Audition {
   devices = new DeviceAudio()
   offset: number
   start = 0
-  nodes: AudioBufferSourceNode[] = []
+  until = 0
+  nodes = new Set<AudioBufferSourceNode>()
   master = this.ctx.createGain()
   constructor(readonly issue: Issue) {
     this.offset = issue.position ?? 0
@@ -56,9 +59,8 @@ class Audition {
     window.dispatchEvent(new Event('pjevo:review-start'))
   }
   position() {
-    return (
-      this.offset + (this.nodes.length ? Math.max(0, this.ctx.currentTime - this.start) : 0)
-    )
+    if (!this.start) return this.offset
+    return Math.min(this.until, this.offset + Math.max(0, this.ctx.currentTime - this.start))
   }
   pause() {
     this.offset = this.position()
@@ -67,41 +69,55 @@ class Audition {
       n.stop()
       n.disconnect()
     }
-    this.nodes = []
+    this.nodes.clear()
+    this.start = 0
   }
   close() {
     this.pause()
     this.devices.close()
     void this.ctx.close()
   }
-  async decode(url: string, signal: AbortSignal) {
+  async open(url: string, duration: number, signal: AbortSignal): Promise<Track> {
     if (!url.startsWith('/media/') || new URL(url, location.href).origin !== location.origin)
       throw new Error('Invalid recording')
-    const response = await fetch(url, {
-      signal,
-      cache: 'no-store',
-      headers: accountHeaders({ 'X-Pjevo-Review': this.issue.id }),
-    })
+    // Use the source recording URL even when the version has Opus. The
+    // Original preset is the sum of the published (possibly repaired) stems.
+    const headers = accountHeaders({ 'X-Pjevo-Review': this.issue.id })
+    if (compactPath(url) || /\.(flac|wav)$/i.test(url))
+      return openTrack(url, headers, this.ctx, this.offset, signal, undefined, duration)
+    // Legacy standalone recordings may still use other browser codecs.
+    const response = await fetch(url, { signal, cache: 'no-store', headers, redirect: 'error' })
     if (!response.ok) throw new Error('Recording unavailable')
     const bytes = await response.arrayBuffer()
     signal.throwIfAborted()
-    return this.ctx.decodeAudioData(bytes)
+    const buffer = await this.ctx.decodeAudioData(bytes)
+    return { duration: buffer.duration, clip: async () => ({ start: 0, buffer }) }
   }
-  play(buffers: AudioBuffer[], ended: () => void) {
-    this.pause()
-    const volume = Number(localStorage.getItem('pjevo.volume') ?? 80)
-    this.master.gain.value = Number.isFinite(volume)
-      ? Math.min(1, Math.max(0, volume / 100))
-      : 0.8
-    this.start = this.ctx.currentTime + 0.015
-    this.nodes = buffers.map((buffer) => {
+  schedule(clips: Clip[], from: number, until: number, ended?: () => void) {
+    const next = this.ctx.currentTime + 0.015
+    if (!this.start) {
+      const volume = Number(localStorage.getItem('pjevo.volume') ?? 80)
+      this.master.gain.value = Number.isFinite(volume)
+        ? Math.min(1, Math.max(0, volume / 100))
+        : 0.8
+      this.start = next
+    }
+    // A slow refill freezes the review clock at the last audible sample.
+    if (this.start + from - this.offset < this.ctx.currentTime)
+      this.start = next - (from - this.offset)
+    this.until = until
+    clips.forEach((clip, i) => {
       const n = this.ctx.createBufferSource()
-      n.buffer = buffer
+      n.buffer = clip.buffer
       n.connect(this.master)
-      n.start(this.start, this.offset)
-      return n
+      this.nodes.add(n)
+      n.onended = () => {
+        n.disconnect()
+        this.nodes.delete(n)
+        if (!i) ended?.()
+      }
+      n.start(this.start + from - this.offset, Math.max(0, from - clip.start), until - from)
     })
-    this.nodes[0].onended = ended
   }
 }
 
@@ -123,7 +139,7 @@ function ReviewPlayer({ player }: { player: Audition }) {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [seek, setSeek] = useState(0)
-  const cache = useRef(new Map<string, AudioBuffer>())
+  const cache = useRef(new Map<string, Track>())
   useEffect(() => {
     const controller = new AbortController()
     let timer: number
@@ -159,13 +175,14 @@ function ReviewPlayer({ player }: { player: Audition }) {
   const mixes = version ? sources(version) : {}
   const mix = mixes[mode] ? mode : Object.keys(mixes)[0]
   const paths = mixes[mix]?.join('|')
-  const duration = data?.duration ?? 0
+  const duration = version?.opus ? version.opus.frames / 48_000 : data?.duration ?? 0
   const marker = Math.min(issue.position ?? 0, Math.max(0, duration - 0.1))
   useEffect(() => {
     if (!duration || !playing) return
     const controller = new AbortController()
     const { signal } = controller
     let frame = 0
+    let timer: number
     async function begin() {
       setLoading(true)
       try {
@@ -177,31 +194,54 @@ function ReviewPlayer({ player }: { player: Audition }) {
           ...((data && sources(data.original)[mix]) || []),
         ])
         for (const url of cache.current.keys()) if (!retain.has(url)) cache.current.delete(url)
-        const buffers = await Promise.all(
+        if (player.offset >= duration) player.offset = marker
+        const tracks = await Promise.all(
           urls.map(async (url) => {
-            const buffer = cache.current.get(url) ?? (await player.decode(url, signal))
+            const track = cache.current.get(url) ?? (await player.open(url, duration, signal))
             signal.throwIfAborted()
-            cache.current.set(url, buffer)
-            return buffer
+            cache.current.set(url, track)
+            return track
           }),
         )
         signal.throwIfAborted()
-        if (buffers.some((b) => Math.abs(b.duration - buffers[0].duration) > 0.2))
+        if (tracks.some((track) => Math.abs(track.duration - tracks[0].duration) > 0.2))
           throw new Error()
-        if (player.ctx.state !== 'running') throw new Error()
-        if (player.offset >= duration) player.offset = marker
-        player.play(buffers, () => {
+        const stop = Math.min(duration, ...tracks.map((track) => track.duration))
+        if (player.offset >= stop) player.offset = Math.min(marker, Math.max(0, stop - 0.1))
+        const ended = () => {
           player.pause()
           player.offset = marker
           setTime(marker)
           setPlaying(false)
-        })
-        setLoading(false)
+        }
         const tick = () => {
           setTime(player.position())
           frame = requestAnimationFrame(tick)
         }
-        tick()
+        let from = player.offset
+        let first = true
+        while (from < stop) {
+          const next = from + (first ? startSeconds : 4)
+          const until = stop - next < 0.001 ? stop : next
+          const wait = until - player.position() - bufferSeconds
+          if (wait > 0) {
+            await new Promise<void>((resolve) => {
+              timer = window.setTimeout(resolve, Math.ceil(wait * 1000))
+            })
+            signal.throwIfAborted()
+            continue
+          }
+          const clips = await Promise.all(tracks.map((track) => track.clip(from, until, signal)))
+          signal.throwIfAborted()
+          if (player.ctx.state !== 'running') throw new Error()
+          player.schedule(clips, from, until, until === stop ? ended : undefined)
+          if (first) {
+            setLoading(false)
+            tick()
+            first = false
+          }
+          from = until
+        }
       } catch {
         if (signal.aborted) return
         setPlaying(false)
@@ -211,6 +251,7 @@ function ReviewPlayer({ player }: { player: Audition }) {
     void begin()
     return () => {
       controller.abort()
+      clearTimeout(timer)
       cancelAnimationFrame(frame)
       player.pause()
     }

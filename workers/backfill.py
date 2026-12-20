@@ -1,6 +1,7 @@
 """One-off Opus migration on a configured processor, without claiming normal jobs."""
 
 import asyncio
+import argparse
 import os
 import time
 
@@ -17,14 +18,14 @@ def reason(error):
     return type(error).__name__
 
 
-async def drain(client):
+async def drain(client, historical=False):
     failures = 0
     unavailable = 0
     while True:
         scratch.recover()
         scratch.require_space(6)
         try:
-            job = await client.post("opus/claim", opus=1)
+            job = await client.post("opus/claim", opus=1, historical=historical)
         except (requests.RequestException, RuntimeError) as error:
             if unavailable >= 10 or str(error).startswith("Processor HTTP 4"):
                 raise
@@ -59,10 +60,13 @@ async def drain(client):
 
 
 async def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--historical", action="store_true", help="Only encode inactive review and rollback versions")
+    args = parser.parse_args()
     client = native.Client(os.environ["PJEVO_WORKER_URL"], remote.credentials())
     async with asyncio.TaskGroup() as tasks:
         for _ in range(2):
-            tasks.create_task(drain(client))
+            tasks.create_task(drain(client, args.historical))
 
 
 if __name__ == "__main__":
