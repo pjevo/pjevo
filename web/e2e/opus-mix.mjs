@@ -274,4 +274,5 @@ for (const engine of [chromium, webkit, firefox]) {
   for (const force of [false, true]) await run(engine, force)
 }
 await run(chromium, 'first')
+await run(chromium, 'tv')
 await run(chromium, false, true)

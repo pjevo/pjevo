@@ -4,6 +4,7 @@ import { AccountButton, AccountDock } from './AccountButton'
 import { account, accountFetch, librarian } from './account'
 import { invalidateSongDetails, songDetails } from './songDetails'
 import { audioProgress, type AudioDownload, type AudioProgress } from './audioDownload'
+import { OpusDecodeError } from './opus'
 import { layout, sameLayout, sectionEnd, opusChannels, OpusPlayback, type Layout } from './opusMix'
 import {
   bufferSeconds,
@@ -1915,6 +1916,7 @@ export default function Player(props: PlayerProps) {
         split.doubles !== backing &&
         split.backing !== split.doubles
       let opus: OpusPlayback | undefined
+      let opusFailure: Error | undefined
       let loaded: Awaited<ReturnType<typeof synchronized>> | undefined
       if (data.opus) {
         try {
@@ -1945,8 +1947,10 @@ export default function Player(props: PlayerProps) {
           )
           opus = player
           loaded = { tracks: player.tracks, duration, block }
-        } catch {
+        } catch (error) {
           signal.throwIfAborted()
+          // Keep the reason if there are no alternate tracks to play.
+          opusFailure = error instanceof OpusDecodeError ? error : new Error('Audio unavailable')
         }
       }
       if (!loaded && lead && instrumental && (backing || separate)) {
@@ -1977,7 +1981,7 @@ export default function Player(props: PlayerProps) {
         }
       }
       if (!loaded && original) loaded = await synchronized([track(original)])
-      if (!loaded) throw new Error('Recording unavailable')
+      if (!loaded) throw opusFailure ?? new Error('Recording unavailable')
       signal.throwIfAborted()
       const saved = engine.recovery
       const { duration, tracks, block } = loaded

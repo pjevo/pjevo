@@ -194,6 +194,15 @@ test('a malformed section retries only the requested samples in the other pack',
   ])
 })
 
+test('reports decoding failure after both renditions arrive but neither decodes', async (t) => {
+  const { ctx, calls, read } = fixture(t)
+  ctx.decodeAudioData = async () => {
+    throw new Error('EncodingError')
+  }
+  await assert.rejects(read(0, 1.5), /couldn’t decode the audio/)
+  assert.deepEqual(calls.map(([tier]) => tier), ['high', 'low'])
+})
+
 test('authorization and rate-limit failures are final for both packs', async (t) => {
   const { read } = fixture(t)
   for (const status of [401, 403, 429]) {

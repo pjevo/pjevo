@@ -9,9 +9,11 @@
   "dependencies": {
     "@fontsource-variable/manrope": "^5.3.2",
     "abortcontroller-polyfill": "1.7.8",
+    "codec-parser": "2.5.0",
     "core-js": "3.52.0",
     "lucide-react": "^1.94.0",
     "ogg-opus-decoder": "1.7.5",
+    "opus-encdec": "0.1.1",
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

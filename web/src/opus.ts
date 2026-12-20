@@ -73,6 +73,11 @@ function pack(path: string, index: Index, count: number) {
 
 // An access denial or rate limit applies to both renditions.
 class AccessError extends Error {}
+export class OpusDecodeError extends Error {
+  constructor() {
+    super('This browser couldn’t decode the audio.')
+  }
+}
 
 type Pack = ReturnType<typeof pack>
 type Parts = Partial<Record<Slot, AudioBuffer>>
@@ -180,7 +185,10 @@ export class OpusStream {
     if (bytes.byteLength !== size) throw new Error('Audio unavailable')
     const first = Math.max(0, boundary(i) - preroll)
     const last = Math.min(this.frames, boundary(i + 1) + overlap)
-    const decoded = await decodeOpus(this.decoder, bytes, last - first, signal)
+    const decoded = await decodeOpus(this.decoder, bytes, last - first, signal).catch(() => {
+      signal.throwIfAborted()
+      throw new OpusDecodeError()
+    })
     signal.throwIfAborted()
     return { slot, i, decoded, size }
   }

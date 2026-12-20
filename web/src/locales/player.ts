@@ -35,6 +35,7 @@ export default {
     'Pjesma se promijenila. Ponovno je otvori za osvježavanje.',
   'Song details unavailable': 'Podaci o pjesmi nisu dostupni',
   'No local audio file': 'Nema lokalne zvučne datoteke',
+  'This browser couldn’t decode the audio.': 'Ovaj preglednik nije mogao dekodirati zvuk.',
   'Audio unavailable': 'Zvuk nije dostupan',
   'Stems out of sync': 'Zvučni zapisi nisu usklađeni',
   'Doubled vocals unavailable. Using combined backing vocals.':
