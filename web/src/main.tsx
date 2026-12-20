@@ -379,10 +379,10 @@ function App({layout}: {layout?: LibraryLayout}) {
   const ready = songs.filter((s) => s.status === 'ready'),
     requests = songs.filter((s) => s.status !== 'ready')
   const linked = route.sing ? ready.find((s) => s.id === route.sing) : undefined
-  const active = room
+  const active = party.restoring ? null : room
     ? ready.find((s) => s.id === room.track.song) ?? null
     : linked ?? ready.find((s) => s.id === current) ?? ready[0] ?? null
-  const expanded = room ? !!route.sing && !!active : !!linked
+  const expanded = !!route.sing && !!active && (!!room || !!linked)
   useEffect(() => {
     if (!room) return
     if ((room.track.song && !active) || queue.some((id) => !songs.some((s) => s.id === id)))
@@ -399,7 +399,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     if (!room && active && current !== active.id) setCurrent(active.id)
   }, [active?.id, current, room?.code])
   useEffect(() => {
-    if (!loaded) return
+    if (!loaded || party.restoring) return
     if ((route.sing && !linked && !room) || (route.dialog && !modal)) {
       // The cancellation confirmation can still be closing when its song disappears.
       if (route.dialog?.type !== 'cancel') notify('This song is unavailable in your library')
@@ -408,7 +408,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         'replace',
       )
     }
-  }, [route, linked, loaded, modal, navigate])
+  }, [route, linked, loaded, modal, navigate, party.restoring])
   const playlistName = library.playlists.find((p) => p.id === route.playlist)?.name
   const index = useMemo(() => musicIndex(songs, language), [songs, language])
   const collectionName = index.collection(page, route.collection)?.name
@@ -497,8 +497,8 @@ function App({layout}: {layout?: LibraryLayout}) {
     }
   }, [refreshMs])
   useEffect(() => {
-    if (loaded && !room) saveStore('current', active?.id)
-  }, [active?.id, loaded, room?.code])
+    if (loaded && !room && !party.restoring) saveStore('current', active?.id)
+  }, [active?.id, loaded, room?.code, party.restoring])
   const term = q.trim(),
     isLink = looksLikeLink(term),
     searching = !!term && !isLink
@@ -528,13 +528,13 @@ function App({layout}: {layout?: LibraryLayout}) {
       .reverse()
       .map((s) => s.id)
   useEffect(() => {
-    if (!loaded || history !== null) return
+    if (!loaded || room || party.restoring || history !== null) return
     setHistory(playedIds)
     if (active?.playedAt) {
       started.current = active.id
       saveStore('started', active.id)
     }
-  }, [loaded, history, songs])
+  }, [loaded, history, songs, room?.code, party.restoring])
   useEffect(() => {
     if (history) saveStore('history', history)
   }, [history])
@@ -551,10 +551,10 @@ function App({layout}: {layout?: LibraryLayout}) {
       ? 0
       : past.slice(pastIndex + 1).reduce((total, song) => total + song.duration, 0)
   useEffect(() => {
-    if (!loaded || room) return
+    if (!loaded || room || party.restoring) return
     if (pastIndex === undefined && historyIndex !== null) setHistoryIndex(null)
     saveStore('historyIndex', pastIndex === undefined ? null : historyIndex)
-  }, [loaded, pastIndex, historyIndex])
+  }, [loaded, pastIndex, historyIndex, room?.code, party.restoring])
   const heroList = ready.slice(0, 4)
   const feature = heroList[hero % heroList.length]
   const filtered = searching
@@ -700,6 +700,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     return () => window.removeEventListener('keydown', key)
   }, [route, modal, expanded])
   function startSong(s: Song, show: boolean, ids: string[], turn: number | null) {
+    if (party.restoring) return
     if (room) {
       party.change(ids, 'play', s.id)
       showSong(s.id, show)

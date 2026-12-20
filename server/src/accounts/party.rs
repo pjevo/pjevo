@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::{collections::HashSet, time::Duration};
 
 pub(super) const IDLE_MS: i64 = 30_000;
+const ROOM_IDLE_MS: i64 = 120_000;
 
 pub(crate) fn init(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(include_str!("party.sql"))
@@ -43,10 +44,14 @@ enum Action {
     Join {
         name: String,
     },
+    Resume {
+        play_id: Option<String>,
+    },
     Watch {
         revision: u32,
     },
     Leave,
+    End,
     Main {
         device: String,
     },
@@ -216,37 +221,80 @@ fn apply(app: &App, me: Option<&User>, p: &RequestBody, seen: i64) -> Result<Val
     let device = if joining {
         uid()
     } else {
-        // A watch returning from its wait must not extend an absent member's
-        // lifetime or overwrite a more recent heartbeat.
+        // A delayed watch cannot reactivate a sleeping member or overwrite
+        // a newer heartbeat. Only the original session can resume or leave.
+        let allow_sleeping = matches!(
+            p.action,
+            Action::Resume { .. } | Action::Leave | Action::End
+        );
         tx.query_row(
             "UPDATE party_devices SET touched=max(touched,?)
-             WHERE code=? AND token=? AND session=? RETURNING id",
-            params![seen, code, p.token, session],
+             WHERE code=? AND token=? AND session=? AND (active=1 OR ?) RETURNING id",
+            params![seen, code, p.token, session, allow_sleeping],
             |r| r.get(0),
         )
         .optional()?
         .ok_or_else(ApiError::not_found)?
     };
-    let reply = if matches!(p.action, Action::Leave) {
-        tx.execute("DELETE FROM party_devices WHERE id=?", [device])?;
-        json!({})
-    } else {
-        update(&tx, &p.action, &code, &device, session, me, at)?
+    let (reply, changed) = match p.action {
+        Action::Leave => {
+            tx.execute("DELETE FROM party_devices WHERE id=?", [device])?;
+            (json!({}), true)
+        }
+        Action::End => {
+            let owner = me.map_or("", |u| u.id.as_str());
+            if tx.execute(
+                "DELETE FROM party_rooms WHERE code=? AND host=?",
+                [&code, owner],
+            )? == 0
+            {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Only the host can end the party.".into(),
+                ));
+            }
+            (json!({}), true)
+        }
+        _ => update(&tx, p, &code, &device, session, me, at)?,
     };
     tx.commit()?;
-    if !matches!(p.action, Action::Watch { .. }) {
+    if changed {
         let _ = app.party_events.send(code);
     }
     Ok(reply)
 }
 
+// All tabs may be asleep at once. Release idle media tickets and clean up
+// abandoned rooms even when there are no watches to trigger expiry.
+pub(crate) async fn worker(app: App) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(IDLE_MS as u64)).await;
+        if let Err(e) = expire(&app, &app.conn.lock().unwrap(), now()) {
+            eprintln!("Party cleanup failed: {}", e.1);
+        }
+    }
+}
+
 pub(super) fn expire(app: &App, c: &Connection, at: i64) -> Result<()> {
-    let mut delete = c.prepare_cached(
-        "DELETE FROM party_devices WHERE touched<=? OR (session!='' AND NOT EXISTS(
-            SELECT 1 FROM sessions WHERE id=party_devices.session AND expires>?)) RETURNING code",
-    )?;
-    for code in delete.query_map(params![at - IDLE_MS, at], |r| r.get(0))? {
-        let _ = app.party_events.send(code?);
+    for (sql, cutoff) in [
+        (
+            "DELETE FROM party_devices WHERE session!='' AND NOT EXISTS(
+            SELECT 1 FROM sessions WHERE id=party_devices.session AND expires>?) RETURNING code",
+            at,
+        ),
+        (
+            "DELETE FROM party_rooms WHERE NOT EXISTS(
+            SELECT 1 FROM party_devices WHERE code=party_rooms.code AND touched>?) RETURNING code",
+            at - ROOM_IDLE_MS,
+        ),
+        (
+            "UPDATE party_devices SET active=0 WHERE active=1 AND touched<=? RETURNING code",
+            at - IDLE_MS,
+        ),
+    ] {
+        for code in c.prepare_cached(sql)?.query_map([cutoff], |r| r.get(0))? {
+            let _ = app.party_events.send(code?);
+        }
     }
     Ok(())
 }
@@ -278,13 +326,14 @@ fn check_credit(c: &Connection, host: &str, at: i64) -> Result<()> {
 
 fn update(
     c: &Connection,
-    action: &Action,
+    p: &RequestBody,
     code: &str,
     device: &str,
     session: &str,
     me: Option<&User>,
     at: i64,
-) -> Result<Value> {
+) -> Result<(Value, bool)> {
+    let action = &p.action;
     let owner = me.map_or("", |u| u.id.as_str());
     let (mut revision, mut main, mut room, host) = match action {
         Action::Create {
@@ -331,8 +380,8 @@ fn update(
         _ => {
             let (revision, main, body, host): (u32, String, String, String) = c
                 .query_row(
-                    "SELECT revision,main,body,host FROM party_rooms WHERE code=?",
-                    [code],
+                    "SELECT revision,coalesce(main,?),body,host FROM party_rooms WHERE code=?",
+                    [device, code],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?
@@ -341,15 +390,25 @@ fn update(
         }
     };
     let mut reply = json!({"self":device});
+    let mut changed = true;
+    if matches!(action, Action::Join { .. } | Action::Resume { .. }) {
+        // Keep one seat for the sponsor to return and end the party. A
+        // refresh from an active device reuses its own seat.
+        let (live, guests): (u32, u32) = c.query_row(
+            "SELECT count(*), count(*) FILTER (WHERE s.owner!=?)
+             FROM party_devices d LEFT JOIN sessions s ON s.id=d.session
+             WHERE d.code=? AND d.active=1 AND d.id!=?",
+            params![host, code, device],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if live >= 12 || (owner != host && guests >= 11) {
+            return Err(ApiError(StatusCode::CONFLICT, "Party is full".into()));
+        }
+    }
     match action {
         Action::Create { name, .. } | Action::Join { name } => {
             let name = name.trim();
             check((1..=40).contains(&name.chars().count()) && !name.chars().any(char::is_control))?;
-            if c.prepare_cached("SELECT 1 FROM party_devices WHERE code=? LIMIT 1 OFFSET 11")?
-                .exists([code])?
-            {
-                return Err(ApiError(StatusCode::CONFLICT, "Party is full".into()));
-            }
             let token = uid() + &uid();
             c.execute(
                 "INSERT INTO party_devices(id,code,session,token,name,touched) VALUES(?,?,?,?,?,?)",
@@ -370,9 +429,30 @@ fn update(
                 )?;
             }
         }
+        Action::Resume { play_id } => {
+            changed = c.execute(
+                "UPDATE party_devices SET active=1 WHERE id=? AND active=0",
+                [device],
+            )? == 1;
+            reply["token"] = json!(p.token);
+            if changed {
+                reply["inactive"] = json!(true);
+            }
+            // A retry after a lost resume reply finds an active device,
+            // even though its old ticket expired while it slept.
+            if let Some(ticket) = play_id
+                && !c
+                    .prepare_cached(
+                        "SELECT 1 FROM party_turns WHERE device=? AND ticket=? AND touched>=?",
+                    )?
+                    .exists(params![device, ticket, at - ledger::PLAY_LEASE_MS])?
+            {
+                reply["needsTicket"] = json!(true);
+            }
+        }
         Action::Main { device } => {
             check(
-                c.prepare_cached("SELECT 1 FROM party_devices WHERE id=? AND code=?")?
+                c.prepare_cached("SELECT 1 FROM party_devices WHERE id=? AND code=? AND active=1")?
                     .exists(params![device, code])?,
             )?;
             main.clone_from(device);
@@ -460,10 +540,10 @@ fn update(
             room.track.at = if *playing { at + 180 } else { at };
             room.track.revision += 1;
         }
-        Action::Watch { .. } => {}
-        Action::Clock | Action::Leave => unreachable!(),
+        Action::Watch { .. } => changed = false,
+        Action::Clock | Action::Leave | Action::End => unreachable!(),
     }
-    if !matches!(action, Action::Watch { .. }) {
+    if changed {
         revision += 1;
         c.execute(
             "UPDATE party_rooms SET revision=?,main=?,body=? WHERE code=?",
@@ -471,7 +551,9 @@ fn update(
         )?;
     }
     let devices = c
-        .prepare_cached("SELECT id,name FROM party_devices WHERE code=? ORDER BY rowid")?
+        .prepare_cached(
+            "SELECT id,name FROM party_devices WHERE code=? AND active=1 ORDER BY rowid",
+        )?
         .query_map([code], |r| {
             Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?}))
         })?
@@ -484,7 +566,7 @@ fn update(
     state["revision"] = json!(revision);
     reply["room"] = state;
     reply["now"] = json!(now());
-    Ok(reply)
+    Ok((reply, changed))
 }
 
 // An existing solo turn can become the first party ticket without restarting
@@ -538,7 +620,7 @@ impl Grant {
         let grant: Option<(String, String, Option<String>)> = c
             .query_row(
                 "SELECT d.id,r.host,r.lease FROM party_devices d JOIN party_rooms r USING(code)
-             WHERE d.code=? AND d.token=? AND d.session=? AND d.touched>?
+             WHERE d.code=? AND d.token=? AND d.session=? AND d.active=1 AND d.touched>?
              AND json_extract(r.body,'$.track.song')=?
              AND (?6 IS NULL OR json_extract(r.body,'$.track.generation')=?6)",
                 params![

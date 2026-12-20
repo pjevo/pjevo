@@ -146,6 +146,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let mut background = tokio::task::JoinSet::new();
+    background.spawn(accounts::party::worker(app.clone()));
     background.spawn(music::worker(app.clone()));
     background.spawn(vocals::worker(app.clone()));
     background.spawn(alignment::worker(app.clone()));

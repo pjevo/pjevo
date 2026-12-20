@@ -1,21 +1,33 @@
 import { useEffect, useRef, useState } from 'react'
 import { getStore, saveStore } from './api'
-import { accountHeaders, handleStatus, refreshBalance } from './account'
+import { account, accountHeaders, handleStatus, refreshBalance } from './account'
 import { activeTurn, adoptPartyTurn, finishTurn } from './creditPlay'
 import { t, type MessageKey } from './i18n'
 import { PartyClock, queueEdit, type Mix, type Room } from './party'
+import { forgetParty, partyKey, rememberParty, savedParty, type Monitor, type SavedParty } from './partySession'
 import type { Action } from './useUpNext'
 
 type Player = {
   read: () => Pick<Room, 'mix' | 'volume'> & Pick<Room['track'], 'song' | 'playing' | 'position'>
   stop: () => void
+  interrupted: (next: Room) => boolean
 }
-type PartyReply = { now: number; self: string; token: string; room: Room }
+type PartyReply = {
+  now: number
+  self: string
+  token: string
+  room: Room
+  inactive?: boolean
+  needsTicket?: boolean
+}
 type Command = Record<string, unknown> & { action: string }
 type Session = {
   room: Room
   self: string
-  token: string
+  saved: SavedParty
+  poll?: AbortController
+  resuming?: boolean
+  leaving?: boolean
   clock: PartyClock
   stop: AbortController
   tail: Promise<void>
@@ -32,7 +44,7 @@ async function call(body: Command, clock: PartyClock, signal?: AbortSignal): Pro
     headers: accountHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    keepalive: body.action === 'leave',
+    keepalive: body.action === 'leave' || body.action === 'end',
   })
   const end = performance.now()
   if (!response.ok) {
@@ -45,7 +57,7 @@ async function call(body: Command, clock: PartyClock, signal?: AbortSignal): Pro
 }
 
 function grant(session: Session) {
-  return { code: session.room.code, token: session.token, generation: session.room.track.generation }
+  return { code: session.room.code, token: session.saved.token, generation: session.room.track.generation }
 }
 
 export type Party = ReturnType<typeof useParty>
@@ -56,6 +68,12 @@ export function useParty(
 ) {
   const player = useRef<Player | null>(null)
   const current = useRef<Session | null>(null)
+  // A new invitation takes precedence over a previously joined party.
+  const [pending, setPending] = useState(() =>
+    location.hash.startsWith('#party=') || /^\/join\/?$/.test(location.pathname)
+      ? undefined
+      : savedParty(account()?.session ?? ''),
+  )
   const [room, setRoom] = useState<Room>()
   const [past, setPast] = useState<string[]>([])
   const [connecting, setConnecting] = useState(false)
@@ -85,52 +103,149 @@ export function useParty(
     s.room = next
     setRoom(s.mix ? { ...next, ...s.mix } : next)
   }
-  function leave(expired = false) {
-    const s = current.current
-    if (!s) return
+  function ended() {
+    const message = 'This party has ended. Start or join another party.'
+    setError(message)
+    notify(message)
+  }
+  function disconnect(s: Session) {
+    if (s !== current.current) return
     s.stop.abort()
     current.current = null
-    // The host may have closed the room. Retire our ticket before stopping
-    // the graph so it cannot flush more progress against a revoked grant.
-    if (!expired) player.current?.stop()
-    const finished = finishTurn(false)
-    if (expired) player.current?.stop()
+    forgetParty(s.saved)
+    // The old ticket is no longer valid. Don't flush stale progress.
+    void finishTurn(false)
     setRoom(undefined)
     setPast([])
     setOffline(false)
     reload((n) => n + 1)
-    if (expired) {
-      setError('This party has ended. Start or join another party.')
-      notify('This party has ended. Start or join another party.')
-    }
-    void finished.then(async () => {
-      if (!expired) await call({ action: 'leave', ...grant(s) }, s.clock).catch(() => {})
-      if (s.room.isHost) void refreshBalance()
-    })
+    if (s.room.isHost) void refreshBalance()
+    player.current?.stop()
   }
-  async function watch(s: Session) {
-    const signal = s.stop.signal
+  async function exit(action: 'leave' | 'end') {
+    const s = current.current
+    if (!s || s.leaving || connecting) return false
+    s.leaving = true
+    setConnecting(true)
+    s.poll?.abort()
+    try {
+      await call({ action, ...grant(s) }, s.clock)
+    } catch (e) {
+      // A missing membership also means there is nothing left to close.
+      if (e !== 404 && current.current === s) {
+        s.leaving = false
+        setError('Party controls could not sync. Try again.')
+        void watch(s, true)
+        return false
+      }
+    } finally {
+      setConnecting(false)
+    }
+    setError(undefined)
+    disconnect(s)
+    return true
+  }
+  async function watch(s: Session, resume = false) {
+    s.poll?.abort()
+    s.poll = new AbortController()
+    const signal = AbortSignal.any([s.stop.signal, s.poll.signal])
     let missed = 0
     while (!signal.aborted) {
+      s.resuming = resume
+      const playId = activeTurn()
       try {
-        const { room } = await call(
-          { action: 'watch', ...grant(s), revision: s.room.revision },
+        const result = await call(resume
+          ? { action: 'resume', ...grant(s), playId }
+          : { action: 'watch', ...grant(s), revision: s.room.revision },
           s.clock, signal,
         )
         if (signal.aborted) return
         setOffline(false)
         missed = 0
-        if (room.revision > s.room.revision) publish(s, room)
+        const next = result.room
+        if (resume && next.revision >= s.room.revision &&
+            next.track.generation === s.room.track.generation &&
+            (result.inactive || (result.needsTicket && playId === activeTurn()) ||
+              player.current?.interrupted(next))) {
+          // A sleeping device can lose its own media ticket while the TV
+          // plays on. Only rebuild that device's graph, never seek the room.
+          void finishTurn(false)
+          reload((n) => n + 1)
+        }
+        if (next.revision > s.room.revision) publish(s, next)
+        resume = false
       } catch (e) {
         if (signal.aborted) return
-        if (e === 404 || e === 401 || e === 403) return leave(true)
+        if (e === 404 && !resume) {
+          resume = true
+          continue
+        }
+        if (e === 404 || e === 401 || e === 403) {
+          disconnect(s)
+          return ended()
+        }
         setOffline(true)
+        s.resuming = false
+        resume = true
         await sleep(Math.min(4000, 500 * 2 ** missed++))
       }
     }
   }
+  function attach(result: PartyReply, clock: PartyClock, monitor?: Monitor) {
+    const saved = {
+      code: result.room.code, token: result.token, session: account()?.session ?? '',
+      tab: performance.timeOrigin, monitor,
+    }
+    const s: Session = {
+      clock, room: result.room, self: result.self, saved,
+      stop: new AbortController(), tail: Promise.resolve(),
+    }
+    current.current = s
+    rememberParty(saved)
+    setOffline(false)
+    publish(s, s.room)
+    void watch(s)
+    return s
+  }
+  useEffect(() => {
+    if (!pending) return
+    const { code, token, monitor } = pending
+    const controller = new AbortController()
+    const { signal } = controller
+    const clock = new PartyClock()
+    const restore = async () => {
+      let missed = 0
+      while (!signal.aborted) {
+        try {
+          const result = await call({ action: 'resume', code, token }, clock, signal)
+          if (signal.aborted) return
+          const s = attach(result, clock, monitor)
+          setPending(undefined)
+          if (s.room.track.song) onJoin(s.room.track.song)
+          return
+        } catch (e) {
+          if (signal.aborted) return
+          if (e === 404 || e === 401 || e === 403) {
+            forgetParty(pending)
+            cancelRestore()
+            return ended()
+          }
+          setOffline(true)
+          await sleep(Math.min(4000, 500 * 2 ** missed++))
+        }
+      }
+    }
+    void restore()
+    return () => controller.abort()
+  }, [pending])
+  function cancelRestore() {
+    // Stopping a retry while offline cannot revoke membership. Keep the
+    // credential so the host can still end the party on the next visit.
+    setPending(undefined)
+    setOffline(false)
+  }
   async function connect(name: string, code?: string) {
-    if (connecting || current.current || !player.current) return
+    if (pending || connecting || current.current || !player.current) return
     setConnecting(true)
     setError(undefined)
     const clock = new PartyClock()
@@ -139,19 +254,13 @@ export function useParty(
       const result = await call(code
         ? { action: 'join', name, code }
         : { action: 'create', name, ...player.current.read(), queue: queue(), playId }, clock)
-      const s: Session = {
-        clock, room: result.room, self: result.self, token: result.token,
-        stop: new AbortController(), tail: Promise.resolve(),
-      }
+      const s = attach(result, clock)
       if (code) {
         player.current?.stop()
         void finishTurn(false)
         reload((n) => n + 1)
         if (s.room.track.song) onJoin(s.room.track.song)
       } else adoptPartyTurn(playId, grant(s))
-      current.current = s
-      publish(s, s.room)
-      void watch(s)
     } catch (e) {
       setError(e === 404 && code
         ? 'Check the invite code. The party may have ended.'
@@ -171,14 +280,43 @@ export function useParty(
     probe()
     const burst = window.setTimeout(probe, 300)
     const interval = window.setInterval(probe, 15000)
-    const exit = () => leave()
-    window.addEventListener('pagehide', exit)
-    document.addEventListener('visibilitychange', probe)
+    // Navigation, refresh and mobile suspension are not explicit departures.
+    // Replace a frozen long poll immediately when the page becomes usable.
+    const park = () => s.poll?.abort()
+    const claimed = () => {
+      const other = savedParty(s.saved.session)
+      return other?.token === s.saved.token && other.tab !== s.saved.tab
+    }
+    const wake = () => {
+      if (document.hidden || s.leaving || s !== current.current) return
+      if (claimed()) return disconnect(s)
+      // The same foreground transition can fire pageshow, visibilitychange
+      // and online. Let a pending resume complete unless it was parked.
+      if (s.resuming && !s.poll?.signal.aborted) return
+      void watch(s, true)
+    }
+    const shown = (event: PageTransitionEvent) => {
+      if (event.persisted) wake()
+    }
+    const storage = (event: StorageEvent) => {
+      if (event.key !== partyKey) return
+      const saved = savedParty(s.saved.session)
+      if (saved?.token !== s.saved.token || saved.tab !== s.saved.tab) disconnect(s)
+    }
+    window.addEventListener('pagehide', park)
+    window.addEventListener('pageshow', shown)
+    window.addEventListener('online', wake)
+    window.addEventListener('storage', storage)
+    document.addEventListener('visibilitychange', wake)
     return () => {
       clearTimeout(burst)
       clearInterval(interval)
-      window.removeEventListener('pagehide', exit)
-      document.removeEventListener('visibilitychange', probe)
+      s.stop.abort()
+      window.removeEventListener('pagehide', park)
+      window.removeEventListener('pageshow', shown)
+      window.removeEventListener('online', wake)
+      window.removeEventListener('storage', storage)
+      document.removeEventListener('visibilitychange', wake)
     }
   }, [room?.code])
 
@@ -285,7 +423,15 @@ export function useParty(
     create: (name: string) => void connect(name),
     join: (name: string, code: string) => void connect(name, code),
     transfer: (device: string) => send(() => ({ action: 'main', device })),
-    leave: () => leave(),
+    restoring: !!pending, cancelRestore,
+    initialMonitor: session?.saved.monitor,
+    saveMonitor(monitor: Monitor) {
+      if (!session || session !== current.current) return
+      session.saved.monitor = monitor
+      rememberParty(session.saved)
+    },
+    leave: () => exit('leave'),
+    end: () => exit('end'),
     change, levels, transport, reportPhase,
   }
 }

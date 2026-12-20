@@ -61,8 +61,8 @@ try {
   browser = await (process.env.ENGINE === 'webkit' ? webkit : chromium).launch()
   const errors = []
   const button = (page, name) => page.getByRole('button', { name, exact: true })
-  const devices = async (viewport, storageState) => {
-    const page = await browser.newPage({ viewport, storageState, reducedMotion: 'reduce' })
+  const openTab = async (context) => {
+    const page = await context.newPage()
     page.setDefaultTimeout(7500)
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('response', async (r) => {
@@ -117,13 +117,30 @@ try {
     })
     return page
   }
+  const devices = async (viewport, storageState) =>
+    openTab(await browser.newContext({ viewport, storageState, reducedMotion: 'reduce' }))
   const account = async (p) => (await p.request.get(base + '/api/account')).json()
   const menu = (p) => p.locator('.party-trigger').click()
   const leave = async (p) => {
     await menu(p)
-    await button(p, /^(Leave|End) party$/).click()
+    await button(p, 'Leave party').click()
   }
   const disconnected = (p) => p.locator('.party-trigger:not([data-active])').waitFor()
+  const staysDisconnected = async (p) => {
+    await disconnected(p)
+    const attempts = []
+    const record = (req) => {
+      if (req.url().endsWith('/api/party')) attempts.push(req.postDataJSON().action)
+    }
+    p.on('request', record)
+    await p.reload()
+    await disconnected(p)
+    await menu(p)
+    await button(p, 'Start a party').waitFor()
+    await button(p, 'Close dialog').click()
+    p.off('request', record)
+    assert.ok(!attempts.includes('resume') && !attempts.includes('join'))
+  }
   // Give the TV its own anonymous cookie and exhaust its allowance before
   // opening the link. A zero balance must not prevent joining or advancing.
   const tv = await devices({ width: 1280, height: 800 })
@@ -279,6 +296,7 @@ try {
   await leave(tv)
   await phone.locator('.party-trigger[aria-label*="Main stage · Phone"]').waitFor()
   await button(phone, 'Pause').waitFor()
+  await staysDisconnected(tv)
   await leave(phone)
   await disconnected(guest)
   await unchangedGuests()
@@ -288,7 +306,10 @@ try {
   await menu(guest)
   await button(guest, 'Start a party').click()
   const fresh = await guest.locator('strong.party-code').innerText()
-  const mirror = await devices({ width: 1024, height: 768 }, await guest.context().storageState())
+  // Share the account cookie only, never the first device's saved seat.
+  const mirror = await devices({ width: 1024, height: 768 }, {
+    cookies: await guest.context().cookies(), origins: [],
+  })
   await mirror.goto(base + '/#party=' + fresh.replace(' ', ''))
   await button(mirror, 'Join party').click()
   await menu(phone)
@@ -322,6 +343,137 @@ try {
   assert.deepEqual((await account(phone)).ledger, phoneBefore.ledger)
   await leave(tv)
   await disconnected(phone)
+
+  // Reload the host, then close its only tab for longer than the ordinary
+  // idle timeout. The TV must keep the stage, the clock and the same charge.
+  const reply = async (page, action) => {
+    const response = await page.waitForResponse((r) =>
+      r.url().endsWith('/api/party') && r.request().postDataJSON().action === action)
+    assert.equal(response.status(), 200)
+    return response.json()
+  }
+  const mobile = await devices({ width: 390, height: 844 })
+  const context = mobile.context()
+  await mobile.goto(base + '/sing/' + ids[0] + '?panel=mixer')
+  await button(mobile, 'Play').click()
+  await button(mobile, 'Pause').waitFor()
+  await menu(mobile)
+  await mobile.getByLabel('Device name').fill('My phone')
+  const [created] = await Promise.all([reply(mobile, 'create'), button(mobile, 'Start a party').click()])
+  await button(mobile, 'Done').click()
+  await tv.goto(base + '/#party=' + created.room.code)
+  await tv.getByLabel('Device name').fill('TV')
+  const [joined] = await Promise.all([reply(tv, 'join'), button(tv, 'Join party').click()])
+  await button(tv, 'Pause').waitFor()
+  await menu(mobile)
+  await button(mobile, 'Make TV the main stage').click()
+  await button(mobile, 'Done').click()
+  await tv.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+  await button(mobile, 'Solo lead vocals').click()
+  await mobile.getByRole('switch', { name: 'Personal sound', checked: true }).waitFor()
+  // Reloading the guest stage also reclaims its existing identity. Some
+  // browsers require a new gesture to enable this tab's speakers.
+  const [refreshed] = await Promise.all([reply(tv, 'resume'), tv.reload()])
+  assert.equal(refreshed.self, joined.self)
+  assert.equal(refreshed.room.main, joined.self)
+  assert.equal(refreshed.room.isHost, false)
+  assert.equal(refreshed.room.devices.length, 2)
+  await tv.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+  await tv.waitForFunction(() => window.starts.length ||
+    document.body.innerText.includes('Press play to start audio.'))
+  if (!await tv.evaluate(() => window.starts.length)) await button(tv, 'Play').click()
+  await button(tv, 'Pause').waitFor()
+  const resume = async (page, navigate, song, inactive) => {
+    const [result] = await Promise.all([reply(page, 'resume'), navigate()])
+    assert.equal(result.self, created.self)
+    assert.equal(!!result.inactive, inactive)
+    assert.equal(result.room.code, created.room.code)
+    assert.equal(result.room.isHost, true)
+    assert.equal(result.room.main, joined.self)
+    assert.equal(result.room.track.playing, true)
+    assert.equal(result.room.track.song, song)
+    assert.deepEqual(result.room.devices.map((d) => d.name).sort(), ['My phone', 'TV'])
+    await page.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+    await page.waitForURL('**/sing/' + song + '*')
+    if (!(await button(page, 'Close mixer').isVisible())) await button(page, 'Vocal mixer').click()
+    await page.getByRole('switch', { name: 'Personal sound', checked: true }).waitFor()
+    assert.equal(await fader(page, 'Lead vocals').inputValue(), '100')
+    assert.equal(await fader(page, 'Instruments').inputValue(), '0')
+  }
+  const beforeReload = await cuts(tv)
+  await mobile.evaluate(async () => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    await window.ctx.suspend()
+    window.starts.length = 0
+  })
+  await new Promise((resolve) => setTimeout(resolve, 750))
+  await resume(mobile, () => mobile.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    document.dispatchEvent(new Event('visibilitychange'))
+  }), ids[0], false)
+  await mobile.waitForFunction(() => window.starts.length && window.ctx.state === 'running')
+  await resume(mobile, () => mobile.reload(), ids[0], false)
+  assert.equal(await cuts(tv), beforeReload, 'host reload must not restart TV audio')
+  await mobile.close()
+  // Keep a second control page alive but suspend its audio and long poll,
+  // as in a backgrounded app. It will need a fresh ticket on the same song.
+  await guest.goto(base + '/#party=' + created.room.code)
+  await guest.getByLabel('Device name').fill('Sleeper')
+  const [sleeping] = await Promise.all([reply(guest, 'join'), button(guest, 'Join party').click()])
+  await button(guest, 'Pause').waitFor()
+  await guest.evaluate(async () => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    await window.ctx.suspend()
+    window.starts.length = 0
+  })
+  await tv.bringToFront()
+  const start = await tv.evaluate(() => window.ctx.currentTime)
+  await new Promise((resolve) => setTimeout(resolve, 33000))
+  assert.equal(await cuts(tv), beforeReload, 'TV audio must survive an absent host')
+  assert.ok((await tv.evaluate(() => window.ctx.currentTime)) - start > 30)
+  const absent = await account(context)
+  assert.equal(absent.ledger.filter((e) => e.reason === 'play reserved').length, 1)
+  assert.equal(absent.ledger.filter((e) => e.reason === 'play spent').length, 1)
+  await tv.locator('.party-trigger[aria-label*="1 device"]').waitFor()
+  // The server received the first wake request, but the client never got
+  // its reply. A retry should detect the expired ticket independently.
+  const firstWake = await guest.request.post(base + '/api/party', {
+    headers: { 'X-Pjevo-Account': guestBefore.id },
+    data: { action: 'resume', code: created.room.code, token: sleeping.token },
+  })
+  assert.equal((await firstWake.json()).inactive, true)
+  await guest.bringToFront()
+  const [woken] = await Promise.all([reply(guest, 'resume'), guest.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+  })])
+  assert.equal(woken.self, sleeping.self)
+  assert.equal(woken.needsTicket, true)
+  assert.equal(woken.room.main, joined.self)
+  assert.equal(woken.room.track.song, ids[0])
+  await guest.waitForFunction(() => window.starts.length && window.ctx.state === 'running')
+  assert.ok(+await fader(guest, 'Seek').inputValue() > 30)
+  await guest.locator('.party-trigger[aria-label*="2 devices"]').waitFor()
+  await Promise.all([reply(guest, 'leave'), leave(guest)])
+  await disconnected(guest)
+  assert.equal(await cuts(tv), beforeReload, 'waking a suspended follower must not restart TV audio')
+  await tv.mouse.move(150, 100)
+  await seek(tv, duration - 1.5)
+  await tv.waitForURL((url) => ids.slice(1).some((id) => url.pathname === '/sing/' + id))
+  await button(tv, 'Pause').waitFor()
+  const nextId = new URL(tv.url()).pathname.split('/').at(-1)
+  const beforeReopen = await cuts(tv)
+  const reopened = await openTab(context)
+  await resume(reopened, () => reopened.goto(base), nextId, true)
+  assert.equal(await cuts(tv), beforeReopen, 'returning host must not interrupt the next song')
+  assert.equal((await account(context)).ledger.filter((e) => e.reason === 'play reserved').length, 2)
+  assert.deepEqual((await account(tv)).ledger, tvBefore.ledger)
+  await menu(reopened)
+  await button(reopened, 'End party').click()
+  await button(reopened, 'End for everyone').click()
+  await disconnected(tv)
+  await staysDisconnected(reopened)
+  assert.equal((await account(context)).balance.reserved, 0)
+  console.log('Host reload, 33-second absence, TV auto-advance, automatic return and explicit end passed')
   assert.deepEqual(errors, [])
   console.log('Anonymous TV, starter-only credits, handoff, solo, remote mix, transport, queue and leave passed')
 } finally {

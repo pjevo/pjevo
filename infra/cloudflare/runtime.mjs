@@ -39,8 +39,17 @@ export async function preview(t, provider, reviewer, service = {}, outboundServi
           type: "ESModule",
           path: "test.js",
           contents: `
-          import app, { Library, Provider } from "./edge.js"
-          export { Library, Provider }
+          import app, { Library as Core, Provider } from "./edge.js"
+          export { Provider }
+          ${service.TEST_CLOCK ? `
+          // Test-only clock for device idle and session expiry boundaries.
+          export class Library extends Core {
+            fetch(req) {
+              const time = req.headers.get("X-Test-Time")
+              if (time) Date.now = () => Number(time)
+              return super.fetch(req)
+            }
+          }` : "export { Core as Library }"}
           export default {
             fetch(req, env, ctx) {
               if (new URL(req.url).hostname === 'provider.internal')

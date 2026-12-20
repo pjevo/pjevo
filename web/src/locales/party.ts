@@ -11,6 +11,11 @@ export default {
   'Start a party': 'Pokreni zabavu',
   'Join party': 'Pridruži se',
   'Leave party': 'Napusti zabavu',
+  'End party': 'Završi zabavu',
+  'End party?': 'Završiti zabavu?',
+  'End for everyone': 'Završi za sve',
+  'Playback will stop on every device and the invite code will expire.':
+    'Reprodukcija će se zaustaviti na svim uređajima, a pozivni kod više neće vrijediti.',
   'Device name': 'Naziv uređaja',
   Phone: 'Mobitel',
   Tablet: 'Tablet',
@@ -30,8 +35,12 @@ export default {
     'Pridruži se bez prijave. Domaćin plaća reprodukciju na svim uređajima.',
   'If you start the party, each song costs you 1 credit in total.':
     'Ako pokreneš zabavu, za svaku pjesmu trošiš ukupno 1 kredit.',
-  'You’re hosting. The party ends when your last device leaves.':
-    'Ti si domaćin. Zabava završava kad se odspoji tvoj posljednji uređaj.',
+  'Make the TV the main stage and it will keep playing on your credits when you lock your phone.':
+    'Postavi TV kao glavnu pozornicu. Kad zaključaš mobitel, TV nastavlja s reprodukcijom i troši tvoje kredite.',
+  'Make the TV the main stage and it will keep playing when you lock your phone.':
+    'Postavi TV kao glavnu pozornicu. Kad zaključaš mobitel, TV nastavlja s reprodukcijom.',
+  'Choosing “Leave party” on your last device ends the party.':
+    'Kad na svom posljednjem uređaju odabereš „Napusti zabavu”, zabava završava.',
   'The host covers playback, even when this device is the main stage.':
     'Domaćin plaća reprodukciju čak i kad je ovaj uređaj glavna pozornica.',
   'The party host is out of credits.': 'Domaćin više nema kredita.',
@@ -48,6 +57,7 @@ export default {
   'For a separate mix, turn on personal sound in the mixer on a second device.':
     'Za zaseban miks uključi osobni zvuk u mikseru na drugom uređaju.',
   'Reconnecting…': 'Ponovno povezivanje…',
+  'Stop reconnecting': 'Prekini ponovno povezivanje',
   'This party has ended. Start or join another party.':
     'Zabava je završila. Pokreni novu zabavu ili se pridruži drugoj.',
   'Check the invite code. The party may have ended.':

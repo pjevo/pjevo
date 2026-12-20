@@ -1367,28 +1367,20 @@ export default function Player(props: PlayerProps) {
         })
       return
     }
-    if (engine.ctx?.state === 'suspended') {
-      const ctx = engine.ctx
+    if (engine.ctx && engine.ctx.state !== 'running') {
       const ready = engine.tracks
-      ctx
-        .resume()
-        .then(() => {
-          if (engine.tracks !== ready || !engine.wanted || engine.running) return
-          if (ctx.state === 'running') play()
-          else {
-            setWarning('Press play to start audio.')
-            engine.wanted = false
-            setPlaying(false)
-          }
-        })
-        .catch(() => {
-          if (engine.tracks !== ready || !engine.wanted || engine.running) return
-          engine.wanted = false
+      void tryResume(engine.ctx).then((allowed) => {
+        if (engine.tracks !== ready || !engine.wanted || engine.running) return
+        if (allowed) play()
+        else {
           setWarning('Press play to start audio.')
+          engine.wanted = false
           setPlaying(false)
-        })
+        }
+      })
       return
     }
+    if (warning === 'Press play to start audio.') setWarning('')
     const current = propsRef.current.party
     const stage = !!current.room && current.room.main === current.self
     if (!engine.start(current.room, current.now, stage)) return
@@ -1419,7 +1411,8 @@ export default function Player(props: PlayerProps) {
       return
     }
     if (track) {
-      if (track.playing && !engine.wanted) play()
+      // A restored tab may need a gesture to start its own speakers.
+      if (track.playing && !engine.running) play()
       else party.transport(!track.playing, track.playing ? engine.speakerTime() : track.position)
       return
     }
@@ -1573,14 +1566,24 @@ export default function Player(props: PlayerProps) {
     engine.inParty = !!room
     if (room) {
       engine.forgetPlayback()
-      setPersonal(false)
-      setPersonalMix(localMix)
-      setPersonalVolume(localVolume || 80)
+      const monitor = party.initialMonitor
+      setPersonal(monitor?.enabled ?? false)
+      setPersonalMix(monitor?.mix ?? localMix)
+      setPersonalVolume(monitor?.volume ?? (localVolume || 80))
     }
     beforeSolo.current = null
-    setSolo(-1)
+    setSolo(party.initialMonitor?.solo ?? -1)
     setPart(null)
   }, [room?.code])
+  const monitorRoom = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => {
+    // Let the initial restore above commit before saving any local edits.
+    if (monitorRoom.current !== room?.code) {
+      monitorRoom.current = room?.code
+      return
+    }
+    if (room) party.saveMonitor({ enabled: personal, mix: personalMix, volume: personalVolume, solo })
+  }, [room?.code, personal, personalMix, personalVolume, solo])
   useLayoutEffect(() => setRemote(false), [main, room?.code])
   useLayoutEffect(() => {
     party.player.current = {
@@ -1595,6 +1598,29 @@ export default function Player(props: PlayerProps) {
         mix: engine.mix, volume: engine.volume,
       }),
       stop: () => pause(),
+      interrupted: (next) => {
+        const ctx = engine.ctx
+        if (engine.running && ctx && ctx.state !== 'running') {
+          if (next.main !== party.self && next.track.playing && next.track.revision === track?.revision &&
+              Math.abs(positionAt(next.track, party.now(), next.phase) - engine.speakerTime()) > monitorRange) {
+            // Drop the frozen follower's old samples before enabling its
+            // speakers. Keep its current ticket and the live stage untouched.
+            engine.stop()
+            setPlaying(false)
+            play()
+            return false
+          }
+          const ready = engine.tracks
+          void tryResume(ctx).then((allowed) => {
+            if (allowed || ctx.state === 'running' || engine.tracks !== ready || !engine.running) return
+            // A browser may require a new gesture after locking the phone.
+            // Only stop this device's suspended sources, never the room.
+            pause()
+            setWarning('Press play to start audio.')
+          })
+        }
+        return !!failure
+      },
     }
   })
   useEffect(() => {
@@ -2079,6 +2105,18 @@ export default function Player(props: PlayerProps) {
       document.removeEventListener('visibilitychange', align)
     }
   }, [track?.revision, playing, room?.code, room?.main])
+  // Reloads may restore the party before autoplay is allowed. Keep lyrics
+  // and progress following the live stage while waiting for a local gesture.
+  useEffect(() => {
+    if (!track?.playing || playing || warning !== 'Press play to start audio.') return
+    const update = () => {
+      const current = propsRef.current.party
+      if (current.room) setTime(Math.min(engine.duration, positionAt(track, current.now(), current.room.phase)))
+    }
+    update()
+    const timer = window.setInterval(update, 100)
+    return () => clearInterval(timer)
+  }, [track?.revision, playing, warning])
   useEffect(() => {
     if (!playing) return
     const checkpoint = window.setInterval(() => engine.remember(), 1000)
@@ -2120,6 +2158,8 @@ export default function Player(props: PlayerProps) {
     position: () => engine.inParty ? engine.speakerTime() : engine.position(),
     seek,
     execute(action) {
+      // A phone can receive a system pause as another app takes audio focus.
+      if (track && !main && document.hidden && (action === 'pause' || action === 'stop')) return
       switch (action) {
         case 'play':
           if (!engine.wanted) toggle()

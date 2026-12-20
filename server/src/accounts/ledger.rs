@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const PLAY_LEASE_MS: i64 = 45_000;
+
 // Use SQLite's UTC calendar for both renewal and expiry, including leap years.
 pub(super) fn balance(c: &Connection, owner: &str, at: i64) -> Result<Value> {
     let (period, registered, reset): (String, bool, i64) = c.query_row(
@@ -243,7 +245,7 @@ fn claim_player(
     // Only a solo tab holding its previous play ID can immediately switch.
     c.execute("UPDATE credit_reservations SET closed=1,state=CASE state WHEN 'held' THEN 'released' ELSE state END
             WHERE owner=? AND kind='play' AND closed=0 AND (touched<? OR (session=? AND id=?))",
-            params![owner,at.saturating_sub(45_000),session,p.previous])?;
+            params![owner,at.saturating_sub(PLAY_LEASE_MS),session,p.previous])?;
     if c.prepare_cached(
         "SELECT 1 FROM credit_reservations WHERE owner=? AND kind='play' AND closed=0",
     )?
@@ -270,17 +272,17 @@ pub fn authorize(c: &Connection, song: &str, play: Option<&str>) -> Result<()> {
                  JOIN party_rooms r ON r.code=d.code AND r.lease=t.lease
                  JOIN credit_reservations p ON p.id=t.lease AND p.owner=r.host
                  WHERE t.ticket=?1 AND s.owner=?2 AND d.session=?3 AND s.expires>?7
-                 AND t.touched>=?5 AND d.touched>?6
+                 AND t.touched>=?5 AND d.touched>?6 AND d.active=1
                  AND p.song=?4 AND p.session IS NULL AND p.kind='play' AND p.closed=0 AND p.touched>=?5
                  AND EXISTS(SELECT 1 FROM party_devices h JOIN sessions a ON a.id=h.session
-                    WHERE h.code=r.code AND h.touched>?6 AND a.owner=r.host AND a.expires>?7)",
+                    WHERE h.code=r.code AND a.owner=r.host AND a.expires>?7)",
             )?
             .exists(params![
                 play,
                 me.id,
                 me.session,
                 song,
-                at.saturating_sub(45_000),
+                at.saturating_sub(PLAY_LEASE_MS),
                 at.saturating_sub(party::IDLE_MS),
                 at
             ])?

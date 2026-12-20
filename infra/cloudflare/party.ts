@@ -1,6 +1,6 @@
 import { live } from "./accounts.ts"
 import { type Actor, type Doc, DB, check, hex, id, ok, valid } from "./state.ts"
-import { attachPlay, checkPlayCredit, closePerformance, releasePlayer, releaseOrphanedPlays } from "./wallet.ts"
+import { allowsPlayback, attachPlay, checkPlayCredit, closePerformance, releasePlayer, releaseOrphanedPlays } from "./wallet.ts"
 
 type Device = {
   id: string
@@ -9,6 +9,7 @@ type Device = {
   expires: number
   user: string
   ticket?: string
+  dormant?: boolean
   seen: number
   wake?: () => void
 }
@@ -39,9 +40,12 @@ type Room = {
 
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const code = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (v) => alphabet[v % 32]).join("")
-const fresh = (device: Device) => device.seen > Date.now() - 30000 && device.expires > Date.now()
+const idle = 30_000, roomTimeout = 120_000
+const fresh = (d: Device) => !d.dormant && d.seen > Date.now() - idle && d.expires > Date.now()
+const online = (room: Room) => Array.from(room.members.values()).filter(fresh)
+// The host's session still sponsors the party while the phone sleeps.
 function hosted(room: Room) {
-  for (const device of room.members.values()) if (device.user === room.host && fresh(device)) return true
+  for (const device of room.members.values()) if (device.user === room.host && device.expires > Date.now()) return true
   return false
 }
 const within = (value: number, max: number) => Number.isFinite(value) && value >= 0 && value <= max
@@ -62,10 +66,21 @@ function changed(room: Room) {
   room.revision++
   for (const device of room.members.values()) device.wake?.()
 }
-function reply(room: Room, device: Device, now = Date.now(), token?: string) {
+function rosterChanged(room: Room) {
+  const active = online(room)
+  if (!active.some((d) => d.id === room.main)) {
+    room.main = active[0]?.id ?? ""
+    delete room.mainAt
+  }
+  changed(room)
+}
+function reply(
+  room: Room, device: Device, now = Date.now(),
+  membership?: { token: string; inactive?: boolean; needsTicket?: boolean },
+) {
   const { members, performance, host, paid, ...state } = room
-  const devices = Array.from(members.values(), ({ id, name }) => ({ id, name }))
-  return ok({ now, self: device.id, token, room: { ...state, devices, isHost: device.user === host } })
+  const devices = online(room).map(({ id, name }) => ({ id, name }))
+  return ok({ now, self: device.id, ...membership, room: { ...state, devices, isHost: device.user === host } })
 }
 
 // All room changes, including subscriptions, run synchronously in the library
@@ -73,6 +88,7 @@ function reply(room: Room, device: Device, now = Date.now(), token?: string) {
 // Invite codes, device secrets and the device roster do not survive a restart.
 export class Parties {
   private rooms = new Map<string, Room>()
+  private sweep?: ReturnType<typeof setTimeout>
   private devices = new Map<string, { room: Room; device: Device }>()
   // Media requests carry only a ticket. This index locates the host's play,
   // never authorizes it. The wallet verifies the session, song and device.
@@ -102,10 +118,11 @@ export class Parties {
     const member = this.devices.get(deviceId)
     return member?.room.performance === performance && fresh(member.device) && hosted(member.room)
   }
-  private member(room: Room | undefined, a: Actor, token: string) {
+  private member(room: Room | undefined, a: Actor, token: string, allowDormant = false) {
     const device = room?.members.get(token)
     check(
-      room && device && device.session === a.session.id && device.user === a.user.id && fresh(device) && hosted(room),
+      room && device && device.session === a.session.id && device.user === a.user.id &&
+        (allowDormant || fresh(device)) && hosted(room),
       "Party unavailable",
       404,
     )
@@ -134,29 +151,79 @@ export class Parties {
       }
     }
   }
-  private remove(room: Room, token: string, device: Device) {
-    if (device.ticket) this.tickets.delete(device.ticket)
+  private retire(device: Device) {
+    if (device.ticket) {
+      this.tickets.delete(device.ticket)
+      delete device.ticket
+    }
     this.devices.delete(device.id)
-    room.members.delete(token)
     device.wake?.()
   }
-  private detach(room: Room, token: string, device: Device) {
-    this.remove(room, token, device)
-    if (!hosted(room)) {
-      // The speaker can change freely. Permission to spend ends with the
-      // last live device belonging to the account that created the party.
-      this.db.tx(() => closePerformance(this.db, room.host, room.performance))
-      for (const [key, other] of room.members) this.remove(room, key, other)
-      this.rooms.delete(room.code)
-      return
+  private close(room: Room) {
+    this.db.tx(() => closePerformance(this.db, room.host, room.performance))
+    for (const member of room.members.values()) this.retire(member)
+    room.members.clear()
+    this.rooms.delete(room.code)
+    if (!this.rooms.size) {
+      clearTimeout(this.sweep)
+      this.sweep = undefined
     }
+  }
+  private detach(room: Room, token: string, device: Device) {
+    this.retire(device)
+    room.members.delete(token)
+    if (!hosted(room)) return this.close(room)
     this.db.tx(() => releasePlayer(this.db, room.host, device.session, device.id))
-    if (device.id === room.main) room.main = room.members.values().next().value!.id
-    changed(room)
+    rosterChanged(room)
   }
   private prune(room: Room) {
-    for (const [token, device] of room.members)
-      if (!fresh(device)) this.detach(room, token, device)
+    if (!room.members.size) return
+    const now = Date.now()
+    if (!hosted(room) || !Array.from(room.members.values()).some((d) => d.expires > now && d.seen > now - roomTimeout))
+      return this.close(room)
+    let updated = false
+    for (const [token, device] of room.members) {
+      if (device.expires <= now) room.members.delete(token)
+      if (device.dormant || fresh(device)) continue
+      this.db.tx(() => releasePlayer(this.db, room.host, device.session, device.id))
+      this.retire(device)
+      device.dormant = true
+      updated = true
+    }
+    if (!updated) return
+    // Keep at most 24 sleeping devices in addition to the 12 active seats.
+    // Discard the oldest guest credentials first, always retaining a host.
+    const sleeping = Array.from(room.members).filter(([, d]) => d.dormant)
+    if (sleeping.length > 24) {
+      sleeping.sort(([, a], [, b]) =>
+        Number(a.user === room.host) - Number(b.user === room.host) || a.seen - b.seen)
+      for (const [key] of sleeping.slice(0, -24)) room.members.delete(key)
+    }
+    rosterChanged(room)
+  }
+  // No watches may be running during a refresh. Keep the reconnect window
+  // alive and retire idle media tickets even if nobody sends another request.
+  private scheduleSweep() {
+    if (this.sweep || !this.rooms.size) return
+    this.sweep = setTimeout(() => {
+      this.sweep = undefined
+      try {
+        for (const room of this.rooms.values()) this.prune(room)
+      } finally {
+        this.scheduleSweep()
+      }
+    }, idle)
+  }
+  private activate(room: Room, token: string, device: Device, now: number) {
+    // Keep a seat for the paying account to return and end the party.
+    const active = online(room)
+    const hasHost = device.user === room.host || active.some((d) => d.user === room.host)
+    check(active.length < (hasHost ? 12 : 11), "Party full", 409)
+    device.seen = now
+    delete device.dormant
+    room.members.set(token, device)
+    this.devices.set(device.id, { room, device })
+    rosterChanged(room)
   }
   private ready(song: unknown): string {
     // All published songs are visible. Never propagate a private request as a performance.
@@ -191,12 +258,11 @@ export class Parties {
       }
       if (p.playId !== undefined) room.paid = attachPlay(this.db, a, p.playId, song, room.performance, device.id)
       this.rooms.set(invite, room)
+      this.scheduleSweep()
     }
-    check(room.members.size < 12, "Party full", 409)
-    room.members.set(token, device)
-    this.devices.set(device.id, { room, device })
-    changed(room)
-    return reply(room, device, device.seen, token)
+    this.activate(room, token, device, device.seen)
+    if (p.action === "create" && p.playId !== undefined) this.remember(device.id, p.playId, room.paid)
+    return reply(room, device, device.seen, { token })
   }
   async handle(a: Actor, p: Doc, req: Request) {
     if (p.action === "clock") return ok({ now: Date.now() })
@@ -212,15 +278,26 @@ export class Parties {
     this.prune(room)
     check(room.members.size, "Party unavailable", 404)
     if (p.action === "join") return this.enter(a, p, room)
-    const device = this.member(room, a, p.token)
+    const device = this.member(room, a, p.token, ["resume", "leave", "end"].includes(p.action))
     // Use one timestamp for both the command and its acknowledgement.
     // Long polls sample the clock after the wait instead.
     const now = Date.now()
-    device.seen = now
     const track = room.track
     switch (p.action) {
+      case "resume": {
+        const inactive = device.dormant
+        if (inactive) this.activate(room, p.token, device, now)
+        else device.seen = now
+        // A lost first response can leave the device online again but its
+        // old media ticket retired. Recheck on retries without opening a play.
+        const needsTicket = p.playId !== undefined && (
+          device.ticket !== p.playId || !track.song || !allowsPlayback(this.db, a, track.song, p.playId, this)
+        )
+        return reply(room, device, now, { token: p.token, inactive, needsTicket: needsTicket || undefined })
+      }
       case "watch": {
-        check(Number.isSafeInteger(p.revision))
+        check(Number.isSafeInteger(p.revision) && p.revision >= 0 && p.revision <= room.revision)
+        device.seen = now
         if (p.revision === room.revision) {
           device.wake?.()
           let timer: ReturnType<typeof setTimeout>
@@ -233,7 +310,8 @@ export class Parties {
           await pending
           clearTimeout(timer!)
           req.signal.removeEventListener("abort", wake)
-          if (device.wake === wake) delete device.wake
+          check(device.wake === wake, "Watch superseded", 409)
+          delete device.wake
           live(this.db, a)
           this.prune(room)
           this.member(room, a, p.token)
@@ -243,8 +321,12 @@ export class Parties {
       case "leave":
         this.detach(room, p.token, device)
         return ok()
+      case "end":
+        check(device.user === room.host, "Only the host can end the party", 403)
+        this.close(room)
+        return ok()
       case "main":
-        check(Array.from(room.members.values()).some((d) => d.id === p.device))
+        check(online(room).some((d) => d.id === p.device))
         room.main = p.device
         room.mainAt = now + 180
         break
@@ -294,6 +376,7 @@ export class Parties {
       default:
         check(false)
     }
+    device.seen = now
     changed(room)
     return reply(room, device, now)
   }

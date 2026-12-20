@@ -43,7 +43,9 @@ The main stage plays continuously on its own audio clock. Other devices stream t
 
 Only the person who starts the party pays for playback. The usual [credit rules](ACCOUNTS.md#credit-rules) apply once per performance, even if a guest chooses the song or takes over the main stage. Guests can queue library songs. Ask the host to prepare new recordings.
 
-Keep Pjevo open on at least one of the host’s devices. **Leave party** returns to the personal queue. Closing or reloading the tab disconnects that device. If a guest on the main stage leaves, another device takes over. The party and its code expire when the host’s last device leaves, loses its connection for 30 seconds or the server restarts.
+Once the TV is the main stage, you can lock your phone, switch apps or close the tab. The TV keeps playing the queue on the host’s credits. Reopen Pjevo in the same browser or refresh the page to rejoin with your device name and personal mix. Pjevo picks up the current song and leaves the TV in control. If the browser blocks audio after a reload, tap **Play** to enable sound on that device.
+
+Use **Leave party** to return to your personal queue. Hosts can choose **End party → End for everyone** to stop playback and invalidate the code. The party also ends if the last host device explicitly leaves or loses its account session, all devices disconnect for two minutes, or the server restarts. A device that loses contact for 30 seconds drops out of the list. If it was the main stage, another connected device takes over.
 
 ## Restart during processing
 

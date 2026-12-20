@@ -59,7 +59,11 @@ The unique play ID survives a reload in the same tab. A new performance requires
 
 In a [party](README.md#sing-together-on-a-phone-and-tv), the server fixes the paying account when the party starts. All devices share one reservation on that account. The server uses the highest elapsed checkpoint and settles once. Changing the main stage keeps the performance and reservation. Selecting another song or explicitly replaying one creates a new performance. When the host runs out of credits the queue stops. Guests never cover the shortfall.
 
-An invite works with the automatic guest session and requires no passkey. Each device receives its own session-bound media ticket for the current song and only its own balance. Leaving revokes the ticket. When the host’s last device leaves or expires, the server ends the party, invalidates the invite and releases any unspent reservation. Guests can add library songs to the queue. The host can request processing at the usual price.
+An invite works with the automatic guest session and requires no passkey. Each device receives its own session-bound media ticket for the current song and only its own balance. Guests can add library songs to the queue. The host can request processing at the usual price.
+
+Reopening Pjevo in the same browser uses a private, session-bound party token kept in local storage alongside the personal mix. After 30 seconds without contact, that device loses its media ticket and leaves the active roster. It can rejoin while the party is active. The server retains up to 24 inactive memberships, giving priority to the host. A connected TV can keep advancing the queue on the host’s credits while the host’s phone sleeps.
+
+**Leave party** revokes the device’s membership. **End party** stops the party for everyone. The server also invalidates the invite and releases any unspent reservation when the last host membership is revoked or expires, all devices lose contact for two minutes, or the server restarts.
 
 The media route checks the play ID, account, session and song before serving or revalidating audio. The mixer fetches short byte ranges. The browser can keep them privately and must check with the server on reuse. A matching ETag allows an authorized replay to reuse the bytes with a `304` response. A new play still follows the same credit rules. Review audio and personalized API responses use `no-store`. Elapsed listening time relies on client checkpoints, so these checks cannot prevent a modified client from retaining audio it already received.
 

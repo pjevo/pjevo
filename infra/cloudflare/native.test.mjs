@@ -124,8 +124,11 @@ test("Party watches, concurrent edits, safe handoff and session boundaries", asy
   const phone = { code, token }
   const watch = { ...phone, action: "watch", revision }
   await b.send("party", watch, 404)
-  const pending = a.send("party", watch)
+  await b.send("party", { ...phone, action: "resume" }, 404)
+  const stale = a.send("party", watch, 409)
   await delay(50)
+  const pending = a.send("party", watch)
+  await stale
   const joined = await b.send("party", { code, action: "join", name: "TV" })
   const tv = { code, token: joined.token }
   const updated = await pending
@@ -184,6 +187,217 @@ async function partySong(mf, a) {
   const start = () => ({ id: randomBytes(16).toString("hex"), action: "start", elapsed: 0, song })
   return { song, start, media }
 }
+
+// Advance only the bundled library's clock. Timers, cookies and the
+// underlying storage still use the real isolated Miniflare runtime.
+function partyClock(...clients) {
+  const epoch = Date.now()
+  return (seconds) => {
+    for (const client of clients) client.headers["X-Test-Time"] = String(epoch + seconds * 1000)
+  }
+}
+
+test("Party resume retries still report a retired ticket when the first reply was lost", async (t) => {
+  const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
+  const host = await browser(mf)
+  await register(host)
+  const { song, start, media } = await partySong(mf, host)
+  const at = partyClock(host)
+  at(0)
+  const initial = await host.send("account/balance")
+  const play = start()
+  await host.send("playback", play)
+  const { room, token } = await host.send("party", {
+    action: "create", name: "Phone", song, playing: true, position: 0, queue: [],
+    mix: [0, 100, 100, 100], volume: 0.75, playId: play.id,
+  })
+  const resume = { action: "resume", code: room.code, token, playId: play.id }
+  assert.equal((await host.send("party", resume)).needsTicket, undefined)
+  await media(host, play, 206)
+  at(31)
+  const first = await host.send("party", resume)
+  assert.equal(first.inactive, true)
+  assert.equal(first.needsTicket, true)
+  const retry = await host.send("party", resume)
+  assert.equal(retry.inactive, undefined)
+  assert.equal(retry.needsTicket, true)
+  assert.deepEqual(retry.room, first.room)
+  assert.deepEqual(retry.room.track, room.track)
+  await media(host, play, 403)
+  assert.deepEqual(await host.send("account/balance"), initial)
+  const restored = { ...start(), party: { code: room.code, token, generation: room.track.generation } }
+  await host.send("playback", restored)
+  const live = { ...resume, playId: restored.id }
+  assert.equal((await host.send("party", live)).needsTicket, undefined)
+  await host.send("playback", { ...restored, action: "cancel" })
+  assert.equal((await host.send("party", live)).needsTicket, true)
+  assert.equal((await host.send("party", { ...resume, playId: undefined })).needsTicket, undefined)
+})
+
+test("Party keeps playing on TV through a host lock, refresh and authenticated resume", async (t) => {
+  const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
+  const host = await browser(mf), tv = await browser(mf)
+  await register(host)
+  const { song, start, media } = await partySong(mf, host)
+  const at = partyClock(host, tv)
+  at(0)
+  const initial = await host.send("account/balance")
+  const { room, token, self } = await host.send("party", {
+    action: "create", name: "Phone", song, playing: true, position: 2, queue: [song],
+    mix: [0, 100, 100, 100], volume: 0.75,
+  })
+  const { code, track } = room
+  const joined = await tv.send("party", { action: "join", code, name: "TV" })
+  const phone = { code, token, generation: track.generation }
+  const guest = { code, token: joined.token, generation: track.generation }
+  const handoff = await host.send("party", { ...phone, action: "main", device: joined.self })
+  const lead = { ...start(), party: phone }, stage = { ...start(), party: guest }
+  await host.send("playback", lead)
+  await tv.send("playback", stage)
+  const fast = await tv.send("party", { ...guest, action: "resume", playId: stage.id })
+  assert.equal(fast.needsTicket, undefined)
+  assert.deepEqual(fast.room, { ...handoff.room, isHost: false })
+  assert.equal(fast.token, guest.token)
+  assert.equal(fast.inactive, undefined)
+  await media(tv, stage, 206)
+  const phase = { action: "phase", trackRevision: track.revision, phase: 0.22 }
+  await tv.send("party", { ...guest, ...phase })
+  for (let seconds = 20; seconds <= 140; seconds += 20) {
+    at(seconds)
+    const updated = await tv.send("party", { ...guest, action: "watch", revision: 0 })
+    assert.equal(updated.room.main, joined.self)
+    assert.deepEqual(updated.room.track, track)
+    assert.deepEqual(updated.room.queue, [song])
+    assert.equal(updated.room.phase, phase.phase)
+    if (seconds > 30) assert.deepEqual(updated.room.devices, [{ id: joined.self, name: "TV" }])
+    if (seconds === 40) {
+      await media(host, lead, 403)
+      await host.send("party", { ...phone, action: "watch", revision: 0 }, 404)
+      await tv.send("playback", { ...stage, action: "progress", elapsed: 10000 })
+    }
+    if (seconds % 60 === 0) await tv.send("playback", stage)
+  }
+  await media(tv, stage, 206)
+  const paid = await host.send("account/balance")
+  assert.equal(paid.available, initial.available - 1)
+  assert.equal(paid.reserved, 0)
+  const next = await tv.send("party", {
+    ...guest, action: "select", song, trackRevision: track.revision, queueRevision: room.queueRevision, queue: [],
+  })
+  const playback = { ...start(), party: { ...guest, generation: next.room.track.generation } }
+  assert.deepEqual(await tv.send("playback", playback), tv.guest.balance)
+  assert.equal((await host.send("account/balance")).reserved, 1)
+  const back = await host.send("party", { ...phone, action: "resume" })
+  assert.equal(back.self, self)
+  assert.equal(back.token, token)
+  assert.equal(back.inactive, true)
+  assert.deepEqual(back.room.devices, [{ id: self, name: "Phone" }, { id: joined.self, name: "TV" }])
+  assert.equal(back.room.main, joined.self)
+  assert.deepEqual(back.room.track, next.room.track)
+  assert.deepEqual(back.room.queue, [])
+  await media(host, lead, 403)
+  const renewed = { ...start(), party: { ...phone, generation: next.room.track.generation } }
+  await host.send("playback", renewed)
+  await media(host, renewed, 206)
+  await tv.send("party", { ...guest, action: "end" }, 403)
+  at(160)
+  await tv.send("party", { ...guest, action: "watch", revision: 0 })
+  at(175)
+  const only = await tv.send("party", { ...guest, action: "watch", revision: 0 })
+  await media(host, renewed, 403)
+  await media(tv, playback, 206)
+  const wait = tv.send("party", { ...guest, action: "watch", revision: only.room.revision }, 404)
+  await delay(50)
+  await host.send("party", { ...phone, action: "end" })
+  await wait
+  assert.deepEqual(await host.send("account/balance"), paid)
+  await media(tv, playback, 403)
+  await tv.send("party", { ...guest, action: "resume" }, 404)
+})
+
+test("Party reserves a host seat without displacing the TV and bounds dormant devices", async (t) => {
+  const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
+  const host = await browser(mf), tv = await browser(mf)
+  const at = partyClock(host, tv)
+  at(0)
+  const { room: { code }, token, self } = await host.send("party", {
+    action: "create", name: "Phone", song: null, playing: false, position: 0, queue: [],
+    mix: [0, 100, 100, 100], volume: 0.75,
+  })
+  const join = (status = 200) => tv.send("party", { action: "join", code, name: "TV" }, status)
+  const lead = await join()
+  const sleeping = await join()
+  const restoreGuest = { code, token: sleeping.token, action: "resume" }
+  const watch = { code, token: lead.token, action: "watch", revision: 0 }
+  const resume = { code, token, action: "resume" }
+  at(20)
+  await tv.send("party", watch)
+  at(30)
+  const alone = await tv.send("party", watch)
+  assert.equal(alone.room.main, lead.self)
+  assert.equal(alone.room.devices.length, 1)
+  await tv.send("party", { ...watch, action: "main", device: self }, 400)
+  const peers = []
+  for (let i = 0; i < 10; i++) peers.push(await join())
+  const current = await tv.send("party", { ...watch, action: "resume" })
+  assert.equal(current.room.devices.length, 11)
+  const watching = tv.send("party", { ...watch, revision: current.room.revision })
+  await delay(50)
+  await join(409)
+  await tv.send("party", restoreGuest, 409)
+  const restored = await host.send("party", resume)
+  assert.deepEqual((await watching).room, { ...restored.room, isHost: false })
+  assert.equal(restored.room.main, lead.self)
+  assert.equal(restored.room.devices.length, 12)
+  assert.equal(restored.inactive, true)
+  await join(409)
+  await tv.send("party", { action: "leave", code, token: peers.pop().token })
+  assert.equal((await tv.send("party", restoreGuest)).room.devices.length, 12)
+  for (const seconds of [61, 92]) {
+    at(seconds)
+    for (let i = 0; i < 11; i++) peers.push(await join())
+  }
+  at(123)
+  await tv.send("party", { ...watch, action: "resume" }, 404)
+  const returning = await tv.send("party", { code, action: "resume", token: peers.at(-1).token })
+  assert.equal(returning.room.main, returning.self)
+  assert.equal(returning.room.devices.length, 1)
+  await host.send("party", { code, token, action: "leave" })
+  await tv.send("party", { code, action: "resume", token: returning.token }, 404)
+})
+
+test("Party reconnect grace expires despite stale watches, invalid commands or host session expiry", async (t) => {
+  const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
+  const host = await browser(mf), guest = await browser(mf)
+  await register(host)
+  const at = partyClock(host, guest)
+  const create = {
+    action: "create", name: "Phone", song: null, playing: false, position: 0, queue: [],
+    mix: [0, 100, 100, 100], volume: 0.75,
+  }
+  at(0)
+  const { room: { code }, token } = await host.send("party", create)
+  const tv = await guest.send("party", { action: "join", name: "TV", code })
+  at(29)
+  await guest.send("party", { action: "end", token: tv.token, code }, 403)
+  at(50)
+  await guest.send("party", { action: "watch", token: tv.token, code, revision: 0 }, 404)
+  at(119)
+  await guest.send("party", { action: "resume", token, code }, 404)
+  at(120)
+  await host.send("party", { action: "resume", token, code }, 404)
+  await guest.send("party", { action: "join", name: "TV", code }, 404)
+  const grace = await host.send("party", create)
+  at(239)
+  const back = await host.send("party", { action: "resume", token: grace.token, code: grace.room.code })
+  assert.equal(back.inactive, true)
+  assert.equal(back.room.main, grace.self)
+  at(30 * 86400 - 10)
+  const fresh = await host.send("party", create)
+  const joined = await guest.send("party", { action: "join", name: "TV", code: fresh.room.code })
+  at(30 * 86400 + 5)
+  await guest.send("party", { action: "resume", token: joined.token, code: fresh.room.code }, 404)
+})
 
 test("Party playback shares the creator's hold across accounts with separate live media tickets", async (t) => {
   const mf = await preview(t, undefined, undefined, env)

@@ -522,9 +522,20 @@ async fn exhausted_host_never_falls_back_to_guest_or_consumes_queue() {
     assert_eq!(balance(&c, &b)["available"], 100);
 }
 
+fn idle(app: &App, device: &Value, elapsed_ms: i64) {
+    app.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE party_devices SET touched=? WHERE id=?",
+            params![now() - elapsed_ms, device["self"].as_str().unwrap()],
+        )
+        .unwrap();
+}
+
 #[tokio::test]
 async fn last_host_departure_invalidates_guest_media_and_releases_unspent_hold() {
-    for reason in ["leave", "idle", "expired", "logout"] {
+    for reason in ["leave", "end", "expired", "logout"] {
         let (_temp, app, d) = setup();
         let song = &d.song.id;
         let (a, b) = {
@@ -548,18 +559,21 @@ async fn last_host_departure_invalidates_guest_media_and_releases_unspent_hold()
                 command(&guest, json!({"action":"watch","revision":revision})),
             )
         };
-        if matches!(reason, "idle" | "expired") {
+        idle(&app, &host, party::IDLE_MS);
+        let current = watch(0).await.unwrap();
+        assert_eq!(current["room"]["main"], guest["self"]);
+        assert_eq!(
+            call(&app, &b, command(&guest, json!({"action":"end"})))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        if reason == "expired" {
             {
                 let c = app.conn.lock().unwrap();
-                c.execute(
-                    if reason == "idle" {
-                        "UPDATE party_devices SET touched=0 WHERE session=?"
-                    } else {
-                        "UPDATE sessions SET expires=0 WHERE id=?"
-                    },
-                    [&a.session],
-                )
-                .unwrap();
+                c.execute("UPDATE sessions SET expires=0 WHERE id=?", [&a.session])
+                    .unwrap();
                 assert!(
                     PRINCIPAL
                         .sync_scope(b.clone(), || authorize(&c, song, Some(&id)))
@@ -569,8 +583,8 @@ async fn last_host_departure_invalidates_guest_media_and_releases_unspent_hold()
             assert_eq!(watch(0).await.unwrap_err().0, StatusCode::NOT_FOUND);
         } else {
             let depart = async {
-                if reason == "leave" {
-                    call(&app, &a, command(&host, json!({"action":"leave"})))
+                if reason != "logout" {
+                    call(&app, &a, command(&host, json!({"action":reason})))
                         .await
                         .unwrap();
                 } else {
@@ -582,7 +596,7 @@ async fn last_host_departure_invalidates_guest_media_and_releases_unspent_hold()
                 }
             };
             let (watch, ()) = timeout(Duration::from_secs(2), async {
-                tokio::join!(biased; watch(2), depart)
+                tokio::join!(biased; watch(current["room"]["revision"].as_u64().unwrap() as u32), depart)
             })
             .await
             .unwrap();
@@ -687,4 +701,269 @@ async fn guest_host_sign_in_releases_unused_rewards_before_merge() {
             .exists([])
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn sleeping_host_keeps_sponsoring_the_tv_and_resumes_without_stealing_main() {
+    let (_temp, app, d) = setup();
+    let song = &d.song.id;
+    let (a, b) = {
+        let c = app.conn.lock().unwrap();
+        (create(&c, true), create(&c, false))
+    };
+    let mut setup = room(song);
+    setup["queue"] = json!([song]);
+    let host = call(&app, &a, setup).await.unwrap();
+    let guest = call(
+        &app,
+        &b,
+        json!({"action":"join","name":"TV","code":host["room"]["code"]}),
+    )
+    .await
+    .unwrap();
+    let tv = |p| call(&app, &b, command(&guest, p));
+    let resume = || command(&host, json!({"action":"resume"}));
+    let allowed = |me: &User, id: &str| {
+        PRINCIPAL
+            .sync_scope(me.clone(), || {
+                authorize(&app.conn.lock().unwrap(), song, Some(id))
+            })
+            .is_ok()
+    };
+    let x = uid();
+    let y = uid();
+    turn(&app, &a, &host, &x, "start", 0).await.unwrap();
+    turn(&app, &b, &guest, &y, "start", 0).await.unwrap();
+    tv(json!({"action":"main","device":guest["self"]}))
+        .await
+        .unwrap();
+    let timed = tv(json!({"action":"phase","trackRevision":1,"phase":0.052}))
+        .await
+        .unwrap();
+    // Refreshing an active tab never changes the stage or its clock.
+    let quick = tv(json!({"action":"resume"})).await.unwrap();
+    assert!(quick.get("inactive").is_none());
+    assert_eq!(quick["self"], guest["self"]);
+    assert_eq!(quick["token"], guest["token"]);
+    assert_eq!(quick["room"]["main"], guest["self"]);
+    assert_eq!(quick["room"]["revision"], timed["room"]["revision"]);
+    assert_eq!(quick["room"]["track"], timed["room"]["track"]);
+    assert_eq!(quick["room"]["phase"], 0.052);
+    assert!(allowed(&b, &y));
+    idle(&app, &host, 300_000);
+    let watch = json!({"action":"watch","revision":0});
+    assert_eq!(
+        call(&app, &a, command(&host, watch.clone()))
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(!allowed(&a, &x));
+    assert!(allowed(&b, &y));
+    let state = tv(watch).await.unwrap();
+    assert_eq!(state["room"]["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(state["room"]["main"], guest["self"]);
+    assert_eq!(state["room"]["track"], timed["room"]["track"]);
+    assert_eq!(state["room"]["phase"], 0.052);
+    assert_eq!(state["room"]["queue"], json!([song]));
+    assert!(
+        tv(json!({"action":"main","device":host["self"]}))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        call(&app, &b, resume()).await.unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+    turn(&app, &b, &guest, &y, "progress", 10001).await.unwrap();
+    let next =
+        tv(json!({"action":"select","queueRevision":1,"trackRevision":1,"song":song,"queue":[]}))
+            .await
+            .unwrap();
+    let mut next_tv = guest.clone();
+    next_tv["room"] = next["room"].clone();
+    let z = uid();
+    turn(&app, &b, &next_tv, &z, "start", 0).await.unwrap();
+    let back = call(&app, &a, resume()).await.unwrap();
+    assert_eq!(back["inactive"], true);
+    assert_eq!(back["self"], host["self"]);
+    assert_eq!(back["token"], host["token"]);
+    assert_eq!(back["room"]["isHost"], true);
+    assert_eq!(back["room"]["main"], guest["self"]);
+    assert_eq!(back["room"]["track"], next["room"]["track"]);
+    assert_eq!(back["room"]["queue"], json!([]));
+    assert_eq!(back["room"]["devices"].as_array().unwrap().len(), 2);
+    assert!(!allowed(&a, &x));
+    assert!(allowed(&b, &z));
+    turn(&app, &a, &back, &uid(), "start", 0).await.unwrap();
+    assert_eq!(balance(&app.conn.lock().unwrap(), &a)["available"], 98);
+    assert_eq!(balance(&app.conn.lock().unwrap(), &b)["available"], 5);
+}
+
+#[tokio::test]
+async fn retrying_a_lost_resume_reply_detects_the_retired_media_ticket() {
+    let (_temp, app, d) = setup();
+    let a = create(&app.conn.lock().unwrap(), true);
+    let host = call(&app, &a, room(&d.song.id)).await.unwrap();
+    let id = uid();
+    turn(&app, &a, &host, &id, "start", 0).await.unwrap();
+    let resume = || {
+        call(
+            &app,
+            &a,
+            command(&host, json!({"action":"resume","playId":id})),
+        )
+    };
+    let live = resume().await.unwrap();
+    assert!(live.get("needsTicket").is_none());
+    assert_eq!(live["room"], host["room"]);
+    idle(&app, &host, 60_000);
+    let lost = resume().await.unwrap();
+    assert_eq!(lost["inactive"], true);
+    assert_eq!(lost["needsTicket"], true);
+    let retry = resume().await.unwrap();
+    assert!(retry.get("inactive").is_none());
+    assert_eq!(retry["needsTicket"], true);
+    assert_eq!(retry["room"], lost["room"]);
+    assert_eq!(balance(&app.conn.lock().unwrap(), &a)["reserved"], 0);
+    let original = call(&app, &a, command(&host, json!({"action":"resume"})))
+        .await
+        .unwrap();
+    assert!(original.get("needsTicket").is_none());
+    let next = uid();
+    turn(&app, &a, &host, &next, "start", 0).await.unwrap();
+    assert_eq!(resume().await.unwrap()["needsTicket"], true);
+    turn(&app, &a, &host, &next, "progress", 5000)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn paid_song_survives_brief_total_absence_until_the_room_expires() {
+    let (_temp, app, d) = setup();
+    let a = create(&app.conn.lock().unwrap(), false);
+    let host = call(&app, &a, room(&d.song.id)).await.unwrap();
+    let id = uid();
+    turn(&app, &a, &host, &id, "start", 0).await.unwrap();
+    turn(&app, &a, &host, &id, "progress", 12000).await.unwrap();
+    let resume = || call(&app, &a, command(&host, json!({"action":"resume"})));
+    idle(&app, &host, 60_000);
+    let back = resume().await.unwrap();
+    assert_eq!(back["inactive"], true);
+    assert_eq!(back["room"]["main"], host["self"]);
+    assert_eq!(back["room"]["track"], host["room"]["track"]);
+    assert!(turn(&app, &a, &back, &id, "progress", 13000).await.is_err());
+    let wallet = turn(&app, &a, &back, &uid(), "start", 0).await.unwrap();
+    assert_eq!(wallet["available"], 4);
+    assert_eq!(wallet["reserved"], 0);
+    idle(&app, &host, 120_000);
+    assert_eq!(resume().await.unwrap_err().0, StatusCode::NOT_FOUND);
+    assert!(
+        call(
+            &app,
+            &a,
+            json!({"action":"join","name":"Guest","code":host["room"]["code"]})
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn dormant_memberships_are_bounded_and_the_last_seat_is_reserved_for_the_host() {
+    let (_temp, app, d) = setup();
+    let (a, b) = {
+        let c = app.conn.lock().unwrap();
+        (create(&c, true), create(&c, false))
+    };
+    let host = call(&app, &a, room(&d.song.id)).await.unwrap();
+    let join = || {
+        call(
+            &app,
+            &b,
+            json!({"action":"join","name":"Guest","code":host["room"]["code"]}),
+        )
+    };
+    let main = join().await.unwrap();
+    idle(&app, &host, 300_000);
+    let oldest = join().await.unwrap();
+    idle(&app, &oldest, 90_000);
+    for _ in 0..23 {
+        idle(&app, &join().await.unwrap(), 45_000);
+    }
+    let sleeping = join().await.unwrap();
+    idle(&app, &sleeping, 31_000);
+    let mut latest = Value::Null;
+    for _ in 0..10 {
+        latest = join().await.unwrap();
+    }
+    assert_eq!(latest["room"]["devices"].as_array().unwrap().len(), 11);
+    assert_eq!(
+        app.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM party_devices WHERE active=0",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        24
+    );
+    assert_eq!(join().await.unwrap_err().0, StatusCode::CONFLICT);
+    let resume = |me, device| call(&app, me, command(device, json!({"action":"resume"})));
+    assert_eq!(
+        resume(&b, &oldest).await.unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        resume(&b, &sleeping).await.unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(resume(&b, &main).await.unwrap()["room"], latest["room"]);
+    let back = resume(&a, &host).await.unwrap();
+    assert_eq!(back["inactive"], true);
+    assert_eq!(back["room"]["main"], main["self"]);
+    assert_eq!(back["room"]["devices"].as_array().unwrap().len(), 12);
+    assert_eq!(join().await.unwrap_err().0, StatusCode::CONFLICT);
+    call(&app, &b, command(&latest, json!({"action":"leave"})))
+        .await
+        .unwrap();
+    let full = resume(&b, &sleeping).await.unwrap();
+    assert_eq!(full["room"]["devices"].as_array().unwrap().len(), 12);
+    let tv = call(
+        &app,
+        &b,
+        command(&main, json!({"action":"watch","revision":0})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tv["room"]["main"], main["self"]);
+    assert_eq!(tv["room"]["track"], main["room"]["track"]);
+    call(&app, &a, command(&host, json!({"action":"end"})))
+        .await
+        .unwrap();
+    assert_eq!(
+        resume(&b, &main).await.unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn local_unmetered_parties_keep_all_twelve_seats() {
+    let (_temp, app, d) = setup();
+    let local = |p| {
+        party::handle(
+            State(app.clone()),
+            Ok(Json(serde_json::from_value(p).unwrap())),
+        )
+    };
+    let host = local(room(&d.song.id)).await.unwrap().0;
+    let join = || local(json!({"action":"join","name":"Local","code":host["room"]["code"]}));
+    for count in 2..=12 {
+        let reply = join().await.unwrap().0;
+        assert_eq!(reply["room"]["devices"].as_array().unwrap().len(), count);
+    }
+    assert_eq!(join().await.unwrap_err().0, StatusCode::CONFLICT);
 }

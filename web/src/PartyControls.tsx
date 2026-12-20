@@ -159,10 +159,13 @@ function Invite({ code }: { code: string }) {
 
 function PartyControls({ party }: { party: Party }) {
   useLanguage()
-  const { room, self, offline, error } = party
+  const { room, self, offline, error, connecting, restoring } = party
   const [invite, setInvite] = useState<string>()
   const [open, setOpen] = useState(false)
+  const [ending, setEnding] = useState(false)
+  const confirming = ending && room?.isHost
   const dialog = useRef<HTMLDialogElement>(null)
+  const endButton = useRef<HTMLButtonElement>(null)
   // Several guests may keep the same default name, such as “Phone”.
   const devices = room?.devices.map(({ name, id }, _, all) => {
     const same = all.filter((device) => device.name === name)
@@ -174,6 +177,7 @@ function PartyControls({ party }: { party: Party }) {
   const count = devices.length
 
   useEffect(() => {
+    setEnding(false)
     // Keep the invitation on screen for the creator. Guests see the song.
     if (room) {
       if (self !== room.main) close()
@@ -207,6 +211,17 @@ function PartyControls({ party }: { party: Party }) {
   function close() {
     setOpen(false)
     setInvite(undefined)
+    setEnding(false)
+  }
+
+  function cancelEnd() {
+    setEnding(false)
+    requestAnimationFrame(() => endButton.current?.focus())
+  }
+
+  async function depart() {
+    const success = await (confirming ? party.end() : party.leave())
+    if (success) close()
   }
 
   const label = [
@@ -214,10 +229,11 @@ function PartyControls({ party }: { party: Party }) {
     stage && plural(count, '{count} device', '{count} devices'),
     stage && t('Main stage') + ' · ' + stage.name,
     ...others.map((device) => device.name),
-    offline ? t('Reconnecting…') : error,
+    offline || restoring ? t('Reconnecting…') : error,
   ].filter(Boolean).join(' · ')
-  const Icon = offline ? WifiOff : stage ? Volume2 : MonitorSmartphone
+  const Icon = offline ? WifiOff : restoring ? LoaderCircle : stage ? Volume2 : MonitorSmartphone
   const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
+  const showControls = !restoring && !confirming
   return (
     <>
       <button
@@ -231,8 +247,8 @@ function PartyControls({ party }: { party: Party }) {
         aria-expanded={open}
         onClick={() => setOpen(true)}
       >
-        <Icon size={20} />
-        <span className="party-label">{stage?.name ?? t('Party')}</span>
+        <Icon size={20} className={restoring && !offline ? 'spin' : undefined} />
+        <span className="party-label">{restoring ? t('Reconnecting…') : stage?.name ?? t('Party')}</span>
         {!!others.length && (
           <span className="party-peers">
             {others.slice(0, 3).map((device) => {
@@ -250,7 +266,12 @@ function PartyControls({ party }: { party: Party }) {
           className="modal party-panel"
           data-join={invite !== undefined && !room || undefined}
           aria-labelledby="party-heading"
-          onCancel={close}
+          aria-describedby={confirming ? 'party-end-note' : undefined}
+          onCancel={(event) => {
+            if (!confirming) return close()
+            event.preventDefault()
+            if (!connecting) cancelEnd()
+          }}
           onKeyDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             if (e.target === dialog.current) close()
@@ -259,24 +280,42 @@ function PartyControls({ party }: { party: Party }) {
           <div className="inside">
             <div className="between">
               <h2 id="party-heading">
-                {party.connecting
+                {connecting || restoring
                   ? <LoaderCircle aria-hidden="true" className="spin" />
                   : <MonitorSmartphone aria-hidden="true" />}
-                {t(invite !== undefined && !room ? 'Join party' : 'Party')}
+                {t(confirming ? 'End party?' : invite !== undefined && !room ? 'Join party' : 'Party')}
               </h2>
               <button type="button" className="icon" aria-label={t('Close dialog')} onClick={close}>
                 <X />
               </button>
             </div>
-            {offline && <p role="status">{t('Reconnecting…')}</p>}
+            {(offline || restoring) && <p role="status">{t('Reconnecting…')}</p>}
             {error && <p role="alert">{error}</p>}
-            {room ? <Invite code={room.code} /> : <Entry key={invite} party={party} invite={invite} />}
-            {local && (
+            {restoring && offline && (
+              <button type="button" className="btn" onClick={party.cancelRestore}>
+                {t('Stop reconnecting')}
+              </button>
+            )}
+            {confirming && (
+              <>
+                <p id="party-end-note">{t('Playback will stop on every device and the invite code will expire.')}</p>
+                <div className="between party-actions">
+                  <button type="button" className="btn" autoFocus disabled={connecting} onClick={cancelEnd}>
+                    {t('Cancel')}
+                  </button>
+                  <button type="button" className="btn party-end" disabled={connecting} onClick={depart}>
+                    {t('End for everyone')}
+                  </button>
+                </div>
+              </>
+            )}
+            {showControls && (room ? <Invite code={room.code} /> : <Entry key={invite} party={party} invite={invite} />)}
+            {showControls && local && (
               <p className="party-local">
                 {t('This address only works on this device. To connect a phone or TV, open Pjevo at an address both devices can reach.')}
               </p>
             )}
-            {room && (
+            {showControls && room && (
               <>
                 <h3>{t('Connected devices')} · {count}</h3>
                 <ul aria-live="polite">
@@ -298,7 +337,7 @@ function PartyControls({ party }: { party: Party }) {
                             type="button"
                             className="btn compact"
                             aria-label={t('Make {device} the main stage', { device: name })}
-                            disabled={party.connecting || offline}
+                            disabled={connecting || offline}
                             onClick={() => party.transfer(id)}
                           >
                             {t('Make main')}
@@ -309,10 +348,15 @@ function PartyControls({ party }: { party: Party }) {
                   })}
                 </ul>
                 <p>{t('For a separate mix, turn on personal sound in the mixer on a second device.')}</p>
-                {account() && (
-                  <p>{room.isHost
-                    ? t('You’re hosting. The party ends when your last device leaves.')
-                    : t('The host covers playback, even when this device is the main stage.')}</p>
+                {room.isHost ? (
+                  <p>
+                    {metered()
+                      ? t('Make the TV the main stage and it will keep playing on your credits when you lock your phone.')
+                      : t('Make the TV the main stage and it will keep playing when you lock your phone.')}{' '}
+                    {t('Choosing “Leave party” on your last device ends the party.')}
+                  </p>
+                ) : account() && (
+                  <p>{t('The host covers playback, even when this device is the main stage.')}</p>
                 )}
                 <details className="party-timing">
                   <summary>{t('Sound timing on this device')}</summary>
@@ -337,17 +381,26 @@ function PartyControls({ party }: { party: Party }) {
                     <span>{t('Later')}</span>
                   </div>
                 </details>
-                <div className="between">
+                <div className="between party-actions" data-host={room.isHost || undefined}>
                   <button
                     type="button"
                     className="party-leave"
-                    onClick={() => {
-                      party.leave()
-                      close()
-                    }}
+                    disabled={connecting}
+                    onClick={depart}
                   >
                     <LogOut size={17} /> {t('Leave party')}
                   </button>
+                  {room.isHost && (
+                    <button
+                      type="button"
+                      className="party-end"
+                      ref={endButton}
+                      disabled={connecting}
+                      onClick={() => setEnding(true)}
+                    >
+                      {t('End party')}
+                    </button>
+                  )}
                   <button type="button" className="btn primary" onClick={close}>{t('Done')}</button>
                 </div>
               </>

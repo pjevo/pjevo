@@ -5,7 +5,8 @@ CREATE TEMP TABLE party_rooms(
  revision INTEGER NOT NULL DEFAULT 0, main TEXT, body TEXT NOT NULL);
 CREATE TEMP TABLE party_devices(
  id TEXT PRIMARY KEY, code TEXT NOT NULL REFERENCES party_rooms ON DELETE CASCADE, session TEXT NOT NULL,
- token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, touched INTEGER NOT NULL);
+ token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, touched INTEGER NOT NULL,
+ active INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX temp.devices_by_room ON party_devices(code);
 CREATE INDEX temp.devices_by_time ON party_devices(touched);
 CREATE TEMP TABLE party_turns(
@@ -32,13 +33,33 @@ END;
 CREATE TEMP TRIGGER disconnect_party AFTER DELETE ON sessions BEGIN
  DELETE FROM party_devices WHERE session=OLD.id;
 END;
-CREATE TEMP TRIGGER remove_party_device AFTER DELETE ON party_devices BEGIN
- UPDATE party_rooms SET revision=revision+1, main=CASE WHEN main=OLD.id THEN
-    (SELECT id FROM party_devices WHERE code=OLD.code ORDER BY rowid LIMIT 1)
+-- A backgrounded tab loses its speaker and its media ticket, but keeps
+-- its private membership. A returning device never displaces a live main.
+CREATE TEMP TRIGGER sleep_party_device AFTER UPDATE OF active ON party_devices
+ WHEN OLD.active=1 AND NEW.active=0 BEGIN
+ DELETE FROM party_turns WHERE device=OLD.id;
+ UPDATE party_rooms SET revision=revision+1,
+    body=CASE WHEN main=OLD.id THEN json_remove(body,'$.mainAt') ELSE body END,
+    main=CASE WHEN main=OLD.id THEN
+    (SELECT id FROM party_devices WHERE code=OLD.code AND active=1 ORDER BY rowid LIMIT 1)
     ELSE main END WHERE code=OLD.code;
- -- Never let other accounts keep spending after the last host device
- -- leaves. In the account-free desktop mode all devices are local.
- DELETE FROM party_rooms WHERE code=OLD.code AND (main IS NULL OR (host!='' AND NOT EXISTS(
+ -- Limit saved memberships per room. Prefer the sponsor's devices so
+ -- a succession of guest arrivals cannot evict the last host.
+ DELETE FROM party_devices WHERE id IN (
+    SELECT d.id FROM party_devices d JOIN party_rooms r USING(code)
+    LEFT JOIN sessions s ON s.id=d.session WHERE d.code=OLD.code AND d.active=0
+    ORDER BY (s.owner=r.host) DESC,d.touched DESC,d.rowid DESC LIMIT -1 OFFSET 24);
+END;
+CREATE TEMP TRIGGER remove_party_device AFTER DELETE ON party_devices BEGIN
+ UPDATE party_rooms SET revision=revision+1,
+    body=CASE WHEN main=OLD.id THEN json_remove(body,'$.mainAt') ELSE body END,
+    main=CASE WHEN main=OLD.id THEN
+    (SELECT id FROM party_devices WHERE code=OLD.code AND active=1 ORDER BY rowid LIMIT 1)
+    ELSE main END WHERE code=OLD.code;
+ -- Explicit departure and session revocation end sponsorship. In the
+ -- account-free desktop mode all devices are local.
+ DELETE FROM party_rooms WHERE code=OLD.code AND (
+   NOT EXISTS(SELECT 1 FROM party_devices WHERE code=OLD.code) OR (host!='' AND NOT EXISTS(
     SELECT 1 FROM party_devices d JOIN sessions s ON s.id=d.session
     WHERE d.code=OLD.code AND s.owner=party_rooms.host)));
 END;

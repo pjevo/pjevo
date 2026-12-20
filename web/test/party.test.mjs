@@ -1,6 +1,53 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { monitorLead, PartyClock, partyStart, positionAt, queueEdit, StageSync } from '../src/party.ts'
+import { forgetParty, partyKey, rememberParty, savedParty } from '../src/partySession.ts'
+
+test('a slower wake sample replaces a clock paused during phone sleep', () => {
+  const clock = new PartyClock()
+  clock.sample(0, 4, 1002)
+  clock.sample(10, 2010, 1020) // asymmetric latency, still consistent
+  assert.equal(clock.now(2010), 3010)
+  clock.sample(2020, 2060, 123040)
+  assert.equal(clock.now(2080), 123080)
+})
+
+test('party membership and personal sound belong to this session and the newest tab', () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const store = new Map()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => store.get(key) ?? null,
+      setItem: (key, value) => store.set(key, value),
+      removeItem: (key) => store.delete(key),
+    },
+  })
+  try {
+    const state = {
+      session: 'guest', code: 'ABCD2345', token: 'b'.repeat(32), tab: 1,
+      monitor: { enabled: true, mix: [100, 25, 0, 0], solo: 0, volume: 65 },
+    }
+    rememberParty(state)
+    assert.deepEqual(savedParty('guest'), state)
+    assert.equal(savedParty('different'), undefined)
+    const newer = { ...state, tab: 2 }
+    rememberParty(newer)
+    forgetParty(state)
+    assert.deepEqual(savedParty('guest'), newer)
+    forgetParty(newer)
+    assert.equal(store.has(partyKey), false)
+    rememberParty({ ...state, token: 'a'.repeat(64), monitor: { ...state.monitor, volume: 1000 } })
+    assert.equal(savedParty('guest').monitor, undefined)
+    rememberParty({ ...state, token: 'invalid' })
+    assert.equal(savedParty('guest'), undefined)
+    store.set(partyKey, '{')
+    assert.equal(savedParty('guest'), undefined)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else delete globalThis.localStorage
+  }
+})
 
 test('party clock uses the fastest midpoint and ages out old estimates', () => {
   const clock = new PartyClock()

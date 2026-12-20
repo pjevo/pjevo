@@ -30,8 +30,16 @@ export type Room = {
 export class PartyClock {
   private samples: { end: number; offset: number; rtt: number }[] = []
   sample(start: number, end: number, server: number) {
-    this.samples = this.samples.filter((s) => end - s.end < 60_000)
-    this.samples.push({ end, offset: server - (start + end) / 2, rtt: end - start })
+    const offset = server - (start + end) / 2
+    const rtt = end - start
+    // On some phones performance.now() stops during sleep. A previous
+    // fast sample can then look recent despite being seconds out of date.
+    // Only discard it when even the possible network delays can't explain
+    // the jump. This estimate never moves a running stage's playhead.
+    this.samples = this.samples.filter((s) =>
+      end - s.end < 60_000 && Math.abs(offset - s.offset) <= 250 + (rtt + s.rtt) / 2,
+    )
+    this.samples.push({ end, offset, rtt })
     this.samples.sort((a, b) => a.rtt - b.rtt)
     this.samples.length = Math.min(8, this.samples.length)
   }
