@@ -78,7 +78,8 @@ export function UpcomingPlayers({ song }: { song: Song }) {
         const base = loadPlayers(id, count)
         if (!base.enabled) return
         let pitches = readPitches(details)
-        if (!base.manual && new Set(base.voices).size > 1 && !pitches && details.audio.lead) {
+        const lead = details.audio.lead || details.opus?.high.lead
+        if (!base.manual && new Set(base.voices).size > 1 && !pitches && lead) {
           setMatching(true)
           pitches = await measure(details, signal)
         }

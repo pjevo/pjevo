@@ -5,15 +5,16 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { chromium, firefox, webkit } from 'playwright'
+import { checkDecoder, pageCSP } from './opusDecoder.mjs'
 
 const origin = 'http://localhost:53372'
 const root = path.resolve(process.env.BUNDLE || path.join(import.meta.dirname, '../dist'))
 const work = mkdtempSync(path.join(tmpdir(), 'pjevo-compact-'))
 const files = {}
 const audio = {}
-let opus
+let rendered
 try {
-  opus = JSON.parse(
+  rendered = JSON.parse(
     execFileSync('python', [
       '-B',
       '-c',
@@ -33,7 +34,9 @@ async def run():
     frames=await compact.encode(root,compact.STEMS,native.codec)
     index=await opus.encode(root,opus.MIX,native.codec)
     assert frames==index['frames']
-    print(json.dumps(index))
+    count,recording=await opus.recording(root,native.codec)
+    assert count==frames
+    print(json.dumps([index,{'original':recording}]))
 asyncio.run(run())
 `,
       work,
@@ -44,9 +47,20 @@ asyncio.run(run())
     audio[name] = url
     files[url] = readFileSync(path.join(work, name + '.mp3'))
   }
+  files['/media/first/high.opus'] = readFileSync(path.join(work, 'high'))
+  files['/media/first/low.opus'] = readFileSync(path.join(work, 'low'))
+  files['/media/first/recording.opus'] = readFileSync(path.join(work, 'recording'))
   files['/media/first/legacy.flac'] = readFileSync(path.join(work, 'lead.flac'))
 } finally {
   rmSync(work, { recursive: true, force: true })
+}
+const [opus, record] = rendered
+const recording = {
+  v: 1,
+  frames: opus.frames,
+  low: record,
+  high: record,
+  urls: { low: '/media/first/recording.opus', high: '/media/first/recording.opus' },
 }
 opus.urls = { high: '/media/first/high.opus', low: '/media/first/low.opus' }
 const song = {
@@ -83,7 +97,9 @@ const account = {
   ledger: [],
 }
 
-async function run(engine) {
+async function run(engine, mode) {
+  const legacy = mode === 'legacy'
+  const active = legacy ? details : { ...details, audio: {} }
   const browser = await engine.launch()
   const page = await browser.newPage({ serviceWorkers: 'block', reducedMotion: 'reduce' })
   const errors = []
@@ -113,7 +129,14 @@ async function run(engine) {
             }
             return Math.sqrt(sum / 4000)
           }
+          let karaoke = 0
+          for (let i = 100; i < 4100; i++) {
+            const t = 2 * Math.PI * (i / b.sampleRate + 5.25)
+            karaoke += (left[i] - 0.1 * (Math.sin(t * 233) + Math.sin(t * 457))) ** 2
+          }
           window.clips.push({
+            lead: check(863, 5.25),
+            karaoke: Math.sqrt(karaoke / 4000),
             length: b.length,
             rate: b.sampleRate,
             opening: Math.min(check(233, 0), check(457, 0)),
@@ -132,7 +155,7 @@ async function run(engine) {
       const p = url.pathname
       const reply = (json) => route.fulfill({ json })
       if (req.isNavigationRequest())
-        return route.fulfill({ path: path.join(root, 'index.html') })
+        return route.fulfill({ path: path.join(root, 'index.html'), headers: pageCSP })
       if (p.startsWith('/assets/') || p === '/mark.svg' || p === '/spotlight.png')
         return route.fulfill({ path: path.join(root, p.slice(1)) })
       if (p === '/api/health') return reply({ accounts: true, offline: true })
@@ -146,12 +169,14 @@ async function run(engine) {
         return reply({
           status: 'applied',
           duration: song.duration,
-          original: details,
-          fixed: { lyrics: [], audio: { original: '/media/first/legacy.flac' } },
+          original: legacy ? details : { ...active, recording },
+          fixed: legacy
+            ? { lyrics: [], audio: { original: '/media/first/legacy.flac' } }
+            : { ...active, recording },
         })
       if (p === '/api/requests') return reply({ songs: [], repairs: [] })
       if (p === '/api/songs') return reply([song])
-      if (p === '/api/songs/first') return reply(details)
+      if (p === '/api/songs/first') return reply(active)
       if (
         p === '/api/songs/first/played' ||
         p === '/api/queue/events' ||
@@ -171,19 +196,61 @@ async function run(engine) {
       }
       const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(h.range)
       calls.push({ p, from: +from, size: +to - from + 1, review: !!h['x-pjevo-review'] })
-      if (p.endsWith('.opus')) return route.fulfill({ status: 503 })
+      if (legacy && p.endsWith('.opus')) return route.fulfill({ status: 503 })
       const file = files[p]
       const end = Math.min(+to + 1, file.length)
       return route.fulfill({
         status: 206,
-        contentType: p.endsWith('.mp3') ? 'audio/mpeg' : 'audio/flac',
+        contentType: p.endsWith('.mp3')
+          ? 'audio/mpeg'
+          : p.endsWith('.opus')
+            ? 'audio/ogg'
+            : 'audio/flac',
         headers: { 'Content-Range': `bytes ${from}-${end - 1}/${file.length}` },
         body: file.subarray(+from, end),
       })
     })
     const button = (name) =>
       page.getByRole('button', { name, exact: typeof name === 'string' }).first()
+    const verify = await checkDecoder(page, root, mode === 'wasm')
     await page.goto(origin + '/sing/first')
+    if (!legacy) {
+      await button(/^Account and credits/).click()
+      await button('Review reports').click()
+      await button(/^Play at 0:05/).click()
+      await page.waitForFunction(() => window.clips.some((c) => c.recording < 0.015))
+      assert.ok(calls.every((c) => c.p === recording.urls.high && c.review))
+      // Switch to the actual published lead and back, never substituting
+      // the repaired preset for the source recording.
+      const selector = page.getByRole('combobox', { name: 'Preview mix' })
+      await selector.selectOption('Lead')
+      await button('Replay from report').click()
+      await page.waitForFunction(() => window.clips.some((c) => c.lead < 0.015))
+      await button('Fixed').click()
+      await selector.selectOption('Karaoke')
+      await button('Replay from report').click()
+      await page.waitForFunction(() => window.clips.some((c) => c.karaoke < 0.025))
+      await selector.selectOption('Recording')
+      await button('Replay from report').click()
+      await page.waitForFunction(
+        () => window.clips.filter((c) => c.recording < 0.015).length >= 2,
+      )
+      const preview = page.getByRole('slider', { name: 'Preview position' })
+      await preview.fill('24.1')
+      await button('Play preview').waitFor()
+      assert.equal(+(await preview.inputValue()), report.position)
+      assert.ok(calls.every((c) => c.p.endsWith('.opus') && c.review && c.size < 90000))
+      assert.ok(calls.some((c) => c.p === opus.urls.high))
+      assert.equal(ticket, undefined)
+      assert.deepEqual(errors, [])
+      await verify(true)
+      console.log(
+        engine.name(),
+        mode,
+        'passed Opus-only review, source vs. mix, seek and replay',
+      )
+      return
+    }
     await button('Play').click()
     await page.waitForFunction(() => window.clips.length >= 6)
     const clips = await page.evaluate(() => window.clips)
@@ -247,4 +314,6 @@ async function run(engine) {
     await browser.close()
   }
 }
-for (const engine of [chromium, webkit, firefox]) await run(engine)
+for (const engine of [chromium, webkit, firefox]) {
+  for (const mode of ['native', 'wasm', 'legacy']) await run(engine, mode)
+}

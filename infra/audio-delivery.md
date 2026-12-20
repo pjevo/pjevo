@@ -6,15 +6,17 @@ Pjevo keeps the source recording and any lossless parts that the processor canno
 
 The player requests just the first 1.5 seconds, then up to four seconds per refill within its ten-second window. Each range contains an independently decodable Ogg stream. The encoder reuses packets from a continuous encode and the player blends a 20 ms overlap after up to 80 ms of decoder history. A seek can start directly in the target section. All parts use a shared clock, including on 44.1 kHz output devices.
 
-The player uses actual pack sizes to favor a preset under 5 MB and respects Save-Data. A slow refill lowers the quality for the audible mix together. An upgrade requires three timely refills and enough headroom. The player reuses decoded sections when possible. A server error gets one attempt at the other quality.
+The player uses actual pack sizes to favor a preset under 5 MB and respects Save-Data. A slow refill lowers the quality for the audible mix together. An upgrade requires three timely refills and enough headroom. The player reuses decoded sections when possible. A failed section can retry once at the other quality. Access denials and rate limits do not trigger this retry.
 
 ## Lossless recovery and browser fallback
 
-The Mac verifies each retained source and reruns the original decode and separation offline. Only identical 8 MiB chunk hashes qualify a FLAC for removal. Audio repairs keep their corrected stems. The processor fetches and verifies any other unmatched FLAC before making its compatibility rendition. A future repair fetches the source and retained tracks and checks rebuilt lossless inputs against the recorded hashes before invoking the repair model. A different model or encoder can invalidate this check. Preserve the processor build and model versions when upgrading.
+The Mac verifies each retained source and reruns the original decode and separation offline. Only identical 8 MiB chunk hashes qualify a FLAC for removal. Audio repairs keep their corrected stems. A future repair or pack rebuild fetches the source and retained tracks and checks rebuilt lossless inputs against the recorded hashes. A different model or encoder can invalidate this check. Preserve the processor build and model versions when upgrading.
 
-Each track has a pre-encoded 48 kHz stereo MP3 at 128 kbps without an inter-frame bit reservoir. The player seeks by frame and accounts for decoder delay. Reviewers can hear the source recording independently of the corrected mix. Playback uses the existing Opus packs and only reads the fallback after an error. The processor reads back and verifies the uploaded MP3s before the library switches the fallback URLs. Versions still waiting for verification retain their FLAC paths. Old URLs remain available for one hour to let open players finish. The last version referencing a lossless chunk schedules its deletion.
+The player starts a small local Web Audio probe without waiting for it at play time. It uses native Ogg Opus decoding when supported. If the probe fails, it warms the self-hosted WebAssembly decoder in a dedicated worker. A real section that fails native decoding or has unexpected sample counts can use this decoder with the same bytes. Only the decoder worker has permission to compile WebAssembly. Both paths use the same timeline and byte ranges.
 
-Run `node web/e2e/compact.mjs` with the processor Python environment and Playwright installed after building the web app. It exercises bounded MP3 loads, seeks and reviewer playback with failing Opus requests.
+A reviewer can stream the high-quality Opus tracks for each mix and an independent 128 kbps recording of the unmodified audio. This single recording is shared across the song’s versions. It requires a pending report and the reviewer's credentials. Review responses disable caching. The processor verifies the original recording against its checksums and reads back the new Opus object before switching the version. Publishing and retiring MP3s are separate operations. Old media URLs remain valid for an hour after retirement for authorized open players. Each chunk is retired only after its last owner releases it.
+
+Run `node web/e2e/compact.mjs` with the processor Python environment and Playwright installed after building the web app. It exercises bounded loads, seeks and reviewer playback with native decoding, forced WebAssembly and legacy data.
 
 A custom mix requests only audible channels, including upcoming automatic vocal cues. Harmony and doubles share the combined backing render while their gains match. A change of source keeps the old mix playing until the replacement is ready, then fades between aligned samples over 30 ms. Moving an already active fader adjusts gain directly. The play grant, listening counter and song clock stay in place.
 
@@ -44,9 +46,9 @@ In Playwright Chromium 151 and WebKit 26.5, all 55 sections decoded to the expec
 
 ## Limits and checks
 
-Five minutes at 128 kbps already takes 4.80 MB before packaging. Long songs, repeated seeks, mix changes, several simultaneous parts and lossless fallback can exceed 5 MB. File sizes measure bandwidth. They do not establish perceived quality.
+Five minutes at 128 kbps already takes 4.80 MB before packaging. Long songs, repeated seeks, mix changes and several simultaneous parts can exceed 5 MB. File sizes measure bandwidth. They do not establish perceived quality.
 
-Run `node web/e2e/opus-mix.mjs` after building the web app with the processor Python environment active and Playwright installed. It creates separated test tones, runs the production encoder and measures output in Chromium and WebKit through preset changes, unmuting, split vocals, seek and fallback. The browser decodes complete Ogg sections as required by [Web Audio](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData). The [Ogg Opus specification](https://www.rfc-editor.org/rfc/rfc7845.html#section-4.6) describes decoder history for seeks.
+Run `node web/e2e/opus-mix.mjs` after building the web app with the processor Python environment active and Playwright installed. It creates separated test tones, runs the production encoder and measures output in Chromium, WebKit and Firefox through preset changes, unmuting, split vocals, seek and fallback. The browser decodes complete Ogg sections as required by [Web Audio](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData). The [Ogg Opus specification](https://www.rfc-editor.org/rfc/rfc7845.html#section-4.6) describes decoder history for seeks.
 
 ## Industry references
 

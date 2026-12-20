@@ -5,7 +5,7 @@ import { type Asset, type Files, upload, collect, download, MAX, MB, publish, ke
 import { type Version, version, publishVersion, decision, sharedRequest, summary } from "./library.ts"
 import { settleRequest } from "./wallet.ts"
 import { claimScan, eligibleForDetection, scanInputs } from "./instrumentals.ts"
-import { claimOpus, opusStatus, processOpus, reuseOpus } from "./opus.ts"
+import { claimOpus, opusStatus, processOpus, requestOpusRebuild, reuseOpus } from "./opus.ts"
 import { claimCompact, compactRequest, repairInput } from "./compact.ts"
 
 const leaseTime = 120000
@@ -274,7 +274,7 @@ export class Scheduler {
       if (current(db, j)) db.tx(() => retry(db, j, e instanceof Retry ? e : undefined))
     }
   }
-  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean, compact = false, cpuRecovery = false) {
+  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean, compact = 0, cpuRecovery = false, opusRecovery = false) {
     const db = this.db,
       now = Date.now()
     const jobs = sorted(db)
@@ -312,8 +312,8 @@ export class Scheduler {
     })
     if (!j) {
       const scan = checkInstrumental && !jobs.length && claimScan(db, worker, now, leaseTime)
-      const pack = !scan && opus && claimOpus(db, worker, now, leaseTime)
-      const cleanup = !scan && !pack && !jobs.length && compact && claimCompact(db, worker, now, leaseTime)
+      const pack = !scan && opus && claimOpus(db, worker, now, leaseTime, false, false, opusRecovery)
+      const cleanup = !scan && !pack && !jobs.length && compact && claimCompact(db, worker, now, leaseTime, false, compact === 2)
       return ok(scan || pack || cleanup || { idle: true })
     }
     const s = song(db, j.songId),
@@ -368,11 +368,12 @@ export class Scheduler {
   async processor(req: Request, worker: string, path: string) {
     const db = this.db
     if (path.startsWith("compact/")) return compactRequest(db, req, path.slice(8), worker, leaseTime)
+    if (path === "opus/rebuild" && req.method === "POST") return requestOpusRebuild(db, req, worker, leaseTime)
     if (path === "opus/status" && req.method === "GET") return opusStatus(db, req.headers.get("X-Pjevo-Since"))
     if (path === "opus/claim" && req.method === "POST") {
       const p = await body(req, 4096)
       check(p.opus === 1)
-      const pack = db.tx(() => claimOpus(db, worker, Date.now(), leaseTime, true, p.historical === true))
+      const pack = db.tx(() => claimOpus(db, worker, Date.now(), leaseTime, true, p.historical === true, p.opusRecovery === 1))
       return ok(pack || { idle: true })
     }
     if (path === "events" && req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
@@ -382,7 +383,7 @@ export class Scheduler {
       return new Response(null, { status: 101, webSocket: pair[0] })
     }
     if (path === "claim" && req.method === "POST") {
-      const { acquisitionProviders = [], checkInstrumental, opus, compact, cpuRecovery } = await body(req, 4096)
+      const { acquisitionProviders = [], checkInstrumental, opus, compact, cpuRecovery, opusRecovery } = await body(req, 4096)
       check(
         Array.isArray(acquisitionProviders) &&
           acquisitionProviders.length <= 32 &&
@@ -390,7 +391,8 @@ export class Scheduler {
       )
       db.put("worker", worker, { at: Date.now() })
       const response = db.tx(() => this.claim(
-        worker, acquisitionProviders, checkInstrumental === true, opus === 1, compact === 1, cpuRecovery === 1,
+        worker, acquisitionProviders, checkInstrumental === true, opus === 1,
+        compact === 2 || compact === 1 ? compact : 0, cpuRecovery === 1, opusRecovery === 1,
       ))
       this.plan(false)
       return response
@@ -581,6 +583,7 @@ export class Scheduler {
       lyrics: prev?.lyrics ?? [],
     }
     if (audio && prev) {
+      delete v.opusOnly
       delete v.files.doubles
       delete v.files.harmony
       // Only the source recording survives an audio repair unchanged.

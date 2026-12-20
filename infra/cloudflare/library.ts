@@ -11,6 +11,7 @@ export type Version = {
   songId: string
   files: Files
   compact?: Files
+  opusOnly?: boolean
   recovery?: { v: 1; source: string[]; files: Record<string, string[]>; cpu?: boolean }
   protectedAudio?: boolean
   lyrics: Doc[]
@@ -24,7 +25,15 @@ export type Version = {
   credit?: string
   repairCredit?: string
 }
-export type AudioVersion = Pick<Version, "songId" | "files" | "compact">
+export type AudioVersion = Pick<Version, "songId" | "files" | "compact" | "opusOnly">
+export type Recording = {
+  file: Asset
+  generation: string
+  frames: number
+  original: { offset: number; sizes: number[] }
+  source: string[]
+  lossless: string[]
+}
 export function version(db: DB, s: Doc, v = s.version) {
   const current = db.get<Version>("version", v || "")
   check(current && current.songId === s.id, "Version unavailable", 404)
@@ -50,7 +59,7 @@ export function publishVersion(db: DB, s: Doc, v: Version) {
   publish(db, v.files)
   Object.assign(s, {
     version: v.id,
-    hasStems: !!(v.files.lead || v.compact?.lead),
+    hasStems: !!(v.files.lead || v.compact?.lead || v.recovery?.files.lead),
     ...lyricStatus(v),
     vocalVersion: v.id,
     alignmentVersion: v.id,
@@ -109,12 +118,21 @@ export function visibleSong(db: DB, a: Actor, key: string) {
   check(visible(db, a, s), "Song not found", 404)
   return s
 }
-export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
+// A recording is the source before separation. The Original preset may
+// contain corrections. Only a pending report can authorize this extra URL.
+function reviewRecording(db: DB, songId: string, version: string) {
+  const rec = db.media<Recording>("recording", songId)
+  if (!rec) return
+  const url = "/media/" + songId + "/" + version + "-" + rec.generation + "-recording.opus"
+  const channels = { original: rec.original }
+  return { v: 1, frames: rec.frames, low: channels, high: channels, urls: { low: url, high: url } }
+}
+export function details(db: DB, s: Doc, a?: Actor, v = s.version, review = false) {
   const info = summary(withMusic(db, s), a ? db.get("personal:" + a.user.id, s.id) : undefined, a?.reviewer)
   if (!v) return { ...info, lyrics: [], audio: {} }
   const selected = version(db, s, v)
-  const { files: lossless, compact, recovery, protectedAudio, id: key, songId, ...record } = selected
-  const files = { ...lossless, ...compact }
+  const { files: lossless, compact, recovery, protectedAudio, opusOnly, id: key, songId, ...record } = selected
+  const files: Files = opusOnly ? {} : { ...lossless, ...compact }
   const url = (slot: string) => "/media/" + s.id + "/" + key + "-" + slot + (compact?.[slot] ? ".mp3" : ".flac")
   const audio = Object.fromEntries(
     ["original", "lead", "backing", "instrumental"].filter((k) => files[k]).map((k) => [k, url(k)]),
@@ -125,6 +143,7 @@ export function details(db: DB, s: Doc, a?: Actor, v = s.version) {
     ...lyricStatus(selected),
     audio,
     opus: opusDetails(db, s.id, key),
+    recording: review ? reviewRecording(db, s.id, key) : undefined,
     vocalSplit:
       files.doubles && files.harmony ? { backing: url("harmony"), doubles: url("doubles") } : undefined,
   }
@@ -135,7 +154,7 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string, part
     check(file, "Missing artwork", 404)
     return coverDownload(db, file, req)
   }
-  const pack = /^([0-9a-f]{32})-([0-9a-f]{32})-(low|high)\.opus$/.exec(path)
+  const pack = /^([0-9a-f]{32})-([0-9a-f]{32})-(low|high|recording)\.opus$/.exec(path)
   const m = pack || /^([0-9a-f]{32})-(original|lead|backing|instrumental|harmony|doubles)\.(flac|mp3)$/.exec(path)
   check(m, "Missing recording", 404)
   const review = req.headers.get("X-Pjevo-Review"),
@@ -162,11 +181,23 @@ export function media(db: DB, a: Actor, req: Request, s: Doc, path: string, part
     )
   }
   let file: Asset | undefined
-  if (pack) file = opusAsset(db, pack[1], pack[2], pack[3])
+  if (pack?.[3] === "recording") {
+    check(review, "Review required", 403)
+    const rec = db.media<Recording>("recording", s.id)
+    if (rec?.generation === pack[2]) file = rec.file
+    else {
+      const old = db.get("retiringRecording", pack[2])
+      if (old && old.songId === s.id && old.expires > Date.now()) file = old.file
+    }
+  } else if (pack) file = opusAsset(db, pack[1], pack[2], pack[3])
   else {
     const current = db.media<AudioVersion>("version", m[1])
     check(current && current.songId === s.id, "Version unavailable", 404)
     file = m[3] === "mp3" ? current.compact?.[m[2]] : current.files[m[2]]
+    if (!file && m[3] === "mp3") {
+      const old = db.get("retiringMp3", m[1])
+      if (old && old.expires > Date.now()) file = old.files[m[2]]
+    }
     if (!file && m[3] === "flac") {
       // Old tabs may still have the previous set of range URLs.
       const old = db.get("retiringAudio", m[1])
@@ -402,6 +433,11 @@ function parseLrc(value: string) {
 export function remove(db: DB, s: Doc) {
   clearMusic(db, s.id)
   cancelOpus(db, s.id)
+  const rec = db.get<Recording>("recording", s.id)
+  if (rec) {
+    db.retire(keys({ recording: rec.file }))
+    db.del("recording", s.id)
+  }
   const files: Files = {}
   for (const name of ["cover", "source"]) {
     const file = db.get<Asset>(name, s.id)
@@ -417,6 +453,7 @@ export function remove(db: DB, s: Doc) {
     if (work?.attempt) db.del("parts:" + work.attempt)
     db.del("compactQueue", v.id)
     db.del("retiringAudio", v.id)
+    db.del("retiringMp3", v.id)
     removeOpus(db, String(row.key))
     db.del("version", String(row.key))
   }

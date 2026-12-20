@@ -55,7 +55,7 @@ class Lease:
             self.keep = {
                 name: dict(size=len(data), digests=hashes(data))
                 for name, data in self.archived.items()
-                if name != "source" and self.proof.get(name) != hashes(data)
+                if name in self.slots and self.proof.get(name) != hashes(data)
             }
             return dict(keep=self.keep)
         assert path == self.base + "finish"
@@ -113,6 +113,7 @@ class Retention(unittest.IsolatedAsyncioTestCase):
         job = dict(id="1" * 32, attempt="2" * 32,
                    inputs={key: len(self.archive[key]) for key in inputs}, **fields)
         attempt = native.Attempt(client, {}, job)
+        client.slots = fields.get("slots", [])
         client.base = ("compact/" if "compact" in job else "") + job["id"] + "/" + job["attempt"] + "/"
         attempt.infer = self.infer
         folder = self.root / directory
@@ -169,6 +170,83 @@ class Retention(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(failure.exception.subgroup(ValueError))
         self.assertIn("lead", client.uploads)
         self.assertIsNone(client.finished)
+
+    def recovery(self, *names):
+        return dict(v=1, source=hashes(self.archive["source"]),
+                    files={name: hashes(self.archive[name]) for name in names})
+
+    async def recording(self, client, slots, directory, *, protected=False, **fields):
+        inputs = ["source", "original"] if "originalDigests" in fields else ["source"]
+        with patch.object(compact, "encode", side_effect=AssertionError("Unexpected MP3 encode")):
+            await self.run_job(client, directory, inputs, compact=2, protectedAudio=protected,
+                               slots=list(slots), **fields)
+        self.assertEqual(list(client.uploads), ["recording"])
+        data = client.uploads["recording"]
+        self.assertEqual(client.finished, dict(source=hashes(self.archive["source"]), frames=48000,
+                                               recording=dict(offset=0, sizes=[len(data)]),
+                                               size=len(data), readback=hashes(data)))
+        self.assertIn(("verify", "recording"), client.reads)
+        # Verify the original's gain and phase independently of any repaired mix.
+        actual, rate = sf.read(io.BytesIO(data))
+        target, _ = sf.read(io.BytesIO(self.archive["original"]))
+        self.assertEqual((rate, actual.shape), (48000, (48000, 2)))
+        self.assertLess(np.sqrt(np.mean((actual[::160] - target[::147]) ** 2)), .015)
+
+    async def test_new_and_protected_opus_recordings_never_fetch_retained_stems(self):
+        for protected in (False, True):
+            self.roles.clear()
+            client = Lease(self.archive)
+            await self.recording(client, native.STEMS + compact.SPLIT, str(protected), protected=protected)
+            self.assertEqual(client.reads, [("input", "source"), ("verify", "recording")])
+            self.assertEqual(set(client.proof), {"original"} if protected else set(client.slots))
+            self.assertEqual(self.roles, [] if protected else ["split", "parts"])
+
+    async def test_opus_migration_checks_restored_or_retained_original(self):
+        client = Lease(self.archive)
+        await self.recording(client, [], "restored", recovery=self.recovery("original"))
+        self.assertEqual(client.proof, {})
+        self.assertEqual(client.reads, [("input", "source"), ("verify", "recording")])
+        retained = Lease(self.archive)
+        await self.recording(retained, [], "retained", originalDigests=hashes(self.archive["original"]))
+        self.assertEqual(retained.proof, {})
+        self.assertIn(("input", "original"), retained.reads)
+        self.assertEqual(self.roles, [])
+
+    async def test_opus_proof_mismatch_downloads_only_exact_archived_recording(self):
+        self.archive["original"] = self.archive["lead"]
+        client = Lease(self.archive)
+        await self.recording(client, native.STEMS, "changed", protected=True)
+        self.assertEqual(set(client.keep), set(native.STEMS))
+        self.assertEqual(client.reads, [("input", "source"), ("input", "original"), ("verify", "recording")])
+
+    async def test_opus_recording_rejects_mismatches_before_finishing(self):
+        for stage in ("source", "restore", "retained", "readback"):
+            proof = self.recovery("original")
+            if stage == "restore":
+                proof["files"]["original"] = ["0" * 64]
+            fields = (dict(originalDigests=["0" * 64]) if stage == "retained" else dict(recovery=proof))
+            corrupt = {"readback": ("verify", "recording"), "source": ("input", "source")}.get(stage)
+            client = Lease(self.archive, corrupt=corrupt)
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                await self.recording(client, [], stage, **fields)
+            self.assertIsNone(client.finished)
+            self.assertEqual(bool(client.uploads), stage == "readback")
+
+    async def test_rebuild_opus_packs_from_retained_and_checked_recovered_stems(self):
+        client = Lease(self.archive)
+        restore = self.recovery("lead", "backing", "harmony", "doubles")
+        await self.run_job(client, "mixed", ["source", "instrumental"], opus=1, recovery=restore)
+        self.assertEqual(self.roles, ["split", "parts"])
+        self.assertEqual(set(client.uploads), {"low", "high"})
+        self.assertEqual(client.finished["rebuilt"], {k: len(self.archive[k]) for k in restore["files"]})
+        self.assertEqual(client.finished["opus"]["frames"], 48000)
+        self.assertIn("doubles", client.finished["opus"]["high"])
+        restore["files"]["harmony"] = ["0" * 64]
+        rejected = Lease(self.archive)
+        with self.assertRaises(ValueError):
+            await self.run_job(rejected, "bad", ["source", "instrumental"], opus=1, recovery=restore)
+        self.assertFalse(rejected.uploads)
+        self.assertIsNone(rejected.finished)
 
     async def repair(self, client, restore, directory="repair"):
         recovery = dict(v=1, source=hashes(self.archive["source"]), files=restore)
@@ -297,3 +375,45 @@ class CpuRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.post.await_args_list, [
             claim, call("compact/" + self.job["id"] + "/" + self.job["attempt"] + "/fail"), claim,
         ])
+
+    async def test_opus_only_cli_uses_two_consumers_and_rebuild_claims_once(self):
+        version = "a" * 32
+        job = dict(id=self.job["id"], attempt=self.job["attempt"], opus=1, inputs={"original": 10})
+        self.client.post.side_effect = [{"idle": True}, {"idle": True}, job,
+                                        dict(id=job["id"], attempt=job["attempt"], compact=2)]
+        with patch.dict(os.environ, PJEVO_WORKER_URL="https://unused.invalid"), \
+                patch.object(remote, "credentials", return_value={}), \
+                patch.object(native, "Client", return_value=self.client), \
+                patch.object(native.Attempt, "run", new_callable=AsyncMock) as run, \
+                patch.object(backfill.scratch, "recover"), patch.object(backfill.scratch, "require_space"):
+            with patch("sys.argv", ["backfill", "--opus-only"]):
+                await backfill.main()
+            with patch("sys.argv", ["backfill", "--rebuild", version]):
+                await backfill.main()
+            with patch("sys.argv", ["backfill", "--rebuild-recording", version]):
+                await backfill.main()
+            with self.assertRaises(ValueError):
+                await backfill.drain(self.client, rebuild="../source")
+        self.assertEqual(run.await_count, 2)
+        self.assertEqual(self.client.post.await_args_list, [
+            call("compact/claim", compact=2), call("compact/claim", compact=2),
+            call("opus/rebuild", opus=1, opusRecovery=1, version=version),
+            call("compact/rebuild", compact=2, version=version),
+        ])
+
+    async def test_invalid_recording_or_recovery_rejected_before_download(self):
+        proof = dict(v=1, source=["0" * 64], files={"original": ["1" * 64]})
+        base = dict(id=self.job["id"], attempt=self.job["attempt"], inputs={"source": 10})
+        recording = base | dict(compact=2, protectedAudio=False, slots=[])
+        for job in (recording, recording | dict(slots=["../original"]),
+                    recording | dict(slots=["original"], recovery=proof),
+                    recording | dict(inputs={"source": 10, "original": 10}),
+                    recording | dict(recovery=proof | {"cpu": True}),
+                    recording | dict(recovery=proof | {"files": {"lead": ["1" * 64]}}),
+                    base | dict(opus=1, recovery=proof | {"source": ["bad"]}),
+                    base | dict(opus=1, inputs={"source": 10, "original": 10}, recovery=proof),
+                    base | dict(opus=1, recovery=proof | {"files": {"../lead": ["1" * 64]}})):
+            with self.subTest(job=job), self.assertRaises(ValueError):
+                await native.Attempt(self.client, {}, job).process(Path("."))
+        self.client.read.assert_not_called()
+        self.client.post.assert_not_awaited()

@@ -2002,30 +2002,45 @@ test(
     })
     for (let i = 0; i < 300; i++) {
       const details = await a.send("songs/" + s.id)
-      if (details.status === "ready" && details.opus && details.audio.original.endsWith(".mp3")) {
+      if (details.status === "ready" && details.opus && !Object.keys(details.audio).length) {
         const status = await json(mf.dispatchFetch(origin + "/processor/v2/compact/status", { headers: worker }))
         assert.equal(status.remaining, 0)
         assert.equal(status.originals, 1)
         assert.equal(status.leads, 1)
         assert.equal(details.lyrics[0].text, "Sample")
         assert.equal(details.alignmentModel, "Whisper large-v3 turbo")
-        assert.equal(Object.keys(details.audio).length, 4)
+        assert.equal(status.compact, 0)
+        assert.equal(status.recordings, 1)
+        assert.equal(status.opusOnly, 1)
+        assert.equal(details.hasStems, true)
+        assert.equal(details.recording, undefined)
+        // A fresh model process must be able to regenerate both tiers from
+        // the retained source after the service drops all four FLAC inputs.
+        const version = details.opus.urls.low.split("/").at(-1).slice(0, 32)
+        for (const command of ["--rebuild", "--rebuild-recording"]) {
+          const recovery = spawn(process.env.PJEVO_MODEL_TEST, ["-B", "-m", "workers.backfill", command, version], {
+            cwd: "../..", stdio: ["ignore", "pipe", "pipe"],
+            env: {
+              ...process.env, TMPDIR: dir, PJEVO_DATA: dir, PJEVO_OFFLINE: "1",
+              PJEVO_WORKER_URL: "http://127.0.0.1:" + server.address().port,
+              PJEVO_WORKER_TOKEN_FILE: tokenFile, PJEVO_WORKER_ID: "mac", PJEVO_ACCELERATOR: "cpu",
+            },
+          })
+          recovery.stdout.on("data", (b) => (log += b))
+          recovery.stderr.on("data", (b) => (log += b))
+          assert.equal((await once(recovery, "exit"))[0], 0, log.slice(-1600))
+        }
+        const restored = await a.send("songs/" + s.id)
+        assert.notDeepEqual(restored.opus.urls, details.opus.urls)
+        assert.deepEqual(restored.opus.low, details.opus.low)
+        assert.deepEqual(restored.opus.high, details.opus.high)
         const play = { song: s.id, id: "f".repeat(32), action: "start", elapsed: 0 }
         await a.send("playback", play)
-        for (const path of Object.values(details.audio)) {
-          const res = await mf.dispatchFetch(origin + path, {
-            headers: { ...a.headers, "X-Pjevo-Play": play.id },
-          })
-          assert.equal(res.status, 200)
-          const audio = Buffer.from(await res.arrayBuffer())
-          assert.equal(audio.toString("hex", 0, 3), "fffb94")
-          assert.equal(audio.length, (Math.ceil(96000 / 1152) + 1) * 384)
-        }
         assert.equal(details.opus.frames, 96000)
-        for (const tier of ["low", "high"]) {
-          const { offset, sizes } = details.opus[tier].karaoke
+        for (const pack of [details.opus, restored.opus]) for (const tier of ["low", "high"]) {
+          const { offset, sizes } = pack[tier].karaoke
           assert.equal(sizes.length, 2)
-          const res = await mf.dispatchFetch(origin + details.opus.urls[tier], {
+          const res = await mf.dispatchFetch(origin + pack.urls[tier], {
             headers: { ...a.headers, "X-Pjevo-Play": play.id, Range: "bytes=" + offset + "-" + (offset + sizes[0] - 1) },
           })
           assert.equal(res.status, 206)
@@ -2396,8 +2411,79 @@ test("Only exact rebuilds retire FLACs, both fallback and Opus stay grant-bound,
   assert.equal(edited.opus.frames, 960000)
   assert.ok(edited.audio.lead.endsWith(".mp3"))
   assert.equal((await post("claim", { ...options, opus: 1 })).idle, true)
+  // Two versions share MP3s after the lyric edit. The corrected mix also
+  // shares the original recording. Prepare everything before retiring any.
+  const v2 = { compact: 2 }
+  const retire = { ...v2, retire: "mp3" }
+  assert.equal((await post("compact/retire", retire)).versions, 0)
+  assert.equal((await post("compact/seed", v2)).added, 3)
+  assert.equal((await post("compact/claim", options)).idle, true)
+  const ogg = Buffer.alloc(6 * 128)
+  ogg.write("OggS")
+  ogg.write("OpusHead\x01\x02", 28)
+  for (let i = 0; i < 3; i++) {
+    const job = await post("compact/claim", v2)
+    assert.equal(job.compact, 2)
+    assert.deepEqual(job.slots, [])
+    assert.deepEqual(job.recovery, { v: 1, source, files: { original: all.original } })
+    const prefix = "compact/" + opusBase(job)
+    assert.deepEqual(await post(prefix + "prove", { source, files: {} }), { keep: {} })
+    await put(mf, "/processor/v2/" + prefix + "output/recording/0", worker, ogg)
+    const rendered = await mf.dispatchFetch(origin + "/processor/v2/" + prefix + "verify/recording", { headers: worker })
+    assert.equal(rendered.headers.get("content-type"), "audio/ogg")
+    assert.deepEqual(Buffer.from(await rendered.arrayBuffer()), ogg)
+    const finish = { source, frames: 960000, recording: { offset: 0, sizes: Array(6).fill(128) },
+      size: ogg.length, readback: digest(ogg) }
+    await post(prefix + "finish", { ...finish, readback: digest("wrong") }, 422)
+    await post(prefix + "finish", { ...finish, frames: 12 }, 409)
+    assert.equal((await post(prefix + "finish", finish)).retiringChunks, 0)
+  }
+  const current = await a.send(path)
+  assert.deepEqual(current.audio, {})
+  assert.equal(current.hasStems, true)
+  assert.deepEqual(current.opus, edited.opus)
+  assert.equal(current.recording, undefined)
+  assert.equal((await status()).recordings, 1)
+  assert.equal((await status()).compact, 3)
+  assert.equal((await status()).opusOnly, 3)
+  const reviewer = await browser(mf)
+  await register(reviewer)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: reviewer.guest.id })
+  const report = (await reviewer.send("account")).inbox[0].id
+  const audit = await reviewer.send("account/review/" + report)
+  for (const snapshot of [audit.original, audit.fixed]) {
+    assert.deepEqual(snapshot.audio, {})
+    assert.equal(snapshot.recording.frames, 960000)
+    assert.equal(snapshot.opus.frames, 960000)
+    for (const url of [snapshot.recording.urls.high, snapshot.opus.urls.low]) {
+      const clip = await mf.dispatchFetch(origin + url, {
+        headers: { ...reviewer.headers, "X-Pjevo-Review": report, Range: "bytes=0-3" },
+      })
+      assert.equal(clip.status, 206)
+      assert.match(clip.headers.get("Cache-Control"), /no-store/)
+      assert.equal(await clip.text(), "OggS")
+    }
+  }
+  await a.send("playback", { ...play, action: "start" })
+  assert.equal((await get(audit.original.recording.urls.high)).status, 403)
+  assert.equal((await post("compact/retire", retire)).chunks, 7)
+  assert.equal((await status()).compact, 0)
+  assert.equal((await post("compact/retire", retire)).done, true)
+  assert.equal((await get(edited.audio.lead)).status, 206)
+  assert.equal(await (await get(edited.opus.urls.low)).text(), "OggS")
+  const restore = { ...v2, version: edited.opus.urls.low.split("/").at(-1).slice(0, 32) }
+  for (let i = 0; i < 2; i++) {
+    const lease = await post("compact/rebuild", restore)
+    assert.deepEqual(lease.slots, [])
+    await post("compact/rebuild", restore, 409)
+    await post("compact/" + opusBase(lease) + "fail", {})
+  }
+  assert.equal((await status()).remaining, 0)
+  assert.deepEqual((await reviewer.send("account/review/" + report)).original.recording, audit.original.recording)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: a.guest.id })
   await a.send(path, {}, 200, "DELETE")
   assert.equal((await status()).versions, 0)
+  assert.equal((await status()).recordings, 0)
 })
 
 test("Legacy CPU recovery checks stored audio without modifying either playable rendition", async (t) => {

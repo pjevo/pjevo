@@ -55,7 +55,8 @@ export async function preview(t, provider, reviewer, service = {}, outboundServi
               if (new URL(req.url).hostname === 'provider.internal')
                 return ctx.exports.Provider({props: {}}).fetch(req)
               return app.fetch(req, {...env, ASSETS: {
-                fetch: () => new Response("app", {headers: {"ETag": '"abc"'}}),
+                fetch: (asset) => new Response("app", {headers: {"ETag": '"abc"',
+                  "Content-Type": new URL(asset.url).pathname.endsWith(".js") ? "text/javascript" : "text/html"}}),
               }}, ctx)
             }
           }`,

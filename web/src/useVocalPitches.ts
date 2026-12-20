@@ -4,10 +4,11 @@ import type { Details } from './types'
 import { pitchFrames } from './vocalPitch'
 import { openTrack, type AudioBlock, type Clip } from './audioStream.ts'
 import { account } from './account.ts'
+import { OpusStream } from './opus.ts'
 
 type Pitches = (number | null)[]
 type Estimate = { signature: string; pitches: Pitches }
-type Source = { key: string; signature: string; parts: Parts; url: string; backing?: string }
+type Source = { key: string; signature: string; parts: Parts; backing?: string }
 
 function source(
   id: string | undefined,
@@ -25,13 +26,25 @@ function source(
     key: 'pjevo.pitch.' + id,
     signature,
     parts,
-    url,
     backing: ensemble ? backingUrl : undefined,
   }
 }
 
-function songSource({ id, vocalVersion, audio, singers }: Details) {
-  return source(id, vocalVersion, audio.lead, singers, audio.backing)
+function partKey(details: Details | null, part: 'lead' | 'backing') {
+  // For Opus-only songs the key identifies the versioned stream and slot.
+  // Never send this cache identifier to a legacy track reader.
+  const opus = details?.opus
+  return opus?.high[part] ? opus.urls.high + '#' + part : details?.audio[part]
+}
+
+function songSource(details: Details) {
+  return source(
+    details.id,
+    details.vocalVersion,
+    partKey(details, 'lead'),
+    details.singers,
+    partKey(details, 'backing'),
+  )
 }
 
 // Keep estimates available within the tab if storage is disabled or full.
@@ -165,6 +178,7 @@ export async function previewPitches(
   try {
     const context = new OfflineAudioContext(1, 1, 16000)
     const samples = new VoiceSamples(input.parts)
+    const stream = details.opus ? new OpusStream(details.opus, undefined, context) : undefined
     const turns = samples.groups
       .map(
         (_, i) =>
@@ -174,14 +188,16 @@ export async function previewPitches(
       )
       .filter(Boolean)
     for (const ensemble of [false, true]) {
-      const path = ensemble ? input.backing : input.url
+      const slot = ensemble ? 'backing' : 'lead'
+      const path = details.audio[slot]
       const selected = turns.filter((s) => !!s.ensemble === ensemble)
-      if (!path || !selected.length) continue
+      if ((!path && !stream) || !selected.length) continue
       try {
-        const duration = details.opus ? details.opus.frames / 48_000 : details.duration
-        const track = await openTrack(
-          path, undefined, context, selected[0].start, signal, undefined, duration,
-        )
+        const track = stream
+          ? stream.track(slot)
+          : await openTrack(
+              path!, undefined, context, selected[0].start, signal, undefined, details.duration,
+            )
         for (const turn of selected) {
           const start = Math.max(0, (turn.start + turn.end) / 2 - 0.75)
           const clip = await track.clip(start, Math.min(start + 1.5, track.duration), signal)
@@ -202,9 +218,9 @@ export async function previewPitches(
 export function useVocalPitches(details: Details | null, block?: AudioBlock) {
   const id = details?.id
   const version = details?.vocalVersion
-  const url = details?.audio.lead
+  const url = partKey(details, 'lead')
   const parts = details?.singers
-  const backingUrl = details?.audio.backing
+  const backingUrl = partKey(details, 'backing')
   const input = useMemo(
     () => source(id, version, url, parts, backingUrl),
     [id, version, url, parts, backingUrl],

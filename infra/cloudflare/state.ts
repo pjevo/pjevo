@@ -60,7 +60,8 @@ const cachedLists = new Set([
 // Only descriptors for authorized reads. Leave lyrics and singer timelines
 // out of range requests, even on the first read of a lossless version.
 const mediaColumns = {
-  version: "json_patch(json_object('songId',json_extract(value,'$.songId'),'files',json_extract(value,'$.files')),json_object('compact',json_extract(value,'$.compact')))",
+  version: "json_patch(json_object('songId',json_extract(value,'$.songId'),'files',json_extract(value,'$.files')),json_object('compact',json_extract(value,'$.compact'),'opusOnly',json_extract(value,'$.opusOnly')))",
+  recording: "value",
   cover: "value",
   opusIndex: "value",
   opusFiles: "value",
@@ -298,7 +299,7 @@ export class DB {
       this.sql.exec("DELETE FROM records WHERE scope='events' AND CAST(value AS INTEGER)<?", now - 86400000)
       this.sql.exec("DELETE FROM records WHERE scope='queue' AND json_extract(value,'$.at')<?", now - 86400000)
       this.dropList("queue")
-      this.sql.exec("DELETE FROM records WHERE scope='retiringAudio' AND json_extract(value,'$.expires')<=?", now)
+      this.sql.exec("DELETE FROM records WHERE scope IN ('retiringAudio','retiringOpus','retiringMp3','retiringRecording') AND json_extract(value,'$.expires')<=?", now)
       this.onLibraryChange?.("queue")
     }
     const keys = this.sql

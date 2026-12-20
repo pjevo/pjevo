@@ -2,6 +2,14 @@ import { audioBlock, readBlock, Stem, startSeconds } from './audioStream.ts'
 import { OpusStream, type OpusManifest, type Slot } from './opus.ts'
 import { needsChannel, type PartRoute } from './partRouting.ts'
 
+// Opus-only versions intentionally have no legacy audio URLs. Derive the
+// mixer layout from the streams available in both renditions.
+export function opusChannels({ high, low }: OpusManifest) {
+  const has = (slot: Slot) => !!high?.[slot] && !!low?.[slot]
+  if (!has('lead') || !has('instrumental') || !has('backing')) return 1
+  return has('harmony') && has('doubles') ? 4 : 3
+}
+
 export type Layout = {
   route: PartRoute | null
   levels: number[]
@@ -50,19 +58,21 @@ export class OpusPlayback {
   tracks: Stem[]
   active: Layout
   private makeTracks: () => Stem[]
+  private legacy: boolean
 
   constructor(
     manifest: OpusManifest,
-    paths: string[],
+    paths: (string | undefined)[],
     ticket: string | undefined,
     ctx: BaseAudioContext,
     levels: number[],
     route: PartRoute | null,
   ) {
     this.stream = new OpusStream(manifest, ticket, ctx)
+    this.legacy = paths.every(Boolean)
     this.makeTracks = () =>
       paths.map((path) => {
-        const track = new Stem(path, ticket, ctx)
+        const track = new Stem(path ?? '', ticket, ctx)
         track.expectedDuration = this.stream.duration
         return track
       })
@@ -101,7 +111,7 @@ export class OpusPlayback {
       signal.throwIfAborted()
       // Let normal startup handle an unsupported codec, including its
       // existing recovery for unavailable split vocals or missing stems.
-      if (opening) throw error
+      if (opening || !this.legacy) throw error
     }
     // A replacement may overlap refills of the old mix. Never cancel their
     // decoders until the entire replacement is ready for the audio clock.

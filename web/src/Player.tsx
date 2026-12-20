@@ -4,7 +4,7 @@ import { AccountButton, AccountDock } from './AccountButton'
 import { account, accountHeaders, librarian } from './account'
 import { invalidateSongDetails, songDetails } from './songDetails'
 import { audioProgress, type AudioDownload, type AudioProgress } from './audioDownload'
-import { layout, sameLayout, sectionEnd, OpusPlayback, type Layout } from './opusMix'
+import { layout, sameLayout, sectionEnd, opusChannels, OpusPlayback, type Layout } from './opusMix'
 import {
   bufferSeconds,
   startSeconds,
@@ -1913,13 +1913,14 @@ export default function Player(props: PlayerProps) {
       let opus: OpusPlayback | undefined
       let loaded: Awaited<ReturnType<typeof synchronized>> | undefined
       if (data.opus) {
-        const paths =
-          lead && instrumental && (backing || separate)
-            ? separate
-              ? [lead, split.backing, instrumental, split.doubles]
-              : [lead, backing!, instrumental]
-            : [original]
         try {
+          const channels = opusChannels(data.opus)
+          const paths =
+            channels === 4
+              ? [lead, split?.backing, instrumental, split?.doubles]
+              : channels === 3
+                ? [lead, backing, instrumental]
+                : [original]
           const player = new OpusPlayback(
             data.opus,
             paths,
@@ -1944,7 +1945,7 @@ export default function Player(props: PlayerProps) {
           signal.throwIfAborted()
         }
       }
-      if (!loaded && lead && instrumental && (backing || split)) {
+      if (!loaded && lead && instrumental && (backing || separate)) {
         // Reuse the lead and instrument tracks if the optional pair fails.
         // Never mix the legacy combined backing with either of its components.
         const vocals = track(lead, 0),
@@ -1962,16 +1963,17 @@ export default function Player(props: PlayerProps) {
             setWarning('Doubled vocals unavailable. Using combined backing vocals.')
           }
         }
-        if (!loaded) {
+        if (!loaded && backing) {
           try {
-            loaded = await synchronized([vocals, track(backing ?? '', 1), band])
+            loaded = await synchronized([vocals, track(backing, 1), band])
           } catch {
             signal.throwIfAborted()
             setWarning('Vocal tracks unavailable. Playing the original.')
           }
         }
       }
-      if (!loaded) loaded = await synchronized([track(original)])
+      if (!loaded && original) loaded = await synchronized([track(original)])
+      if (!loaded) throw new Error('Recording unavailable')
       signal.throwIfAborted()
       const saved = engine.recovery
       const { duration, tracks, block } = loaded
@@ -2559,8 +2561,10 @@ export default function Player(props: PlayerProps) {
         </div>
       </div>
     )
-  const channelCount = engine.tracks.length ||
-    (room && details?.hasStems ? details.vocalSplit ? 4 : 3 : 0)
+  const roomChannels = details?.opus
+    ? opusChannels(details.opus)
+    : details?.hasStems ? details.vocalSplit ? 4 : 3 : 0
+  const channelCount = engine.tracks.length || (room ? roomChannels : 0)
   const canMix = channelCount >= 3
   const editLyrics = librarian() && details?.id === song.id && (
     <button type="button" className="cp-edit" onClick={() => openDock('editor')}>

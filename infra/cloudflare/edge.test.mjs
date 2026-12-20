@@ -42,6 +42,12 @@ for (const provider of [undefined, "https://catalog.example.org:8443"]) {
       `default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:${extra}; connect-src 'self'${extra}; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'`,
     )
     const external = { "Sec-Fetch-Site": "cross-site" }
+    for (const [file, decoder] of [["opusWorker-aB_123.js", true], ["main-abc.js", false], ["opusWorker-abc.html", false]]) {
+      const asset = await mf.dispatchFetch(origin + "/assets/" + file)
+      const csp = asset.headers.get("content-security-policy")
+      assert.equal(csp.includes("'wasm-unsafe-eval'"), decoder)
+      assert.equal(csp.includes("'unsafe-eval'"), false)
+    }
     assert.equal((await mf.dispatchFetch(origin + "/asset.js", { headers: external })).status, 403)
     const link = { ...external, "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate" }
     assert.equal((await mf.dispatchFetch(origin + "/songs", { headers: link })).status, 200)

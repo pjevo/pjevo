@@ -181,6 +181,51 @@ test('a transient pack outage retries once at the other quality', async (t) => {
   assert.equal(globalThis.fetch.mock.callCount(), 2)
 })
 
+test('a malformed section retries only the requested samples in the other pack', async (t) => {
+  const { ctx, calls, read } = fixture(t)
+  const decode = ctx.decodeAudioData
+  ctx.decodeAudioData = (bytes) =>
+    bytes.byteLength === 100 ? buffer(2, 42, 48000) : decode(bytes)
+  const { lead } = await read(6, 8, ['lead'])
+  assert.equal(lead.buffer.length, 96000)
+  assert.deepEqual(calls, [
+    ['high', 'lead', 2],
+    ['low', 'lead', 2],
+  ])
+})
+
+test('authorization and rate-limit failures are final for both packs', async (t) => {
+  const { read } = fixture(t)
+  for (const status of [401, 403, 429]) {
+    globalThis.fetch.mock.mockImplementationOnce(async () => new Response(null, { status }))
+    await assert.rejects(read(0, 1.5), /Audio unavailable/)
+  }
+  assert.equal(globalThis.fetch.mock.callCount(), 3)
+})
+
+test('reviewing a source recording uses session credentials without caching or duplicate requests', async (t) => {
+  const { manifest, ctx, controller } = fixture(t)
+  manifest.urls.low = manifest.urls.high
+  manifest.low = manifest.high
+  const headers = new Headers({ 'X-Pjevo-Review': 'issue', 'X-Pjevo-Account': 'user' })
+  const stream = new OpusStream(manifest, headers, ctx)
+  globalThis.fetch.mock.mockImplementation(async (url, opts) => {
+    assert.equal(opts.headers.get('X-Pjevo-Review'), 'issue')
+    assert.equal(opts.headers.get('X-Pjevo-Account'), 'user')
+    assert.equal(opts.headers.has('X-Pjevo-Play'), false)
+    assert.equal(opts.headers.get('Range'), 'bytes=0-99')
+    assert.equal(opts.mode, 'same-origin')
+    assert.equal(opts.cache, 'no-store')
+    return new Response(null, { status: 503 })
+  })
+  await assert.rejects(
+    stream.read(['instrumental'], 0, 1.5, controller.signal, 0),
+    /Audio unavailable/,
+  )
+  assert.equal(globalThis.fetch.mock.callCount(), 1)
+  assert.equal(headers.has('Range'), false)
+})
+
 test('rejects foreign URLs, missing parts, invalid ranges, overlong and truncated bodies', async (t) => {
   const { manifest, ctx, read, calls } = fixture(t)
   manifest.urls.low = 'https://other.invalid/file'

@@ -1,11 +1,12 @@
 // Run from the repository root in the processor environment, after building web.
-// Capture synthetic tones at the actual Web Audio output in both browser engines.
+// Capture synthetic tones at the actual Web Audio output in all three browser engines.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { chromium, webkit } from 'playwright'
+import { chromium, firefox, webkit } from 'playwright'
+import { checkDecoder, pageCSP } from './opusDecoder.mjs'
 
 const origin = 'http://127.0.0.1:53277'
 const root = path.resolve(process.env.BUNDLE || path.join(import.meta.dirname, '../dist'))
@@ -68,7 +69,7 @@ const details = {
   vocalSplit: { backing: '/harmony.flac', doubles: '/doubles.flac' },
 }
 
-async function run(engine) {
+async function run(engine, force, legacy = false) {
   const browser = await engine.launch({ headless: true })
   try {
     const page = await browser.newPage({ serviceWorkers: 'block', reducedMotion: 'reduce' })
@@ -128,12 +129,15 @@ async function run(engine) {
       if (url.origin !== origin) return route.abort()
       const reply = (json) => route.fulfill({ json })
       if (req.isNavigationRequest())
-        return route.fulfill({ path: path.join(root, 'index.html') })
+        return route.fulfill({ path: path.join(root, 'index.html'), headers: pageCSP })
       if (p.startsWith('/assets/') || p === '/mark.svg' || p === '/spotlight.png')
         return route.fulfill({ path: path.join(root, p.slice(1)) })
       if (p === '/api/health') return reply({ offline: true })
       if (p === '/api/songs') return reply([song])
-      if (p === '/api/songs/first') return reply(details)
+      if (p === '/api/songs/first')
+        return reply(legacy ? details : { ...song, opus, audio: {}, lyrics: [] })
+      if (['/favicon.ico', '/apple-touch-icon.png', '/favicon.svg'].includes(p))
+        return route.abort()
       if (p === '/api/repairs') return reply([])
       if (p === '/api/queue/events' || p.endsWith('/played')) return reply({ ok: true })
       const file = files[p]
@@ -151,7 +155,7 @@ async function run(engine) {
             start >= part.offset && end <= part.offset + part.sizes.reduce((a, b) => a + b),
         )
         requests.push({ tier, slot, size: end - start })
-        if (broken) return route.fulfill({ status: 503 })
+        if (broken && (legacy || tier === 'high')) return route.fulfill({ status: 503 })
       } else requests.push({ slot: p, size: end - start })
       return route.fulfill({
         status: 206,
@@ -186,6 +190,7 @@ async function run(engine) {
         throw e
       }
     }
+    const verify = await checkDecoder(page, root, force)
     await page.goto(origin + '/sing/first?panel=mixer')
     await button('Play').waitFor()
     assert.equal(requests.length, 1)
@@ -248,7 +253,12 @@ async function run(engine) {
     broken = true
     await button('Instrumental').click()
     await listen([1, 0, 0, 0])
-    assert.ok(requests.some((r) => r.slot === '/instrumental.flac'))
+    if (legacy) assert.ok(requests.some((r) => r.slot === '/instrumental.flac'))
+    else {
+      assert.ok(requests.every((r) => r.tier))
+      assert.ok(requests.some((r) => r.slot === 'instrumental' && r.tier === 'low'))
+    }
+    await verify()
     assert.deepEqual(errors, [])
     console.log(
       engine.name(),
@@ -260,4 +270,8 @@ async function run(engine) {
     await browser.close()
   }
 }
-for (const engine of [chromium, webkit]) await run(engine)
+for (const engine of [chromium, webkit, firefox]) {
+  for (const force of [false, true]) await run(engine, force)
+}
+await run(chromium, 'first')
+await run(chromium, false, true)

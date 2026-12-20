@@ -1,10 +1,42 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { layout, sameLayout, sectionEnd } from '../src/opusMix.ts'
+import { layout, opusChannels, sameLayout, sectionEnd } from '../src/opusMix.ts'
+import { reviewSources } from '../src/reviewAudio.ts'
 import { bufferedRanges, partRoute } from '../src/partRouting.ts'
 import { audioBlock } from '../src/audioStream.ts'
 
 const slots = (levels, count = 4) => layout(count, levels, null).slots.filter(Boolean)
+
+function manifest(...slots) {
+  const index = Object.fromEntries(slots.map((slot) => [slot, {}]))
+  return { low: index, high: index }
+}
+
+test('mixer controls come from parts available at both Opus qualities', () => {
+  const parts = ['original', 'karaoke', 'guide', 'lead', 'backing', 'instrumental']
+  const split = manifest(...parts, 'harmony', 'doubles')
+  assert.equal(opusChannels(manifest('original')), 1)
+  assert.equal(opusChannels(manifest(...parts)), 3)
+  assert.equal(opusChannels(split), 4)
+  assert.equal(opusChannels({ ...split, low: manifest(...parts).low }), 3)
+})
+
+test('review Recording always selects a true source, never the repaired multi-part preset', () => {
+  const opus = manifest('original', 'karaoke', 'guide', 'lead', 'backing', 'instrumental')
+  const recording = manifest('original')
+  const mixes = reviewSources({ audio: {}, opus, recording })
+  assert.deepEqual(mixes.Recording, [{ manifest: recording, slot: 'original' }])
+  assert.deepEqual(mixes.Karaoke, [{ manifest: opus, slot: 'karaoke' }])
+  assert.equal(reviewSources({ audio: {}, opus }).Recording, undefined)
+  assert.deepEqual(reviewSources({ audio: {}, opus: recording }).Recording, mixes.Recording)
+  const audio = {
+    original: 'recording.flac',
+    instrumental: 'band.flac',
+    backing: 'vocals.flac',
+  }
+  assert.deepEqual(reviewSources({ audio, opus }).Recording, ['recording.flac'])
+  assert.deepEqual(reviewSources({ audio }).Karaoke, ['band.flac', 'vocals.flac'])
+})
 test('preset renders replace their parts, including legacy three-channel mixes', () => {
   for (const [lead, preset] of [
     [0, 'karaoke'],

@@ -1,5 +1,6 @@
 import { readAudio } from './audioDownload.ts'
-import type { Clip } from './audioStream.ts'
+import { decodeOpus } from './opusDecoder.ts'
+import type { Clip, Track } from './audioStream.ts'
 
 export type Slot =
   | 'original'
@@ -70,6 +71,9 @@ function pack(path: string, index: Index, count: number) {
   return { url, total, range, bytes }
 }
 
+// An access denial or rate limit applies to both renditions.
+class AccessError extends Error {}
+
 type Pack = ReturnType<typeof pack>
 type Parts = Partial<Record<Slot, AudioBuffer>>
 type SectionRequest = { slot: Slot; i: number }
@@ -78,7 +82,7 @@ export class OpusStream {
   readonly duration: number
   private frames: number
   private packs: Record<Tier, Pack>
-  private ticket?: string
+  private ticket?: string | Headers
   private decoder: BaseAudioContext
   private cache = new Map<number, Parts>()
   private pending = new WeakMap<AbortSignal, { last: number; tail: Promise<Parts> }>()
@@ -86,7 +90,11 @@ export class OpusStream {
   private tier: Tier = 'high'
   private timely = 0
 
-  constructor(manifest: OpusManifest, ticket: string | undefined, ctx: BaseAudioContext) {
+  constructor(
+    manifest: OpusManifest,
+    ticket: string | Headers | undefined,
+    ctx: BaseAudioContext,
+  ) {
     const { frames, urls } = manifest
     if (
       manifest.v !== 1 ||
@@ -106,7 +114,19 @@ export class OpusStream {
     this.decoder = ctx.sampleRate === rate ? ctx : new OfflineAudioContext(2, 1, rate)
   }
 
+  // Review and voice matching need just one slot on the same timeline
+  // as a legacy Track. Keep all reads bounded to the requested window.
+  track(slot: Slot): Track {
+    return {
+      duration: this.duration,
+      clip: async (start, end, signal) =>
+        (await this.read([slot], start, end, signal, 0))[slot]!,
+    }
+  }
+
   private quality(slots: Slot[], needed: SectionRequest[], deadline: number): Tier {
+    // Keep both sides of a reviewer comparison at the same quality.
+    if (this.ticket instanceof Headers) return 'high'
     const { low, high } = this.packs
     const connection = (
       globalThis.navigator as Navigator & { connection?: { saveData?: boolean } }
@@ -127,20 +147,18 @@ export class OpusStream {
     return 'high'
   }
 
-  private async load(
-    pack: Pack,
-    { slot, i }: SectionRequest,
-    signal: AbortSignal,
-    retry?: Pack,
-  ): Promise<SectionRequest & { decoded: AudioBuffer; size: number }> {
+  private async load(pack: Pack, { slot, i }: SectionRequest, signal: AbortSignal) {
     const { start, size } = pack.range(slot, i)
     const end = start + size - 1
-    const headers = new Headers({ Range: `bytes=${start}-${end}` })
-    if (this.ticket) headers.set('X-Pjevo-Play', this.ticket)
+    const review = this.ticket instanceof Headers
+    const headers = new Headers(this.ticket instanceof Headers ? this.ticket : undefined)
+    headers.set('Range', `bytes=${start}-${end}`)
+    if (typeof this.ticket === 'string') headers.set('X-Pjevo-Play', this.ticket)
     const response = await fetch(pack.url, {
       headers,
       signal,
       mode: 'same-origin',
+      cache: review ? 'no-store' : 'default',
       redirect: 'error',
     })
     if (
@@ -148,7 +166,7 @@ export class OpusStream {
       response.headers.get('Content-Range') !== `bytes ${start}-${end}/${pack.total}`
     ) {
       void response.body?.cancel()
-      if (retry && response.status >= 500) return await this.load(retry, { slot, i }, signal)
+      if ([401, 403, 429].includes(response.status)) throw new AccessError('Audio unavailable')
       throw new Error('Audio unavailable')
     }
     const bytes = await readAudio(
@@ -159,17 +177,25 @@ export class OpusStream {
     )
     signal.throwIfAborted()
     if (bytes.byteLength !== size) throw new Error('Audio unavailable')
-    const decoded = await this.decoder.decodeAudioData(bytes)
-    signal.throwIfAborted()
     const first = Math.max(0, boundary(i) - preroll)
     const last = Math.min(this.frames, boundary(i + 1) + overlap)
-    if (
-      decoded.length !== last - first ||
-      decoded.sampleRate !== rate ||
-      decoded.numberOfChannels !== 2
-    )
-      throw new Error('Invalid Opus audio')
+    const decoded = await decodeOpus(this.decoder, bytes, last - first, signal)
+    signal.throwIfAborted()
     return { slot, i, decoded, size }
+  }
+
+  private async part(tier: Tier, request: SectionRequest, signal: AbortSignal) {
+    const pack = this.packs[tier]
+    try {
+      return await this.load(pack, request, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      // Retry the same samples once on a missing, truncated or damaged pack.
+      // The true recording is a single object shared by both tier entries.
+      const other = this.packs[tier === 'low' ? 'high' : 'low']
+      if (error instanceof AccessError || other.url.href === pack.url.href) throw error
+      return this.load(other, request, signal)
+    }
   }
 
   private async prepare(
@@ -193,16 +219,7 @@ export class OpusStream {
     const batch = AbortSignal.any([signal, controller.signal])
     const started = performance.now()
     try {
-      const loaded = await Promise.all(
-        needed.map((request) =>
-          this.load(
-            this.packs[tier],
-            request,
-            batch,
-            this.packs[tier === 'low' ? 'high' : 'low'],
-          ),
-        ),
-      )
+      const loaded = await Promise.all(needed.map((request) => this.part(tier, request, batch)))
       signal.throwIfAborted()
       const elapsed = (performance.now() - started) / 1000
       const sample = elapsed / loaded.reduce((sum, item) => sum + item.size, 0)

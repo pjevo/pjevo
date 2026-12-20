@@ -80,7 +80,8 @@ export type Song = {
 }
 export type Details = Song & {
   opus?: import('./opus').OpusManifest
-  audio: { original: string; lead?: string; backing?: string; instrumental?: string }
+  recording?: import('./opus').OpusManifest
+  audio: { original?: string; lead?: string; backing?: string; instrumental?: string }
   vocalSplit?: { backing: string; doubles: string }
   singers?: {
     count: number

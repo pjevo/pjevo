@@ -152,8 +152,8 @@ export class API {
       return ok({
         status: job.status,
         duration: s.duration,
-        original: details(db, s, a, job.original),
-        fixed: job.fixed ? details(db, s, a, job.fixed) : null,
+        original: details(db, s, a, job.original, true),
+        fixed: job.fixed ? details(db, s, a, job.fixed, true) : null,
       })
     }
     if (section === "import" && post) {

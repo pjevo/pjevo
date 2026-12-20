@@ -110,6 +110,20 @@ async def recording_tags(folder):
         return {}
 
 
+def valid_digests(values):
+    return (type(values) is list and bool(values)
+            and all(type(value) is str and re.fullmatch("[a-f0-9]{64}", value) for value in values))
+
+
+def check_recovery(recovery, allowed):
+    transfer.check(type(recovery) is dict and set(recovery) <= {"v", "source", "files", "cpu"}
+                   and type(recovery.get("v")) is int and recovery["v"] == 1
+                   and type(recovery.get("cpu", False)) is bool and valid_digests(recovery.get("source"))
+                   and type(recovery.get("files")) is dict and recovery["files"]
+                   and set(recovery["files"]) <= set(allowed)
+                   and all(valid_digests(values) for values in recovery["files"].values()))
+
+
 class Attempt:
     def __init__(self, client, models, job, providers=None):
         self.providers = providers or {}
@@ -117,10 +131,10 @@ class Attempt:
             transfer.check(re.fullmatch("[a-f0-9]{32}", job[key]))
         self.base = job["id"] + "/" + job["attempt"] + "/"
         if "compact" in job:
-            transfer.check(type(job["compact"]) is int and job["compact"] == 1)
+            transfer.check(type(job["compact"]) is int and job["compact"] in (1, 2))
             self.base = "compact/" + self.base
         if "cpu" in job:
-            transfer.check(job["cpu"] is True and set(job) == {
+            transfer.check(job["cpu"] is True and job.get("compact") == 1 and set(job) == {
                 "id", "attempt", "compact", "cpu", "inputs", "slots", "protectedAudio",
             })
         self.cpu_split = False
@@ -166,43 +180,94 @@ class Attempt:
             await model.close()
             raise
 
+    async def restore(self, folder, recovery):
+        self.restoring = True
+        self.cpu_split = recovery.get("cpu", False)
+        try:
+            transfer.check(await asyncio.to_thread(compact.digests, folder / "source") == recovery["source"])
+            await compact.rebuild(self, folder, recovery["files"], expected=recovery["files"])
+            scratch.discard(folder / "source")
+        finally:
+            self.cpu_split = self.restoring = False
+
     async def stream_assets(self, folder):
         inputs = self.job["inputs"]
         transfer.check(type(self.job["opus"]) is int and self.job["opus"] == 1)
         transfer.check(type(inputs) is dict)
-        opus.slots(inputs)  # Reject unknown paths and incomplete stem groups before any I/O.
+        recovery = self.job.get("recovery")
+        names = set(inputs)
+        if recovery is not None:
+            check_recovery(recovery, STEMS + compact.SPLIT)
+            transfer.check("source" in names and names.isdisjoint(recovery["files"]))
+            names.remove("source")
+            names.update(recovery["files"])
+        opus.slots(names)  # Reject unknown paths and incomplete stem groups before any I/O.
         for name, size in inputs.items():
             transfer.valid_size(name, size)
         async with asyncio.TaskGroup() as work:
             for name, size in inputs.items():
-                work.create_task(asyncio.to_thread(self.client.read, self.base + "input/" + name,
-                                                   folder / (name + ".flac"), size))
-        manifest = await opus.encode(folder, inputs, codec)
-        for name in inputs:
+                path = folder / ("source" if name == "source" else name + ".flac")
+                work.create_task(asyncio.to_thread(self.client.read, self.base + "input/" + name, path, size))
+        fields = {}
+        if recovery is not None:
+            await self.restore(folder, recovery)
+            fields["rebuilt"] = {name: (folder / (name + ".flac")).stat().st_size
+                                 for name in recovery["files"]}
+        manifest = await opus.encode(folder, names, codec)
+        for name in names:
             scratch.discard(folder / (name + ".flac"))
         async with asyncio.TaskGroup() as work:
             uploads = {tier: work.create_task(asyncio.to_thread(
                 self.client.write, self.base + "output/" + tier, folder / tier)) for tier in opus.TIERS}
         files = {tier: task.result() for tier, task in uploads.items()}
-        await self.client.post(self.base + "finish", files=files, opus=manifest)
+        await self.client.post(self.base + "finish", files=files, opus=manifest, **fields)
         return True
+
+    async def verified_upload(self, name, path):
+        size = await asyncio.to_thread(self.client.write, self.base + "output/" + name, path)
+        copy = path.parent / (name + ".readback")
+        await asyncio.to_thread(self.client.read, self.base + "verify/" + name, copy, size)
+        verified = await asyncio.to_thread(compact.digests, copy)
+        transfer.check(verified == await asyncio.to_thread(compact.digests, path))
+        return size, verified
 
     async def compact_assets(self, folder):
         j = self.job
         slots = j["slots"]
-        transfer.check(type(j["inputs"]) is dict and set(j["inputs"]) == {"source"}
+        recording = j["compact"] == 2
+        inputs = j["inputs"]
+        recovery = j.get("recovery")
+        transfer.check(type(inputs) is dict and {"source"} <= set(inputs) <= {"source", "original"}
                        and type(j["protectedAudio"]) is bool)
-        transfer.valid_size("source", j["inputs"]["source"])
-        transfer.check(type(slots) is list and slots and all(s in STEMS + compact.SPLIT for s in slots)
+        for name, size in inputs.items():
+            transfer.valid_size(name, size)
+        transfer.check(type(slots) is list and all(s in STEMS + compact.SPLIT for s in slots)
                        and len(set(slots)) == len(slots))
+        if recording:
+            # Exactly one source for the recording, independently of any
+            # repaired mix or additional stems being checked for retention.
+            transfer.check(sum(("original" in slots, "original" in inputs, recovery is not None)) == 1)
+            if recovery is not None:
+                check_recovery(recovery, ("original",))
+                transfer.check("cpu" not in recovery)
+            if "original" in inputs:
+                transfer.check(valid_digests(j.get("originalDigests")))
+        else:
+            transfer.check(slots and set(inputs) == {"source"} and recovery is None)
         if j.get("cpu"):
             transfer.check(not j["protectedAudio"] and "original" not in slots)
             self.cpu_split = True
-        await asyncio.to_thread(self.client.read, self.base + "input/source", folder / "source",
-                                j["inputs"]["source"])
+        await asyncio.to_thread(self.client.read, self.base + "input/source", folder / "source", inputs["source"])
         source = await asyncio.to_thread(compact.digests, folder / "source")
         candidates = [s for s in slots if s == "original" or not j["protectedAudio"]]
+        if recovery is not None:
+            transfer.check(source == recovery["source"])
+            candidates.append("original")
         rebuilt = await compact.rebuild(self, folder, candidates) if candidates else {}
+        if recovery is not None:
+            # The original was already verified in a prior compact job.
+            # It is an input to this recording, not another retention candidate.
+            transfer.check(rebuilt.pop("original") == recovery["files"]["original"])
         if self.cpu_split:
             # A second proof for existing, verified playback assets. Only
             # the service can compare this candidate with its retained FLACs.
@@ -212,14 +277,32 @@ class Attempt:
             return True
         proof = await self.client.post(self.base + "prove", source=source, files=rebuilt)
         keep = proof["keep"]
-        transfer.check(set(keep) <= set(slots) and set(keep) | set(rebuilt) == set(slots))
+        transfer.check(type(keep) is dict and set(keep) | set(rebuilt) == set(slots))
 
         # Never pass a merely similar estimate to the compatibility encoder.
         async def original(name, spec):
+            transfer.valid_size(name, spec["size"])
             path = folder / (name + ".flac")
             scratch.discard(path)
             await asyncio.to_thread(self.client.read, self.base + "input/" + name, path, spec["size"])
             transfer.check(await asyncio.to_thread(compact.digests, path) == spec["digests"])
+
+        if recording:
+            # Retained separated tracks already have Opus packs. They need
+            # neither a download nor another lossy encode for this recording.
+            scratch.discard(folder / "source")
+            for name in rebuilt:
+                if name != "original":
+                    scratch.discard(folder / (name + ".flac"))
+            if "original" in inputs:
+                await original("original", dict(size=inputs["original"], digests=j["originalDigests"]))
+            elif "original" in keep:
+                await original("original", keep["original"])
+            frames, index = await opus.recording(folder, codec)
+            size, readback = await self.verified_upload("recording", folder / "recording")
+            await self.client.post(self.base + "finish", source=source, frames=frames,
+                                   recording=index, size=size, readback=readback)
+            return True
 
         async with asyncio.TaskGroup() as tasks:
             for name, spec in keep.items():
@@ -228,12 +311,7 @@ class Attempt:
         sizes, verified = {}, {}
 
         async def publish(name):
-            path = folder / (name + ".mp3")
-            sizes[name] = await asyncio.to_thread(self.client.write, self.base + "output/" + name, path)
-            copy = folder / (name + ".readback")
-            await asyncio.to_thread(self.client.read, self.base + "verify/" + name, copy, sizes[name])
-            verified[name] = await asyncio.to_thread(compact.digests, copy)
-            transfer.check(verified[name] == await asyncio.to_thread(compact.digests, path))
+            sizes[name], verified[name] = await self.verified_upload(name, folder / (name + ".mp3"))
 
         async with asyncio.TaskGroup() as tasks:
             for name in slots:
@@ -258,12 +336,8 @@ class Attempt:
         expected = set(STEMS[:3]) if scan else set(STEMS) if repair else (set() if request else {"source"})
         recovery = self.job.get("recovery")
         if recovery is not None:
-            transfer.check(repair and type(recovery) is dict and set(recovery) <= {"v", "source", "files", "cpu"}
-                           and type(recovery.get("v")) is int and recovery["v"] == 1
-                           and type(recovery.get("cpu", False)) is bool and type(recovery.get("source")) is list
-                           and type(recovery.get("files")) is dict and recovery["files"]
-                           and set(recovery["files"]) <= set(STEMS))
-            self.cpu_split = recovery.get("cpu", False)
+            transfer.check(repair)
+            check_recovery(recovery, STEMS)
             expected = (expected - set(recovery["files"])) | {"source"}
         transfer.check(sum(map(bool, (repair, request, scan))) <= 1)
         transfer.check(set(self.job["inputs"]) == expected)
@@ -272,12 +346,8 @@ class Attempt:
             dest = folder / ("source" if name == "source" else name + ".flac")
             await asyncio.to_thread(self.client.read, self.base + "input/" + name, dest, size)
         if recovery is not None:
-            self.restoring = True
             await self.stage("Restoring repair inputs", 3)
-            transfer.check(await asyncio.to_thread(compact.digests, folder / "source") == recovery["source"])
-            await compact.rebuild(self, folder, recovery["files"], expected=recovery["files"])
-            self.restoring = False
-            scratch.discard(folder / "source")
+            await self.restore(folder, recovery)
         if scan:
             instrumental = await asyncio.to_thread(is_instrumental, folder)
             await self.client.post(self.base + "finish", instrumental=instrumental)
@@ -422,7 +492,7 @@ async def main():
                 scratch.recover()
                 scratch.require_space(3)
                 job = await client.post("claim", acquisitionProviders=list(providers),
-                                        checkInstrumental=True, opus=1, compact=1, cpuRecovery=1)
+                                        checkInstrumental=True, opus=1, compact=2, cpuRecovery=1, opusRecovery=1)
                 if not job.get("idle"):
                     attempt = Attempt(client, models, job, providers)
                     try:

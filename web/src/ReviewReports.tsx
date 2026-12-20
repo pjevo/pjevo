@@ -5,6 +5,9 @@ import { accountHeaders } from './account'
 import { api } from './api'
 import { bufferSeconds, openTrack, startSeconds, type Clip, type Track } from './audioStream'
 import { compactPath } from './mp3'
+import { OpusStream } from './opus'
+import { sectionEnd } from './opusMix'
+import { reviewKey, reviewSources, type ReviewSource } from './reviewAudio'
 import { DeviceAudio } from './DeviceAudio'
 import { reasonLabels, repairTitles } from './Feedback'
 import { partColor } from './lyricParts'
@@ -19,7 +22,7 @@ export type Issue = {
   status: string
   repair: keyof typeof repairTitles | null
 }
-type Snapshot = Pick<Details, 'audio' | 'lyrics' | 'singers' | 'instrumental' | 'opus'>
+type Snapshot = Pick<Details, 'audio' | 'lyrics' | 'singers' | 'instrumental' | 'opus' | 'recording'>
 type Comparison = {
   status: keyof typeof repairTitles
   duration: number
@@ -29,17 +32,6 @@ type Comparison = {
 
 export const timeLabel = (t: number) =>
   Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
-
-function sources({ audio }: Snapshot) {
-  const { original, lead, backing, instrumental } = audio
-  const mixes: Record<string, string[]> = {}
-  if (instrumental && backing) mixes.Karaoke = [instrumental, backing]
-  if (lead) mixes.Lead = [lead]
-  if (backing) mixes.Backing = [backing]
-  if (instrumental) mixes.Instruments = [instrumental]
-  if (original) mixes.Recording = [original]
-  return mixes
-}
 
 // All stems start on the same clock. A/B switches freeze that clock while
 // fetching a different mix. Lyric-only switches keep the same audio running.
@@ -77,12 +69,17 @@ class Audition {
     this.devices.close()
     void this.ctx.close()
   }
-  async open(url: string, duration: number, signal: AbortSignal): Promise<Track> {
+  async open(source: ReviewSource, duration: number, signal: AbortSignal): Promise<Track> {
+    const headers = accountHeaders({ 'X-Pjevo-Review': this.issue.id })
+    if (typeof source !== 'string') {
+      const { manifest, slot } = source
+      if (![manifest.urls.low, manifest.urls.high].every((path) => path.startsWith('/media/')))
+        throw new Error('Invalid recording')
+      return new OpusStream(manifest, headers, this.ctx).track(slot)
+    }
+    const url = source
     if (!url.startsWith('/media/') || new URL(url, location.href).origin !== location.origin)
       throw new Error('Invalid recording')
-    // Use the source recording URL even when the version has Opus. The
-    // Original preset is the sum of the published (possibly repaired) stems.
-    const headers = accountHeaders({ 'X-Pjevo-Review': this.issue.id })
     if (compactPath(url) || /\.(flac|wav)$/i.test(url))
       return openTrack(url, headers, this.ctx, this.offset, signal, undefined, duration)
     // Legacy standalone recordings may still use other browser codecs.
@@ -172,10 +169,13 @@ function ReviewPlayer({ player }: { player: Audition }) {
   }, [player])
 
   const version = fixed && data?.fixed ? data.fixed : data?.original
-  const mixes = version ? sources(version) : {}
+  const mixes = version ? reviewSources(version) : {}
   const mix = mixes[mode] ? mode : Object.keys(mixes)[0]
-  const paths = mixes[mix]?.join('|')
-  const duration = version?.opus ? version.opus.frames / 48_000 : data?.duration ?? 0
+  const selected = mixes[mix]
+  const paths = selected?.map(reviewKey).join('|')
+  const manifest =
+    selected && typeof selected[0] !== 'string' ? selected[0].manifest : version?.opus
+  const duration = manifest ? manifest.frames / 48_000 : data?.duration ?? 0
   const marker = Math.min(issue.position ?? 0, Math.max(0, duration - 0.1))
   useEffect(() => {
     if (!duration || !playing) return
@@ -188,16 +188,16 @@ function ReviewPlayer({ player }: { player: Audition }) {
       try {
         if (!paths) throw new Error()
         // Retain at most the selected mix for each version.
-        const urls = paths.split('|')
         const retain = new Set([
-          ...((data?.fixed && sources(data.fixed)[mix]) || []),
-          ...((data && sources(data.original)[mix]) || []),
+          ...((data?.fixed && reviewSources(data.fixed)[mix]?.map(reviewKey)) || []),
+          ...((data && reviewSources(data.original)[mix]?.map(reviewKey)) || []),
         ])
         for (const url of cache.current.keys()) if (!retain.has(url)) cache.current.delete(url)
         if (player.offset >= duration) player.offset = marker
         const tracks = await Promise.all(
-          urls.map(async (url) => {
-            const track = cache.current.get(url) ?? (await player.open(url, duration, signal))
+          selected.map(async (source) => {
+            const url = reviewKey(source)
+            const track = cache.current.get(url) ?? (await player.open(source, duration, signal))
             signal.throwIfAborted()
             cache.current.set(url, track)
             return track
@@ -221,7 +221,10 @@ function ReviewPlayer({ player }: { player: Audition }) {
         let from = player.offset
         let first = true
         while (from < stop) {
-          const next = from + (first ? startSeconds : 4)
+          const next =
+            typeof selected[0] === 'string'
+              ? from + (first ? startSeconds : 4)
+              : sectionEnd(from, stop)
           const until = stop - next < 0.001 ? stop : next
           const wait = until - player.position() - bufferSeconds
           if (wait > 0) {

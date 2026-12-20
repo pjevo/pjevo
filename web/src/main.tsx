@@ -1,5 +1,6 @@
 // Migrate before importing any module that reads preferences at startup.
 import './migrateStorage'
+import { prepareOpus } from './opusDecoder'
 import {
   initLanguage,
   languages,
@@ -1886,6 +1887,7 @@ function StartupError({ error }: { error: unknown }) {
 export function mount(layout?: LibraryLayout) {
   if (!layout) initLanguage()
   const root = createRoot(document.getElementById('root')!)
+  if (!layout) void prepareOpus()
   bootstrap()
     .then(() => root.render(<App layout={layout} />))
     .catch((error) => root.render(<StartupError error={error} />))

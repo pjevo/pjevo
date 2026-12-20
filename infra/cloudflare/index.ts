@@ -55,13 +55,16 @@ async function staticAsset(req: Request, env: Env, remote?: string) {
   const asset = await env.ASSETS.fetch(req)
   const response = new Response(asset.body, asset)
   const extra = remote ? " " + remote : ""
+  // Only the dedicated decoder worker may compile its bundled WebAssembly.
+  const decoder = /^\/assets\/opusWorker-[\w-]+\.js$/.test(new URL(req.url).pathname)
+    && /^(text|application)\/javascript\b/i.test(response.headers.get("Content-Type") ?? "")
   response.headers.set("X-Content-Type-Options", "nosniff")
   response.headers.set("X-Frame-Options", "DENY")
   response.headers.set("Referrer-Policy", "no-referrer")
   response.headers.set(
     "Content-Security-Policy",
     [
-      "default-src 'self'",
+      "default-src 'self'" + (decoder ? "; script-src 'self' 'wasm-unsafe-eval'" : ""),
       "style-src 'self' 'unsafe-inline'",
       "font-src 'self' data:",
       "img-src 'self' data:" + extra,
