@@ -105,6 +105,7 @@ import Queue from './Queue'
 import { useUpNext, type Action } from './useUpNext'
 import { useParty } from './useParty'
 import PartyControls from './PartyControls'
+import { TvApproval } from './TvPairing'
 import { reasonLabels, repairTitles, type Repair } from './Feedback'
 
 const tabs = [
@@ -1830,6 +1831,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         </button>
       )}
       {player()}
+      {party.pairing && <TvApproval key={party.pairing.pairId} party={party} />}
       {loaded && !dockQueue && dialog}
       {toast && !expanded && modal?.type !== 'queue' && (
         <div role="status" className="toast">

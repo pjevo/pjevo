@@ -280,3 +280,83 @@
   margin: 8px auto 0;
   font-variant-numeric: tabular-nums;
 }
+.party-panel .party-tv-launch {
+  margin-top: 16px;
+}
+.party-panel[data-tv] {
+  width: min(94vw, 460px);
+}
+.party-panel[data-tv] #party-heading {
+  outline: none;
+}
+.party-tv-body {
+  display: grid;
+  align-items: center;
+  gap: 20px;
+}
+.party-tv-code {
+  display: block;
+  width: min(100%, 34dvh, 300px);
+  height: auto;
+  aspect-ratio: 1;
+  justify-self: center;
+  border-radius: 16px;
+}
+.party-tv-loading {
+  display: grid;
+  place-items: center;
+  background: #101113;
+  color: var(--muted);
+}
+.party-panel .party-tv-body h3 {
+  margin: 0;
+  padding: 0;
+  border: none;
+  font-size: 21px;
+}
+.party-panel .party-tv-body small,
+.party-panel .party-tv-match {
+  color: var(--accent);
+  font-weight: 700;
+}
+.party-panel .party-tv-body .btn:last-child {
+  margin-top: 20px;
+}
+.cp-stage .party-tv-sound {
+  position: absolute;
+  z-index: 8;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  box-shadow: 0 0 36px 12px #0008;
+  white-space: nowrap;
+  font-size: clamp(18px, 2vw, 34px);
+}
+@media (min-width: 760px) {
+  .party-panel[data-tv] {
+    width: min(88vw, 132dvh, 1360px);
+  }
+  .party-panel[data-tv] .inside {
+    padding: clamp(26px, 2.5vw, 56px);
+  }
+  .party-panel[data-tv] h2 {
+    font-size: clamp(24px, 2vw, 44px);
+  }
+  .party-tv-body {
+    grid-template-columns: min(37vw, 54dvh, 610px) 1fr;
+    gap: clamp(26px, 3.2vw, 72px);
+  }
+  .party-tv-code {
+    width: 100%;
+  }
+  .party-panel .party-tv-body h3 {
+    font-size: clamp(26px, 2.5vw, 54px);
+    line-height: 1.15;
+  }
+  .party-panel .party-tv-body :is(p, small, .btn) {
+    font-size: clamp(16px, 1.4vw, 32px);
+  }
+  .party-panel .party-tv-body .btn {
+    min-height: clamp(52px, 4vw, 88px);
+  }
+}

@@ -22,11 +22,15 @@ import Fader from './Fader'
 import { plural, t, useLanguage } from './i18n.ts'
 import { maxPartyAdvanceMs } from './party'
 import type { Party } from './useParty'
+import { TvCode } from './TvPairing'
 import './PartyControls.css'
+
+const smartTv = /smart[- ]?tv|tizen|webos|web0s|hbbtv|android tv|appletv|googletv/i.test(navigator.userAgent)
+let tvLaunch = smartTv && location.pathname === '/' && !location.hash
 
 function defaultName() {
   const agent = navigator.userAgent
-  if (/smart[- ]?tv|tizen|webos|web0s|hbbtv|android tv|appletv|googletv/i.test(agent)) return t('TV')
+  if (smartTv) return t('TV')
   if (/ipad|tablet|android(?!.*mobile)/i.test(agent) || (/macintosh/i.test(agent) && navigator.maxTouchPoints > 1))
     return t('Tablet')
   return t(/mobile|iphone/i.test(agent) ? 'Phone' : 'Computer')
@@ -215,6 +219,7 @@ function PartyControls({ party }: { party: Party }) {
   useLanguage()
   const { room, self, offline, error, connecting, restoring } = party
   const [invite, setInvite] = useState<string>()
+  const [tv, setTv] = useState(false)
   const [open, setOpen] = useState(false)
   const [ending, setEnding] = useState(false)
   const confirming = ending && room?.isHost
@@ -233,10 +238,16 @@ function PartyControls({ party }: { party: Party }) {
 
   useEffect(() => {
     setEnding(false)
+    const launch = tvLaunch
+    tvLaunch = false
     // Keep the invitation on screen for the creator. Guests see the song.
     if (room) {
-      if (self !== room.main) close()
+      if (tv || self !== room.main) close()
       return
+    }
+    if (/^\/tv\/?$/.test(location.pathname) || (launch && !restoring && !party.pairing)) {
+      setTv(true)
+      setOpen(true)
     }
     // Keep the code in the URL fragment until the form takes over. The
     // confirmation gesture also enables audio on mobile and TV browsers.
@@ -246,6 +257,7 @@ function PartyControls({ party }: { party: Party }) {
       if (!join && !link) return
       const code = link ? inviteCode(location.hash) : ''
       history.replaceState(history.state, '', join ? '/' : location.pathname + location.search)
+      setTv(false)
       setInvite(code)
       setOpen(true)
     }
@@ -258,15 +270,18 @@ function PartyControls({ party }: { party: Party }) {
     if (!open) return
     const panel = dialog.current!
     panel.showModal()
-    if (invite !== undefined)
+    if (tv) panel.querySelector<HTMLElement>('#party-heading')?.focus()
+    else if (invite !== undefined)
       panel.querySelector<HTMLElement>(invite ? '.party-join button' : 'input.party-code')?.focus()
     return () => panel.close()
-  }, [open, invite])
+  }, [open, invite, tv])
 
   function close() {
+    if (tv && /^\/tv\/?$/.test(location.pathname)) history.replaceState(history.state, '', '/')
     if (!room) party.clearError()
     setOpen(false)
     setInvite(undefined)
+    setTv(false)
     setEnding(false)
   }
 
@@ -320,7 +335,8 @@ function PartyControls({ party }: { party: Party }) {
         <dialog
           ref={dialog}
           className="modal party-panel"
-          data-join={invite !== undefined && !room || undefined}
+          data-join={invite !== undefined && !room && !tv || undefined}
+          data-tv={tv && !room || undefined}
           aria-labelledby="party-heading"
           aria-describedby={confirming ? 'party-end-note' : undefined}
           onCancel={(event) => {
@@ -335,11 +351,11 @@ function PartyControls({ party }: { party: Party }) {
         >
           <div className="inside">
             <div className="between">
-              <h2 id="party-heading">
+              <h2 id="party-heading" tabIndex={tv ? -1 : undefined}>
                 {connecting || restoring
                   ? <LoaderCircle aria-hidden="true" className="spin" />
-                  : <PartyPopper aria-hidden="true" />}
-                {t(confirming ? 'End party?' : invite !== undefined && !room ? 'Join party' : 'Party')}
+                  : tv ? <Tv aria-hidden="true" /> : <PartyPopper aria-hidden="true" />}
+                {t(tv ? 'Pair this TV' : confirming ? 'End party?' : invite !== undefined && !room ? 'Join party' : 'Party')}
               </h2>
               <button type="button" className="icon" aria-label={t('Close dialog')} onClick={close}>
                 <X />
@@ -365,7 +381,28 @@ function PartyControls({ party }: { party: Party }) {
                 </div>
               </>
             )}
-            {showControls && (room ? <Invite code={room.code} /> : <Entry key={invite} party={party} invite={invite} />)}
+            {showControls && (room ? <Invite code={room.code} /> : tv ? (
+              <TvCode party={party} manual={() => {
+                party.clearError()
+                if (/^\/tv\/?$/.test(location.pathname)) history.replaceState(history.state, '', '/')
+                setTv(false)
+                setInvite('')
+              }} />
+            ) : (
+              <>
+                <Entry key={invite} party={party} invite={invite} />
+                {!invite && (
+                  <button type="button" className="btn full party-tv-launch" disabled={connecting}
+                    onClick={() => {
+                      party.clearError()
+                      setTv(true)
+                    }}
+                  >
+                    <Tv aria-hidden="true" /> {t('Pair this TV')}
+                  </button>
+                )}
+              </>
+            ))}
             {showControls && local && (
               <p className="party-local">
                 {t('This address only works on this device. To connect a phone or TV, open Pjevo at an address both devices can reach.')}

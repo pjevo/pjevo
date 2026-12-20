@@ -37,9 +37,13 @@ The server listens on the loopback interface. Keep it private, as anyone with lo
 Open the same Pjevo library on both devices. Use [Pjevo](https://pjevo.com) or a shared HTTPS installation for separate devices. A `localhost` or `127.0.0.1` address only works on the computer running Pjevo.
 
 1. Choose **Party** at the top of the library or player. Name the device, then select **Start a party**. The first device keeps playing and brings its current **Up next** list.
-2. On a TV, open [pjevo.com/join](https://pjevo.com/join) and enter the eight-character code. You can also scan the QR code, open the copied link or use **Party** → **Join**. Choose **Join party** to confirm. Joining works without signing in, even with zero credits. Up to 12 devices can join, change the queue, control playback and choose the main stage.
-3. Open the device list at the top and choose **Make main** beside the TV. The stage mix and volume move to the TV at the current song position. The phone stays connected as a controller.
+2. Open [pjevo.com/tv](https://pjevo.com/tv) on the TV or choose **Party → Pair this TV**. Recognized smart TVs show the QR code automatically when opening Pjevo without an active party.
+3. Scan the TV screen with your phone’s camera. Check the four matching characters on both screens and tap **Make TV the main stage** on your phone. The TV takes over the current song once its audio is ready. If prompted, select **Enable TV sound** with the remote. You can return to the original phone tab or select **Open party controls**.
 4. To hear just the lead on your phone, connect headphones and choose **Mix → This device**. Tap the microphone beside **Lead vocals**. Turn **Personal sound** off to silence the phone. Choose **Main stage** to change the TV’s mix and volume independently.
+
+The TV’s QR code expires after three minutes and works once. If the camera opens a browser outside your party, enter the party invite code on the phone first. The TV never needs a login or credits.
+
+To join as a regular device, scan the QR code on a party member’s screen, open their copied link or enter the eight-character code at [pjevo.com/join](https://pjevo.com/join). Choose **Join party** to confirm. Up to 12 devices can join, change the queue, control playback and choose **Make main** beside a device to move the stage.
 
 The main stage plays continuously on its own audio clock. Other devices stream their own mixes and follow the stage. They adjust gradually for small clock differences and can catch up automatically after sleep or a connection interruption. If a TV or Bluetooth device has a fixed delay the browser cannot measure, use **Party → Sound timing on this device** once and move the slower speaker toward **Earlier**. You can adjust the sound by up to 1.5 seconds in either direction. The browser remembers that adjustment across songs. Microphones and speaker selection stay local.
 

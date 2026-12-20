@@ -2098,6 +2098,13 @@ export default function Player(props: PlayerProps) {
       document.removeEventListener('visibilitychange', align)
     }
   }, [track?.revision, playing, room?.code, room?.main])
+  // A paired TV starts as a silent follower. Hand over only once its
+  // sources are actually scheduled, or immediately for an idle stage.
+  useEffect(() => {
+    if (!party.takingStage || !track) return
+    if (!track.playing || (playing && id === track.song && engine.running && engine.ctx?.state === 'running'))
+      party.stageReady()
+  }, [party.takingStage, track?.revision, playing, id])
   // Reloads may restore the party before autoplay is allowed. Keep lyrics
   // and progress following the live stage while waiting for a local gesture.
   useEffect(() => {
@@ -2935,6 +2942,12 @@ export default function Player(props: PlayerProps) {
       ref={area}
     >
       <AmbientCover src={props.theme.background} />
+      {track?.playing && !playing && warning === 'Press play to start audio.' &&
+        (party.takingStage || (main && room.devices.some((d) => d.id === party.self && d.name === t('TV')))) && (
+        <button type="button" className="btn primary party-tv-sound" autoFocus onClick={toggle}>
+          <Play fill="currentColor" /> {t('Enable TV sound')}
+        </button>
+      )}
       <div className="cp-top">
         <div className="cp-track">
           <button

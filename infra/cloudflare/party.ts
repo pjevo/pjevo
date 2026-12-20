@@ -37,9 +37,17 @@ type Room = {
   performance: string
   members: Map<string, Device>
 }
+type TvPair = {
+  receiver: string
+  session: string
+  user: string
+  expires: number
+  room?: Room
+}
 
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const code = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (v) => alphabet[v % 32]).join("")
+const secret = () => hex(crypto.getRandomValues(new Uint8Array(16)).buffer)
 const idle = 30_000, roomTimeout = 120_000
 const fresh = (d: Device) => !d.dormant && d.seen > Date.now() - idle && d.expires > Date.now()
 const online = (room: Room) => Array.from(room.members.values()).filter(fresh)
@@ -47,6 +55,15 @@ const online = (room: Room) => Array.from(room.members.values()).filter(fresh)
 function hosted(room: Room) {
   for (const device of room.members.values()) if (device.user === room.host && device.expires > Date.now()) return true
   return false
+}
+function liveRoom(room: Room, now: number) {
+  return hosted(room) && Array.from(room.members.values()).some((d) => d.expires > now && d.seen > now - roomTimeout)
+}
+function checkSeat(room: Room, user: string) {
+  // Keep a seat for the paying account to return and end the party.
+  const active = online(room)
+  const hasHost = user === room.host || active.some((d) => d.user === room.host)
+  check(active.length < (hasHost ? 12 : 11), "Party full", 409)
 }
 const within = (value: number, max: number) => Number.isFinite(value) && value >= 0 && value <= max
 
@@ -88,6 +105,7 @@ function reply(
 // Invite codes, device secrets and the device roster do not survive a restart.
 export class Parties {
   private rooms = new Map<string, Room>()
+  private pairs = new Map<string, TvPair>()
   private sweep?: ReturnType<typeof setTimeout>
   private devices = new Map<string, { room: Room; device: Device }>()
   // Media requests carry only a ticket. This index locates the host's play,
@@ -144,6 +162,8 @@ export class Parties {
       (generation === undefined || room.track.generation === generation)
   }
   disconnect(user: string, session?: string) {
+    for (const [key, pair] of this.pairs)
+      if (pair.user === user && (session === undefined || pair.session === session)) this.pairs.delete(key)
     for (const room of this.rooms.values()) {
       for (const [token, device] of room.members) {
         if (device.user === user && (session === undefined || device.session === session))
@@ -164,7 +184,8 @@ export class Parties {
     for (const member of room.members.values()) this.retire(member)
     room.members.clear()
     this.rooms.delete(room.code)
-    if (!this.rooms.size) {
+    for (const [key, pair] of this.pairs) if (pair.room === room) this.pairs.delete(key)
+    if (!this.rooms.size && !this.pairs.size) {
       clearTimeout(this.sweep)
       this.sweep = undefined
     }
@@ -179,8 +200,7 @@ export class Parties {
   private prune(room: Room) {
     if (!room.members.size) return
     const now = Date.now()
-    if (!hosted(room) || !Array.from(room.members.values()).some((d) => d.expires > now && d.seen > now - roomTimeout))
-      return this.close(room)
+    if (!liveRoom(room, now)) return this.close(room)
     let updated = false
     for (const [token, device] of room.members) {
       if (device.expires <= now) room.members.delete(token)
@@ -204,21 +224,54 @@ export class Parties {
   // No watches may be running during a refresh. Keep the reconnect window
   // alive and retire idle media tickets even if nobody sends another request.
   private scheduleSweep() {
-    if (this.sweep || !this.rooms.size) return
+    if (this.sweep || (!this.rooms.size && !this.pairs.size)) return
     this.sweep = setTimeout(() => {
       this.sweep = undefined
       try {
+        this.prunePairs(Date.now())
         for (const room of this.rooms.values()) this.prune(room)
       } finally {
         this.scheduleSweep()
       }
     }, idle)
   }
+  private prunePairs(now: number) {
+    for (const [key, pair] of this.pairs) if (pair.expires <= now) this.pairs.delete(key)
+  }
+  // Only the public pair ID goes into the QR. Pairing hands the invite code
+  // to the original TV session. Joining and changing speakers stay separate.
+  private pairTv(a: Actor, p: Doc) {
+    const now = Date.now()
+    if (p.action === "tvStart") {
+      this.prunePairs(now)
+      check(this.pairs.size < 256, "Too many TV requests", 429)
+      let pairId = secret(), receiver = secret()
+      while (this.pairs.has(pairId)) pairId = secret()
+      while (receiver === pairId) receiver = secret()
+      const expires = Math.min(now + 180_000, a.session.expires)
+      this.pairs.set(pairId, { receiver, session: a.session.id, user: a.user.id, expires })
+      this.scheduleSweep()
+      return ok({ pairId, receiver, now, expires })
+    }
+    const pair = this.pairs.get(p.pairId)
+    check(pair && pair.expires > now && (!pair.room || liveRoom(pair.room, now)), "TV unavailable", 404)
+    if (p.action === "tvPair") {
+      const room = this.rooms.get(p.code)
+      check(!pair.room && room && liveRoom(room, now), "TV unavailable", 404)
+      this.member(room, a, p.token, true)
+      checkSeat(room, pair.user)
+      pair.room = room
+      return ok({ ok: true })
+    }
+    check(pair.session === a.session.id && pair.user === a.user.id && pair.receiver === p.receiver, "TV unavailable", 404)
+    if (p.action === "tvCancel") {
+      this.pairs.delete(p.pairId)
+      return ok({ ok: true })
+    }
+    return ok({ now, code: pair.room?.code })
+  }
   private activate(room: Room, token: string, device: Device, now: number) {
-    // Keep a seat for the paying account to return and end the party.
-    const active = online(room)
-    const hasHost = device.user === room.host || active.some((d) => d.user === room.host)
-    check(active.length < (hasHost ? 12 : 11), "Party full", 409)
+    checkSeat(room, device.user)
     device.seen = now
     delete device.dormant
     room.members.set(token, device)
@@ -233,7 +286,7 @@ export class Parties {
   private enter(a: Actor, p: Doc, room?: Room) {
     const name = typeof p.name === "string" ? p.name.trim() : ""
     check(name && Array.from(name).length <= 40 && !/\p{Cc}/u.test(name))
-    const token = hex(crypto.getRandomValues(new Uint8Array(16)).buffer)
+    const token = secret()
     const device: Device = {
       id: id(), name, user: a.user.id, session: a.session.id, expires: a.session.expires, seen: Date.now(),
     }
@@ -266,13 +319,14 @@ export class Parties {
   }
   async handle(a: Actor, p: Doc, req: Request) {
     if (p.action === "clock") return ok({ now: Date.now() })
-    if (p.action === "create" || p.action === "join") {
+    if (["create", "join", "tvStart", "tvPair"].includes(p.action)) {
       const bucket = "party:" + p.action + ":"
-      this.db.throttle(bucket + a.user.id, p.action === "create" ? 10 : 30)
+      this.db.throttle(bucket + a.user.id, p.action === "create" || p.action === "tvStart" ? 10 : 30)
       const peer = req.headers.get("X-Pjevo-Client-IP")
       if (peer) this.db.throttle(bucket + peer, 90)
       if (p.action === "create") return this.enter(a, p)
     }
+    if (["tvStart", "tvPair", "tvStatus", "tvCancel"].includes(p.action)) return this.pairTv(a, p)
     const room = this.rooms.get(p.code)
     check(room, "Party unavailable", 404)
     this.prune(room)

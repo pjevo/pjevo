@@ -417,15 +417,35 @@ try {
   assert.deepEqual((await account(phone)).ledger, phoneBefore.ledger)
   await leave(tv)
   await disconnected(phone)
+  await mirror.context().close()
+  await phone.context().close()
 
-  // Reload the host, then close its only tab for longer than the ordinary
-  // idle timeout. The TV must keep the stage, the clock and the same charge.
   const reply = async (page, action) => {
     const response = await page.waitForResponse((r) =>
       r.url().endsWith('/api/party') && r.request().postDataJSON().action === action)
     assert.equal(response.status(), 200)
     return response.json()
   }
+  const partyRequests = (page) => {
+    const calls = []
+    page.on('request', (req) => {
+      if (req.url().endsWith('/api/party')) calls.push(req.postDataJSON())
+    })
+    return calls
+  }
+  // The standard menu can also display and cancel a TV pairing code.
+  await disconnected(tv)
+  await menu(tv)
+  const pairButton = button(tv, 'Pair this TV')
+  if (!(await pairButton.isVisible())) await tab(tv, 'Join').click()
+  const [cancelled] = await Promise.all([reply(tv, 'tvStart'), pairButton.click()])
+  const qr = tv.locator('.party-tv-code title')
+  assert.equal(await qr.textContent(), 'Scan to pair this TV')
+  await Promise.all([reply(tv, 'tvCancel'), button(tv, 'Close dialog').click()])
+  await tv.locator('.party-tv-code').waitFor({ state: 'detached' })
+
+  // Reverse pairing starts with the TV. The phone's scanner opens a new
+  // tab, which can approve the TV without taking over the original player.
   const mobile = await devices({ width: 390, height: 844 })
   const context = mobile.context()
   await mobile.goto(base + '/sing/' + ids[0] + '?panel=mixer')
@@ -435,16 +455,78 @@ try {
   await mobile.getByLabel('Device name').fill('My phone')
   const [created] = await Promise.all([reply(mobile, 'create'), button(mobile, 'Start a party').click()])
   await button(mobile, 'Done').click()
-  await tv.goto(base + '/#party=' + created.room.code)
-  await tv.getByLabel('Device name').fill('TV')
-  const [joined] = await Promise.all([reply(tv, 'join'), button(tv, 'Join party').click()])
-  await button(tv, 'Pause').waitFor()
-  await menu(mobile)
-  await button(mobile, 'Make TV the main stage').click()
-  await button(mobile, 'Done').click()
-  await tv.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+  const beforeScan = await cuts(mobile)
+  const tvCalls = partyRequests(tv)
+  const [pairing] = await Promise.all([reply(tv, 'tvStart'), tv.goto(base + '/tv')])
+  assert.ok(pairing.pairId && pairing.receiver && pairing.pairId !== cancelled.pairId)
+  assert.equal(await qr.textContent(), 'Scan to pair this TV')
+  await tv.keyboard.press('ArrowRight')
+  const scanUrl = base + '/#tv=' + pairing.pairId
+  const stranger = await devices({ width: 390, height: 844 })
+  const strangerCalls = partyRequests(stranger)
+  await stranger.goto(scanUrl)
+  await stranger.getByText('Join your party on this phone first.', { exact: true }).waitFor()
+  assert.equal(strangerCalls.some((c) => c.action === 'tvPair'), false)
+  await stranger.context().close()
+
+  const scanner = await openTab(context)
+  const scans = partyRequests(scanner)
+  await scanner.goto(scanUrl)
+  const approve = button(scanner, 'Make TV the main stage')
+  await approve.waitFor()
+  assert.equal(scans.some((c) => ['join', 'resume', 'watch', 'tvPair'].includes(c.action)), false)
+  assert.equal(await cuts(mobile), beforeScan)
+  // Observe the speaker graph synchronously at the point the TV claims
+  // the stage. A network response alone does not mean sound is ready.
+  await tv.evaluate(() => {
+    const send = window.fetch
+    window.fetch = function (url, options) {
+      if (url === '/api/party' && JSON.parse(options.body).action === 'main') {
+        window.readyAtTransfer = window.starts.length > 0 && window.ctx.state === 'running'
+        window.fetch = send
+      }
+      return send.call(this, url, options)
+    }
+  })
+  const [joined, stage] = await Promise.all([
+    reply(tv, 'join'), reply(tv, 'main'), reply(scanner, 'tvPair'), approve.click(),
+  ])
+  assert.ok(tvCalls.some((c) => c.action === 'tvStatus' &&
+    c.pairId === pairing.pairId && c.receiver === pairing.receiver))
+  assert.equal(await tv.evaluate(() => window.readyAtTransfer), true)
+  assert.equal(joined.room.main, created.self)
+  assert.equal(stage.room.main, joined.self)
+  assert.equal(stage.room.code, created.room.code)
+  assert.equal(stage.room.track.song, ids[0])
+  assert.deepEqual(stage.room.devices.map((d) => d.name).sort(), ['My phone', 'TV'])
+  assert.equal(scans.filter((c) => c.action === 'tvPair').length, 1)
+  const claim = scans.find((c) => c.action === 'tvPair')
+  assert.equal(claim.pairId, pairing.pairId)
+  assert.ok(claim.code === created.room.code && claim.token === created.token)
+  await scanner.close()
+  await mobile.bringToFront()
+  for (const p of [mobile, tv]) {
+    await p.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+    await button(p, 'Pause').waitFor()
+  }
+  assert.equal(await cuts(mobile), beforeScan, 'scanning must not stop the original phone player')
+  const owner = await account(mobile)
+  assert.equal(owner.ledger.filter((e) => e.reason === 'play reserved').length, 1)
+  assert.deepEqual((await account(tv)).ledger, tvBefore.ledger)
+  const replay = await mobile.request.post(base + '/api/party', {
+    headers: { 'X-Pjevo-Account': owner.id }, data: claim,
+  })
+  assert.ok([404, 409].includes(replay.status()), 'an approved pairing link is single use')
+  await button(mobile, 'Main stage').click()
+  await fader(mobile, 'Stage volume').fill('62')
+  await tv.locator('#cp-fader-stage[value="62"]').waitFor()
+  await button(mobile, 'This device').click()
   await button(mobile, 'Solo lead vocals').click()
   await mobile.getByRole('switch', { name: 'Personal sound', checked: true }).waitFor()
+  console.log('TV pairing, cancellation, single-use approval and control from the original phone passed')
+
+  // Reload the host, then close its only tab for longer than the ordinary
+  // idle timeout. The TV must keep the stage, the clock and the same charge.
   // Reloading the guest stage also reclaims its existing identity. Some
   // browsers require a new gesture to enable this tab's speakers.
   const [refreshed] = await Promise.all([reply(tv, 'resume'), tv.reload()])
@@ -529,9 +611,13 @@ try {
   await guest.locator('.party-trigger[aria-label*="2 devices"]').waitFor()
   await Promise.all([reply(guest, 'leave'), leave(guest)])
   await disconnected(guest)
+  await guest.context().close()
+  await tv.bringToFront()
   assert.equal(await cuts(tv), beforeReload, 'waking a suspended follower must not restart TV audio')
   await tv.mouse.move(150, 100)
-  await seek(tv, duration - 1.5)
+  const [sought] = await Promise.all([reply(tv, 'transport'), seek(tv, duration - 1.5)])
+  assert.equal(sought.room.track.playing, true)
+  assert.equal(sought.room.track.position, duration - 1.5)
   await tv.waitForURL((url) => ids.slice(1).some((id) => url.pathname === '/sing/' + id))
   await button(tv, 'Pause').waitFor()
   const nextId = new URL(tv.url()).pathname.split('/').at(-1)
@@ -548,6 +634,49 @@ try {
   await staysDisconnected(reopened)
   assert.equal((await account(context)).balance.reserved, 0)
   console.log('Host reload, 33-second absence, TV auto-advance, automatic return and explicit end passed')
+
+  // The camera opened in a browser with no membership. Entering the
+  // invite on that phone joins it, but the TV still needs approval.
+  await reopened.goto(base + '/sing/' + ids[0])
+  await button(reopened, 'Play').waitFor()
+  await menu(reopened)
+  const [paused] = await Promise.all([reply(reopened, 'create'), button(reopened, 'Start a party').click()])
+  await button(reopened, 'Done').click()
+  const [idleTv] = await Promise.all([reply(tv, 'tvStart'), tv.goto(base + '/tv')])
+  assert.equal(await qr.textContent(), 'Scan to pair this TV')
+  await tv.keyboard.press('ArrowRight')
+  const newPhone = await devices({ width: 390, height: 844 })
+  const commands = partyRequests(newPhone)
+  await newPhone.goto(base + '/#tv=' + idleTv.pairId)
+  await newPhone.getByLabel('Invite code').fill(paused.room.code)
+  const phoneLedger = (await account(newPhone)).ledger
+  const [member] = await Promise.all([reply(newPhone, 'join'), button(newPhone, 'Join party').click()])
+  assert.equal(member.room.main, paused.self)
+  const confirm = button(newPhone, 'Make TV the main stage')
+  await confirm.waitFor()
+  assert.equal((await reply(tv, 'tvStatus')).code, undefined)
+  assert.equal(commands.some((c) => c.action === 'tvPair'), false)
+  const [idleStage] = await Promise.all([reply(tv, 'main'), reply(newPhone, 'tvPair'), confirm.click()])
+  assert.equal(idleStage.room.main, idleStage.self)
+  assert.equal(idleStage.room.track.playing, false)
+  assert.equal(idleStage.room.devices.length, 3)
+  await button(newPhone, 'Open party controls').click()
+  for (const p of [reopened, newPhone, tv]) {
+    await p.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+    assert.equal(await p.evaluate(() => window.starts.length), 0)
+    assert.equal((await account(p)).balance.reserved, 0)
+  }
+  await button(newPhone, 'Play').click()
+  for (const p of [reopened, newPhone, tv]) await button(p, 'Pause').waitFor()
+  assert.ok(await tv.evaluate(() => window.starts.length && window.ctx.state === 'running'))
+  assert.equal((await account(reopened)).balance.reserved, 1)
+  assert.deepEqual((await account(newPhone)).ledger, phoneLedger)
+  assert.deepEqual((await account(tv)).ledger, tvBefore.ledger)
+  await leave(tv)
+  await disconnected(tv)
+  await leave(reopened)
+  await disconnected(newPhone)
+  console.log('Fresh phone invite, explicit TV pairing while paused and remote playback passed')
   assert.deepEqual(errors, [])
   console.log('Anonymous TV, starter-only credits, handoff, solo, remote mix, transport, queue and leave passed')
 } finally {

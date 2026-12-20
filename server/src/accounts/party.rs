@@ -31,6 +31,13 @@ type Mix = [f64; 4];
 )]
 enum Action {
     Clock,
+    TvStart,
+    TvPair {
+        #[serde(default)]
+        pair_id: String,
+    },
+    TvStatus(Receiver),
+    TvCancel(Receiver),
     Create {
         name: String,
         queue: Vec<String>,
@@ -78,6 +85,15 @@ enum Action {
         playing: bool,
         position: f64,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Receiver {
+    #[serde(default)]
+    pair_id: String,
+    #[serde(default)]
+    receiver: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -145,6 +161,122 @@ fn ready(c: &Connection, song: &str) -> Result<()> {
     )
 }
 
+// Keep one seat for the sponsor. Refreshing a connected device reuses its
+// seat, while a TV invitation checks capacity without reserving a seat.
+fn check_capacity(
+    c: &Connection,
+    code: &str,
+    host: &str,
+    owner: &str,
+    device: &str,
+    at: i64,
+) -> Result<()> {
+    let (live, guests): (u32, u32) = c.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE s.owner!=?)
+         FROM party_devices d LEFT JOIN sessions s ON s.id=d.session
+         WHERE d.code=? AND d.active=1 AND d.id!=? AND d.touched>? AND (d.session='' OR s.expires>?)",
+        params![host, code, device, at - IDLE_MS, at],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if live >= 12 || (owner != host && guests >= 11) {
+        return Err(ApiError(StatusCode::CONFLICT, "Party is full".into()));
+    }
+    Ok(())
+}
+
+fn tv_start(c: &Connection, session: &str, at: i64) -> Result<Value> {
+    c.execute("DELETE FROM tv_pairings WHERE expires<=?", [at])?;
+    if c.prepare_cached("SELECT 1 FROM tv_pairings LIMIT 1 OFFSET 255")?
+        .exists([])?
+    {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many TV invitations".into(),
+        ));
+    }
+    let pair_id = uid();
+    let mut receiver = uid();
+    while receiver == pair_id {
+        receiver = uid();
+    }
+    let expires = at + 180_000;
+    c.execute(
+        "INSERT INTO tv_pairings(pair_id,receiver,session,expires) VALUES(?,?,?,?)",
+        params![pair_id, receiver, session, expires],
+    )?;
+    Ok(json!({"pairId":pair_id,"receiver":receiver,"now":at,"expires":expires}))
+}
+
+// A scan or poll must not update any room, even if a phone is sleeping.
+// Check the room's timeout and sponsorship without running the room sweep.
+fn tv_host(c: &Connection, code: &str, at: i64) -> Result<String> {
+    c.query_row(
+        "SELECT r.host FROM party_rooms r JOIN party_devices d USING(code)
+         LEFT JOIN sessions s ON s.id=d.session
+         WHERE r.code=? AND (d.session='' OR s.expires>?) GROUP BY r.code
+         HAVING max(d.touched)>? AND (r.host='' OR max(s.owner=r.host))",
+        params![code, at, at - ROOM_IDLE_MS],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(ApiError::not_found)
+}
+
+fn tv_pair(
+    c: &Connection,
+    p: &RequestBody,
+    pair_id: &str,
+    session: &str,
+    at: i64,
+) -> Result<Value> {
+    // The phone may have gone to sleep while its camera was open. Check its
+    // saved membership without reviving it or moving the stage. Only the TV
+    // can retrieve the invite and perform a normal join.
+    let tv_owner: String = c
+        .query_row(
+            "SELECT coalesce(s.owner,'') FROM party_devices d
+             JOIN tv_pairings t ON t.pair_id=?1 LEFT JOIN sessions s ON s.id=t.session
+             WHERE d.code=?2 AND d.token=?3 AND d.session=?4 AND t.code IS NULL
+             AND t.expires>?5 AND (t.session='' OR s.expires>?5)",
+            params![pair_id, p.code, p.token, session, at],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(ApiError::not_found)?;
+    let host = tv_host(c, &p.code, at)?;
+    check_capacity(c, &p.code, &host, &tv_owner, "", at)?;
+    c.execute(
+        "UPDATE tv_pairings SET code=? WHERE pair_id=?",
+        [&p.code, pair_id],
+    )?;
+    Ok(json!({"ok":true}))
+}
+
+impl Receiver {
+    fn status(&self, c: &Connection, session: &str, at: i64, cancel: bool) -> Result<Value> {
+        let sql = if cancel {
+            "DELETE FROM tv_pairings WHERE pair_id=? AND receiver=? AND session=? AND expires>? RETURNING code"
+        } else {
+            "SELECT code FROM tv_pairings WHERE pair_id=? AND receiver=? AND session=? AND expires>?"
+        };
+        let code: Option<String> = c
+            .prepare_cached(sql)?
+            .query_row(params![self.pair_id, self.receiver, session, at], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .ok_or_else(ApiError::not_found)?;
+        Ok(if cancel {
+            json!({"ok":true})
+        } else if let Some(code) = code {
+            tv_host(c, &code, at)?;
+            json!({"now":at,"code":code})
+        } else {
+            json!({"now":at})
+        })
+    }
+}
+
 pub(crate) async fn handle(
     State(app): State<App>,
     body: crate::Incoming<RequestBody>,
@@ -191,6 +323,29 @@ fn apply(app: &App, me: Option<&User>, p: &RequestBody, seen: i64) -> Result<Val
             40,
             60_000,
         )?;
+    }
+    if matches!(p.action, Action::TvStart | Action::TvPair { .. }) {
+        let (key, max) = if matches!(p.action, Action::TvStart) {
+            ("tvStart", 10)
+        } else {
+            ("tvPair", 30)
+        };
+        limit(
+            &c,
+            &format!("{key}:{}", me.map_or("local", |u| &u.id)),
+            max,
+            60_000,
+        )?;
+        if let Some(u) = me {
+            limit(&c, &format!("tv:ip:{}", u.ip), 90, 60_000)?;
+        }
+    }
+    match &p.action {
+        Action::TvStart => return tv_start(&c, session, at),
+        Action::TvPair { pair_id } => return tv_pair(&c, p, pair_id, session, at),
+        Action::TvStatus(tv) => return tv.status(&c, session, at, false),
+        Action::TvCancel(tv) => return tv.status(&c, session, at, true),
+        _ => {}
     }
     expire(app, &c, at)?;
     let tx = c.transaction()?;
@@ -276,6 +431,7 @@ pub(crate) async fn worker(app: App) {
 }
 
 pub(super) fn expire(app: &App, c: &Connection, at: i64) -> Result<()> {
+    c.execute("DELETE FROM tv_pairings WHERE expires<=?", [at])?;
     for (sql, cutoff) in [
         (
             "DELETE FROM party_devices WHERE session!='' AND NOT EXISTS(
@@ -392,18 +548,7 @@ fn update(
     let mut reply = json!({"self":device});
     let mut changed = true;
     if matches!(action, Action::Join { .. } | Action::Resume { .. }) {
-        // Keep one seat for the sponsor to return and end the party. A
-        // refresh from an active device reuses its own seat.
-        let (live, guests): (u32, u32) = c.query_row(
-            "SELECT count(*), count(*) FILTER (WHERE s.owner!=?)
-             FROM party_devices d LEFT JOIN sessions s ON s.id=d.session
-             WHERE d.code=? AND d.active=1 AND d.id!=?",
-            params![host, code, device],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if live >= 12 || (owner != host && guests >= 11) {
-            return Err(ApiError(StatusCode::CONFLICT, "Party is full".into()));
-        }
+        check_capacity(c, code, &host, owner, device, at)?;
     }
     match action {
         Action::Create { name, .. } | Action::Join { name } => {
@@ -541,7 +686,13 @@ fn update(
             room.track.revision += 1;
         }
         Action::Watch { .. } => changed = false,
-        Action::Clock | Action::Leave | Action::End => unreachable!(),
+        Action::Clock
+        | Action::Leave
+        | Action::End
+        | Action::TvStart
+        | Action::TvPair { .. }
+        | Action::TvStatus(_)
+        | Action::TvCancel(_) => unreachable!(),
     }
     if changed {
         revision += 1;

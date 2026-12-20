@@ -3,6 +3,12 @@
 CREATE TEMP TABLE party_rooms(
  code TEXT PRIMARY KEY, host TEXT NOT NULL, lease TEXT UNIQUE,
  revision INTEGER NOT NULL DEFAULT 0, main TEXT, body TEXT NOT NULL);
+-- The public QR carries only pair_id. Reading the invitation requires
+-- the private receiver secret and the session that displayed the QR.
+CREATE TEMP TABLE tv_pairings(
+ pair_id TEXT PRIMARY KEY, receiver TEXT NOT NULL, session TEXT NOT NULL,
+ expires INTEGER NOT NULL, code TEXT REFERENCES party_rooms ON DELETE CASCADE);
+CREATE INDEX temp.pairing_expiry ON tv_pairings(expires);
 CREATE TEMP TABLE party_devices(
  id TEXT PRIMARY KEY, code TEXT NOT NULL REFERENCES party_rooms ON DELETE CASCADE, session TEXT NOT NULL,
  token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, touched INTEGER NOT NULL,
@@ -32,6 +38,7 @@ CREATE TEMP TRIGGER expire_party_tickets AFTER UPDATE OF closed ON credit_reserv
 END;
 CREATE TEMP TRIGGER disconnect_party AFTER DELETE ON sessions BEGIN
  DELETE FROM party_devices WHERE session=OLD.id;
+ DELETE FROM tv_pairings WHERE session=OLD.id;
 END;
 -- A backgrounded tab loses its speaker and its media ticket, but keeps
 -- its private membership. A returning device never displaces a live main.

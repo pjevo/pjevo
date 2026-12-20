@@ -23,6 +23,28 @@ export default {
   Tablet: 'Tablet',
   Computer: 'Računalo',
   TV: 'TV',
+  'Pair this TV': 'Poveži ovaj TV',
+  'Scan to pair this TV': 'Skeniraj za povezivanje ovog TV-a',
+  'Scan with your phone': 'Skeniraj mobitelom',
+  'Use the camera on a phone in your party. Confirm on the phone to make this TV the main stage.':
+    'Skeniraj kamerom mobitela koji je već na zabavi. Na mobitelu potvrdi da ovaj TV želiš postaviti kao glavnu pozornicu.',
+  'Check that both screens show {code}.': 'Provjeri piše li na oba zaslona {code}.',
+  'New QR code': 'Novi QR kod',
+  'Enter invite code instead': 'Unesi pozivni kod',
+  'Enable TV sound': 'Uključi zvuk na TV-u',
+  'Join your party on this phone first.': 'Prvo se pridruži zabavi na ovom mobitelu.',
+  'Make TV the main stage': 'Postavi TV kao glavnu pozornicu',
+  'This TV will join your party and play the main mix. The host still covers playback.':
+    'Ovaj TV pridružit će se zabavi i reproducirati glavni miks. Domaćin i dalje plaća reprodukciju.',
+  'TV pairing approved': 'Povezivanje TV-a je potvrđeno',
+  'The TV will take over when its sound is ready. You can return to your original party tab.':
+    'TV će preuzeti reprodukciju kad zvuk bude spreman. Možeš se vratiti na izvornu karticu sa zabavom.',
+  'Open party controls': 'Otvori kontrole zabave',
+  'This QR code is no longer active. Get a new one on the TV.':
+    'Ovaj QR kod više nije aktivan. Zatraži novi na TV-u.',
+  'Could not pair the TV. Try again.': 'Povezivanje TV-a nije uspjelo. Pokušaj ponovno.',
+  'This party is full. Try again when a device leaves.':
+    'Zabava je puna. Pokušaj ponovno kad se neki uređaj odspoji.',
   'Invite code': 'Pozivni kod',
   'Invite codes never include I, O, 1 or 0. Check the code and try again.':
     'Pozivni kodovi ne sadrže slova I i O ni znamenke 1 i 0. Provjeri kod i pokušaj ponovno.',

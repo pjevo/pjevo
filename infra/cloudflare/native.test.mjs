@@ -221,6 +221,122 @@ function partyClock(...clients) {
   }
 }
 
+test("Party TV QR pairs once, discloses the invite only to the receiver and leaves audio untouched", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const phone = await browser(mf), tv = await browser(mf), other = await browser(mf)
+  const login = await register(phone)
+  await login(other)
+  const { song, start, media } = await partySong(mf, phone)
+  await json(mf.dispatchFetch(origin + "/api/party", {
+    method: "POST", headers: { Origin: origin }, body: JSON.stringify({ action: "tvStart" }),
+  }), 401)
+  const { pairId, receiver, now, expires } = await tv.send("party", { action: "tvStart" })
+  assert.match(pairId, /^[0-9a-f]{32}$/)
+  assert.match(receiver, /^[0-9a-f]{32}$/)
+  assert.notEqual(pairId, receiver)
+  assert.equal(expires - now, 180000)
+  const status = { action: "tvStatus", pairId, receiver }
+  const cancel = { ...status, action: "tvCancel" }
+  await tv.send("party", { ...status, receiver: undefined }, 404)
+  await tv.send("party", { ...cancel, receiver: pairId }, 404)
+  await phone.send("party", status, 404)
+  await phone.send("party", cancel, 404)
+  const play = start()
+  const balance = await phone.send("playback", play)
+  const { room, token } = await phone.send("party", {
+    action: "create", name: "Phone", song, playing: true, position: 2, queue: [song],
+    mix: [0, 100, 100, 100], volume: 0.75, playId: play.id,
+  })
+  const { code } = room
+  const pair = { action: "tvPair", code, token, pairId }
+  await other.send("party", pair, 404) // Different session on the same account.
+  await phone.send("party", { ...pair, token: pairId }, 404)
+  await phone.send("party", { ...pair, pairId: receiver }, 404)
+  assert.deepEqual(Object.keys(await tv.send("party", status)), ["now"])
+  assert.deepEqual(await phone.send("party", pair), { ok: true })
+  await phone.send("party", pair, 404)
+  await phone.send("party", status, 404)
+  for (let i = 0; i < 2; i++) {
+    const result = await tv.send("party", status)
+    assert.deepEqual(result, { now: result.now, code })
+  }
+  const before = await phone.send("party", { action: "watch", code, token, revision: 0 })
+  assert.deepEqual(before.room, room)
+  assert.deepEqual(await phone.send("account/balance"), balance)
+  await media(phone, play, 206)
+  await media(tv, play, 403)
+  const joined = await tv.send("party", { action: "join", code, name: "TV" })
+  assert.equal(joined.room.main, room.main)
+  const guest = { code, token: joined.token, generation: room.track.generation }
+  const stream = { ...start(), party: guest }
+  assert.deepEqual(await tv.send("playback", stream), tv.guest.balance)
+  await media(tv, stream, 206)
+  const stage = await tv.send("party", { ...guest, action: "main", device: joined.self })
+  assert.equal(stage.room.main, joined.self)
+  assert.deepEqual(stage.room.track, room.track)
+  assert.deepEqual(await phone.send("account/balance"), balance)
+  assert.deepEqual(await tv.send("party", cancel), { ok: true })
+  await tv.send("party", status, 404)
+  await tv.send("party", cancel, 404)
+  await media(tv, stream, 206)
+  await media(phone, play, 206)
+})
+
+test("Party TV pairing allows a sleeping phone but cannot revive rooms or expired and canceled requests", async (t) => {
+  const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
+  const phone = await browser(mf), tv = await browser(mf)
+  const at = partyClock(phone, tv)
+  at(0)
+  const create = {
+    action: "create", name: "Phone", song: null, playing: false, position: 0, queue: [],
+    mix: [0, 100, 100, 100], volume: 0.75,
+  }
+  const { room: { code }, token } = await phone.send("party", create)
+  async function begin() {
+    const { pairId, receiver } = await tv.send("party", { action: "tvStart" })
+    return { action: "tvStatus", pairId, receiver }
+  }
+  const pair = { action: "tvPair", code, token }
+  const canceled = await begin(), pending = await begin(), paired = await begin()
+  await tv.send("party", { ...canceled, action: "tvCancel" })
+  await phone.send("party", { ...pair, pairId: canceled.pairId }, 404)
+  at(31)
+  assert.deepEqual(await phone.send("party", { ...pair, pairId: paired.pairId }), { ok: true })
+  await phone.send("party", { action: "watch", code, token, revision: 0 }, 404)
+  at(119)
+  assert.equal((await tv.send("party", paired)).code, code)
+  at(120)
+  await tv.send("party", paired, 404)
+  await phone.send("party", { ...pair, pairId: pending.pairId }, 404)
+  const fresh = await phone.send("party", create)
+  at(179)
+  assert.deepEqual(Object.keys(await tv.send("party", pending)), ["now"])
+  at(180)
+  await tv.send("party", pending, 404)
+  const bind = { action: "tvPair", code: fresh.room.code, token: fresh.token }
+  await phone.send("party", { ...bind, pairId: pending.pairId }, 404)
+  const revoked = await begin()
+  await register(tv)
+  await tv.send("party", revoked, 404)
+  await phone.send("party", { ...bind, pairId: revoked.pairId }, 404)
+  const latest = await begin()
+  await phone.send("party", { ...bind, pairId: latest.pairId })
+  await phone.send("party", { ...bind, action: "end" })
+  await tv.send("party", latest, 404)
+  const interrupted = await begin()
+  await mf.reconfigure({ PJEVO_REVISION: "restart" })
+  await tv.send("party", interrupted, 404)
+})
+
+test("Party TV requests and pairing attempts are rate limited even when invalid", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const tv = await browser(mf)
+  for (let i = 0; i < 10; i++) await tv.send("party", { action: "tvStart" })
+  await tv.send("party", { action: "tvStart" }, 429)
+  for (let i = 0; i < 30; i++) await tv.send("party", { action: "tvPair" }, 404)
+  await tv.send("party", { action: "tvPair" }, 429)
+})
+
 test("Party resume retries still report a retired ticket when the first reply was lost", async (t) => {
   const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
   const host = await browser(mf)
@@ -365,6 +481,9 @@ test("Party reserves a host seat without displacing the TV and bounds dormant de
   for (let i = 0; i < 10; i++) peers.push(await join())
   const current = await tv.send("party", { ...watch, action: "resume" })
   assert.equal(current.room.devices.length, 11)
+  const { pairId, receiver } = await tv.send("party", { action: "tvStart" })
+  await host.send("party", { action: "tvPair", code, token, pairId }, 409)
+  assert.equal((await tv.send("party", { action: "tvStatus", pairId, receiver })).code, undefined)
   const watching = tv.send("party", { ...watch, revision: current.room.revision })
   await delay(50)
   await join(409)
@@ -376,6 +495,7 @@ test("Party reserves a host seat without displacing the TV and bounds dormant de
   assert.equal(restored.inactive, true)
   await join(409)
   await tv.send("party", { action: "leave", code, token: peers.pop().token })
+  assert.deepEqual(await host.send("party", { action: "tvPair", code, token, pairId }), { ok: true })
   assert.equal((await tv.send("party", restoreGuest)).room.devices.length, 12)
   for (const seconds of [61, 92]) {
     at(seconds)

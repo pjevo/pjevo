@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { getStore, saveStore } from './api'
-import { account, accountHeaders, handleStatus, refreshBalance } from './account'
+import { account, refreshBalance } from './account'
 import { activeTurn, adoptPartyTurn, finishTurn } from './creditPlay'
 import { t, type MessageKey } from './i18n'
 import { maxPartyAdvanceMs, PartyClock, queueEdit, type Mix, type Room } from './party'
 import { forgetParty, partyKey, rememberParty, savedParty, type Monitor, type SavedParty } from './partySession'
+import { partyRequest } from './partyRequest'
 import type { Action } from './useUpNext'
 
 type Player = {
@@ -28,6 +29,7 @@ type Session = {
   poll?: AbortController
   resuming?: boolean
   leaving?: boolean
+  takeStageFrom?: string
   clock: PartyClock
   stop: AbortController
   tail: Promise<void>
@@ -36,24 +38,10 @@ type Session = {
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function call<T = PartyReply>(body: Command, clock: PartyClock, signal?: AbortSignal): Promise<T> {
-  const start = performance.now()
-  const timeout = AbortSignal.timeout(body.action === 'watch' ? 14000 : 6000)
-  const response = await fetch('/api/party', {
-    method: 'POST',
-    headers: accountHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(body),
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    keepalive: body.action === 'leave' || body.action === 'end',
-  })
-  const end = performance.now()
-  if (!response.ok) {
-    if (response.status !== 402) handleStatus(response.status)
-    throw response.status
-  }
-  const data = await response.json()
-  if (body.action !== 'watch' && Number.isFinite(data.now)) clock.sample(start, end, data.now)
-  return data
+const call = partyRequest<PartyReply>
+
+function tvLink() {
+  return location.hash.startsWith('#tv=') ? location.hash.slice(4) : undefined
 }
 
 function grant(session: Session) {
@@ -68,9 +56,23 @@ export function useParty(
 ) {
   const player = useRef<Player | null>(null)
   const current = useRef<Session | null>(null)
+  // The phone's camera usually opens a new tab. Defer the ordinary tab
+  // takeover so scanning a TV never silences the phone's live performance.
+  const [pairId, setPairId] = useState(tvLink)
+  useEffect(() => {
+    function scan() {
+      const pair = tvLink()
+      if (pair === undefined) return
+      history.replaceState(history.state, '', location.pathname + location.search)
+      setPairId(pair)
+    }
+    scan()
+    window.addEventListener('hashchange', scan)
+    return () => window.removeEventListener('hashchange', scan)
+  }, [])
   // A new invitation takes precedence over a previously joined party.
   const [pending, setPending] = useState(() =>
-    location.hash.startsWith('#party=') || /^\/join\/?$/.test(location.pathname)
+    location.hash.startsWith('#party=') || /^\/(join|tv)\/?$/.test(location.pathname)
       ? undefined
       : savedParty(account()?.session ?? ''),
   )
@@ -100,6 +102,7 @@ export function useParty(
     // A clock observation doesn't change the mix. Keep gain ramps and
     // ongoing stem transitions untouched when processing a new snapshot.
     if (next.mix.every((value, i) => value === s.room.mix[i])) next.mix = s.room.mix
+    if (s.takeStageFrom !== next.main) s.takeStageFrom = undefined
     s.room = next
     setRoom(s.mix ? { ...next, ...s.mix } : next)
   }
@@ -154,7 +157,7 @@ export function useParty(
       s.resuming = resume
       const playId = activeTurn()
       try {
-        const result = await call<PartyReply | { unchanged: true }>(resume
+        const result = await partyRequest<PartyReply | { unchanged: true }>(resume
           ? { action: 'resume', ...grant(s), playId }
           : { action: 'watch', ...grant(s), revision: s.room.revision, compact: true },
           s.clock, signal,
@@ -210,7 +213,7 @@ export function useParty(
     return s
   }
   useEffect(() => {
-    if (!pending) return
+    if (!pending || pairId !== undefined) return
     const { code, token, monitor } = pending
     const controller = new AbortController()
     const { signal } = controller
@@ -239,14 +242,14 @@ export function useParty(
     }
     void restore()
     return () => controller.abort()
-  }, [pending])
+  }, [pending, pairId])
   function cancelRestore() {
     // Stopping a retry while offline cannot revoke membership. Keep the
     // credential so the host can still end the party on the next visit.
     setPending(undefined)
     setOffline(false)
   }
-  async function connect(name: string, code?: string) {
+  async function connect(name: string, code?: string, tv = false) {
     if (pending || connecting || current.current || !player.current) return
     setConnecting(true)
     setError(undefined)
@@ -257,6 +260,7 @@ export function useParty(
         ? { action: 'join', name, code }
         : { action: 'create', name, ...player.current.read(), queue: queue(), playId }, clock)
       const s = attach(result, clock)
+      if (tv && s.room.main !== s.self) s.takeStageFrom = s.room.main
       if (code) {
         player.current?.stop()
         void finishTurn(false)
@@ -266,6 +270,7 @@ export function useParty(
     } catch (e) {
       setError(e === 404 && code
         ? 'Check the invite code. The party may have ended.'
+        : e === 409 && code ? 'This party is full. Try again when a device leaves.'
         : e === 429 ? 'Too many attempts. Try again in a minute.'
         : 'Could not connect to the party. Try again.')
     } finally {
@@ -413,6 +418,7 @@ export function useParty(
     }, s.clock, s.stop.signal).then(({ room }) => publish(s, room)).catch(() => {})
   }
   const session = current.current
+  const membership = session?.saved ?? pending
   return {
     player, room, past, self: session?.self, performanceId, connecting, offline, advance,
     adjust(ms: number) {
@@ -425,6 +431,23 @@ export function useParty(
     grant: session ? grant(session) : undefined,
     create: (name: string) => void connect(name),
     join: (name: string, code: string) => void connect(name, code),
+    joinTv: (code: string) => void connect(t('TV'), code, true),
+    pairing: pairId === undefined ? undefined : {
+      pairId,
+      member: membership && { code: membership.code, token: membership.token },
+      close(openControls = false) {
+        if (pending) setPending(openControls ? savedParty(pending.session) : undefined)
+        setPairId(undefined)
+        setError(undefined)
+      },
+    },
+    takingStage: !!session?.takeStageFrom,
+    stageReady() {
+      if (!session?.takeStageFrom || session !== current.current) return
+      const from = session.takeStageFrom
+      session.takeStageFrom = undefined
+      send((next) => next.main === from ? { action: 'main', device: session.self } : undefined)
+    },
     transfer: (device: string) => send(() => ({ action: 'main', device })),
     restoring: !!pending, cancelRestore,
     initialMonitor: session?.saved.monitor,
