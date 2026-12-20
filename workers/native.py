@@ -12,7 +12,7 @@ import requests
 import soundfile as sf
 
 from tools.instrumental import is_instrumental
-from workers import acquisition, opus, remote, scratch, transfer
+from workers import acquisition, opus, remote, rollout, scratch, transfer
 
 BLOCK = 8 * 1024**2
 STEMS = ("original", "lead", "backing", "instrumental")
@@ -169,6 +169,7 @@ class Attempt:
                 self.client.write, self.base + "output/" + tier, folder / tier)) for tier in opus.TIERS}
         files = {tier: task.result() for tier, task in uploads.items()}
         await self.client.post(self.base + "finish", files=files, opus=manifest)
+        return True
 
     async def process(self, folder):
         sheet = self.job.get("sheet") or {}
@@ -188,7 +189,7 @@ class Attempt:
         if scan:
             instrumental = await asyncio.to_thread(is_instrumental, folder)
             await self.client.post(self.base + "finish", instrumental=instrumental)
-            return
+            return True
         if request:
             async def progress(n):
                 if not n or time.monotonic() - self.last >= 0.6:
@@ -277,6 +278,7 @@ class Attempt:
         for name, path in files.items():
             sizes[name] = await asyncio.to_thread(self.client.write, self.base + "output/" + name, path)
         await self.client.post(self.base + "finish", files=sizes, **fields)
+        return True
 
     async def renew(self):
         while True:
@@ -288,8 +290,10 @@ class Attempt:
         with scratch.workspace() as folder:
             async with asyncio.TaskGroup() as tasks:
                 renew = tasks.create_task(self.renew())
-                await self.process(folder)
+                published = await self.process(folder)
                 renew.cancel()
+        # A deferred lookup or a provider retry also exits without an error.
+        return published
 
 
 async def events(client, ready):
@@ -313,8 +317,9 @@ async def main():
     if not os.access(os.getenv("PJEVO_SPLIT", ""), os.X_OK):
         raise SystemExit("Run setup and build the separator first.")
     client = Client(os.environ["PJEVO_WORKER_URL"], remote.credentials())
+    updates = rollout.installed()
     try:
-        providers = acquisition.commands()
+        providers = updates.commands if updates else acquisition.commands()
     except (OSError, ValueError):
         print("Invalid acquisition configuration. Provider jobs disabled.", flush=True)
         providers = {}
@@ -336,10 +341,13 @@ async def main():
                 if not job.get("idle"):
                     attempt = Attempt(client, models, job, providers)
                     try:
-                        await attempt.run()
+                        published = await attempt.run()
                     except Exception as error:
                         print("Model attempt failed:", type(error).__name__, flush=True)
                         await client.post(attempt.base + "fail")
+                    else:
+                        if published and updates:
+                            updates.published((job.get("acquire") or {}).get("provider"))
                     continue
                 try:
                     await asyncio.wait_for(ready.wait(), 60)
@@ -353,6 +361,8 @@ async def main():
     finally:
         listener.cancel()
         await asyncio.gather(listener, *(m.close() for m in models.values()), return_exceptions=True)
+        if updates:
+            updates.lock.close()
 
 
 if __name__ == "__main__":
