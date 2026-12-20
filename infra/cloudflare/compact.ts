@@ -16,11 +16,12 @@ type Work = {
   protectedAudio?: boolean
   cpu?: boolean
   recording?: boolean
+  retention?: boolean
   refresh?: boolean
   matched?: string[]
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
-function digests(file: Asset) {
+export function digests(file: Asset) {
   if (file.sourceHashes) {
     check(file.sourceHashes.length === Math.ceil(file.size / BLOCK) &&
       file.sourceHashes.every(h => /^[a-f0-9]{64}$/.test(h)), "Invalid source checksums", 422)
@@ -32,7 +33,7 @@ function digests(file: Asset) {
   return file.parts.map(p => p.digest)
 }
 const missing = (v: Version) => Object.keys(v.files).filter(k => !v.compact?.[k])
-function busy(db: DB, songId: string) {
+export function busy(db: DB, songId: string) {
   return db.all("jobs").some(j => j.songId === songId && j.phase === "leased")
     || db.all("opusJob").some(j => j.songId === songId && j.expires > Date.now())
     || !!db.get("instrumentalScan", songId)
@@ -90,19 +91,28 @@ function cpuCandidates(db: DB) {
   }))
 }
 
-export function claimCompact(db: DB, worker: string, now: number, leaseTime: number, cpu = false, recording = false, restore?: Work) {
+export function claimCompact(db: DB, worker: string, now: number, leaseTime: number, cpu = false, mode = 1, restore?: Work) {
+  const recording = mode === 2, retention = mode === 3
   const pending = restore ? [restore] : db.sql.exec(
     "SELECT value FROM records WHERE scope='compactQueue' AND json_extract(value,'$.expires')<=? " +
     "AND json_extract(value,'$.attempts')<3 AND coalesce(json_extract(value,'$.cpu'),0)=? " +
     "AND (coalesce(json_extract(value,'$.recording'),0)=0 OR ?) " +
-    "ORDER BY json_extract(value,'$.expires') LIMIT 12", now, Number(cpu), Number(recording)
+    "ORDER BY json_extract(value,'$.expires') LIMIT 12", now, Number(cpu), Number(recording || retention)
   ).toArray().map(row => JSON.parse(String(row.value)) as Work)
   if (cpu && !pending.length) pending.push(...cpuCandidates(db))
   for (const j of pending) {
     if (busy(db, j.songId)) continue
+    // Older agents must not repopulate review audio for every new import.
+    if (recording && !db.hasPendingReport(j.songId)) continue
+    if (recording && db.get("recordingJob", j.songId)?.expires > now) continue
+    if (j.refresh && !restore) {
+      if (j.attempt) db.del("parts:" + j.attempt)
+      db.del("compactQueue", j.version)
+      continue
+    }
     const v = db.get<Version>("version", j.version)
     const source = db.get<Asset>("source", j.songId)
-    if (!v || (v.opusOnly && !j.refresh) || v.songId !== j.songId || !source || (!cpu && !recording && !missing(v).length) ||
+    if (!v || (v.opusOnly && !j.refresh) || v.songId !== j.songId || !source || (!cpu && mode === 1 && !missing(v).length) ||
         !source.parts.length || (!source.sourceHashes && source.parts.some(p => !/^[a-f0-9]{64}$/.test(p.digest)))) {
       db.del("compactQueue", j.version)
       continue
@@ -135,10 +145,10 @@ export function claimCompact(db: DB, worker: string, now: number, leaseTime: num
     const attempt = id()
     db.put<Work>("compactQueue", j.version, {
       songId: j.songId, version: j.version, attempts: j.attempts + 1,
-      attempt, worker, expires: now + leaseTime, protectedAudio, cpu: j.cpu, recording, refresh: j.refresh,
+      attempt, worker, expires: now + leaseTime, protectedAudio, cpu: j.cpu, recording, retention, refresh: j.refresh,
     })
     return {
-      id: v.id, attempt, compact: recording ? 2 : 1, inputs,
+      id: v.id, attempt, compact: mode, inputs,
       slots, protectedAudio, cpu: j.cpu, recovery, originalDigests,
     }
   }
@@ -162,15 +172,16 @@ export function repairInput(db: DB, v: Version) {
   }
 }
 
-async function present(db: DB, file: Asset) {
+export async function present(db: DB, file: Asset) {
+  check(file.parts.length && file.parts.reduce((n, p) => n + p.size, 0) === file.size, "Incomplete audio", 422)
   for (const part of file.parts) {
     const obj = await db.env.LIBRARY.head(part.key)
     check(obj && obj.size === part.size, "Missing audio object", 422)
   }
 }
 
-const sectionCount = (frames: number) => 1 + Math.max(0, Math.ceil((frames - 72000) / 192000))
-async function verifyPacks(db: DB, v: Version, frames: number) {
+export const sectionCount = (frames: number) => 1 + Math.max(0, Math.ceil((frames - 72000) / 192000))
+export async function verifyPacks(db: DB, v: Version, frames: number) {
   const packs = db.media<{ generation: string; files: Files }>("opusFiles", v.id)
   const manifest = db.media<Doc>("opusIndex", v.id)
   check(packs && valid(packs.generation) && manifest?.v === 1 &&
@@ -216,7 +227,7 @@ function commit(db: DB, v: Version, j: Work, source: Asset, files: Files) {
     retired[k] = v.files[k]
     delete v.files[k]
   }
-  if (j.recording) v.opusOnly = true
+  if (j.recording || j.retention) v.opusOnly = true
   else v.compact = { ...v.compact, ...files }
   v.recovery = recovery
   if (j.protectedAudio) v.protectedAudio = true
@@ -310,7 +321,7 @@ export async function compactRequest(db: DB, req: Request, path: string, worker:
       const old = db.get<Work>("compactQueue", p.version)
       check(v?.opusOnly && (!old || (old.refresh && old.expires <= Date.now())), "Version unavailable", 409)
       if (old?.attempt) db.del("parts:" + old.attempt)
-      const lease = claimCompact(db, worker, Date.now(), leaseTime, false, true, {
+      const lease = claimCompact(db, worker, Date.now(), leaseTime, false, 2, {
         version: v.id, songId: v.songId, attempts: 0, expires: 0, recording: true, refresh: true,
       })
       check(lease, "Recording unavailable", 409)
@@ -324,10 +335,10 @@ export async function compactRequest(db: DB, req: Request, path: string, worker:
   }
   if ((path === "seed" || path === "claim") && req.method === "POST") {
     const options = await body(req, 4096)
-    const recording = options.compact === 2
-    check(options.compact === 1 || (recording && !options.cpu))
-    return db.tx(() => path === "seed" ? seedCompact(db, recording) :
-      ok(claimCompact(db, worker, Date.now(), leaseTime, options.cpu === true, recording) ?? { idle: true }))
+    const modern = options.compact === 2 || options.compact === 3
+    check(options.compact === 1 || (modern && !options.cpu))
+    return db.tx(() => path === "seed" ? seedCompact(db, modern) :
+      ok(claimCompact(db, worker, Date.now(), leaseTime, options.cpu === true, options.compact) ?? { idle: true }))
   }
   const [key, attempt, op, file, index, ...extra] = path.split("/")
   check(valid(key) && valid(attempt) && !extra.length)
@@ -342,16 +353,16 @@ export async function compactRequest(db: DB, req: Request, path: string, worker:
   }
   const { j, v, source } = leased()
   const slots = j.refresh ? [] : j.cpu ? Object.keys(v.files) : missing(v)
-  check((slots.length || j.recording) && slots.every(k => names.includes(k) && v.files[k].type === "audio/flac"))
+  check((slots.length || j.recording || j.retention) && slots.every(k => names.includes(k) && v.files[k].type === "audio/flac"))
   if (file) {
     if (op === "input" && req.method === "GET" && !index) {
       if (file === "source") return download(db, source, req)
       if (j.recording && file === "original" && v.files.original && !slots.includes(file))
         return download(db, v.files.original, req)
-      check(!j.cpu && slots.includes(file) && j.matched && !j.matched.includes(file))
+      check(!j.cpu && !j.retention && slots.includes(file) && j.matched && !j.matched.includes(file))
       return download(db, v.files[file], req)
     }
-    check(!j.cpu && (j.recording ? file === "recording" : slots.includes(file)) && j.matched)
+    check(!j.cpu && !j.retention && (j.recording ? file === "recording" : slots.includes(file)) && j.matched)
     if (op === "verify" && req.method === "GET" && !index) {
       const parts = db.get<Asset["parts"]>(group, file)
       check(parts?.length)
@@ -381,6 +392,22 @@ export async function compactRequest(db: DB, req: Request, path: string, worker:
     db.put("worker", worker, { at: Date.now() })
     return ok()
   })
+  if (j.retention) {
+    check(j.matched && !p.files && !p.recording && same(p.source, digests(source)), "Invalid retention proof", 422)
+    const original = v.files.original ? digests(v.files.original) : v.recovery?.files.original
+    check(original?.length && (!v.recovery || same(v.recovery.source, p.source)), "Missing original proof", 409)
+    const frames = db.media<Doc>("opusIndex", key)?.frames
+    const generation = await verifyPacks(db, v, frames)
+    await present(db, source)
+    for (const [k, f] of Object.entries(v.files)) if (!j.matched.includes(k)) await present(db, f)
+    return db.tx(() => {
+      const live = leased()
+      check(!busy(db, v.songId) && live.j.retention && same(live.j.matched, j.matched) &&
+        same(live.source, source) && same(live.v, v) &&
+        db.media<Doc>("opusFiles", key)?.generation === generation, "Inputs changed", 409)
+      return commit(db, live.v, live.j, source, {})
+    })
+  }
   if (j.recording) {
     check(j.matched && same(p.source, digests(source)) && Number.isSafeInteger(p.size))
     const file = collect(db, group, "recording", "audio/ogg", p.size)
@@ -401,7 +428,7 @@ export async function compactRequest(db: DB, req: Request, path: string, worker:
         check(same(prior.source, p.source) && same(prior.lossless, lossless) && prior.frames === p.frames,
           "Different source recording", 409)
       }
-      if (prior && !j.refresh) db.retire(keys({ file }))
+      if (!db.hasPendingReport(v.songId) || (prior && !j.refresh)) db.retire(keys({ file }))
       else {
         if (prior) {
           const expires = Date.now() + grace

@@ -2109,6 +2109,9 @@ test(
     await writeFile(tokenFile, key, { mode: 0o600 })
     const a = await browser(mf)
     await register(a)
+    const reviewer = await browser(mf)
+    await register(reviewer)
+    await mf.reconfigure({ PJEVO_REVIEWER_ID: reviewer.guest.id })
     const wave = Buffer.alloc(32044)
     wave.write("RIFF")
     wave.writeUInt32LE(32036, 4)
@@ -2130,7 +2133,7 @@ test(
       size: wave.length,
       lyrics: "[00:00.10]Sample",
     })
-    const python = spawn(process.env.PJEVO_MODEL_TEST, ["-B", "-m", "workers.native"], {
+    const startMac = () => spawn(process.env.PJEVO_MODEL_TEST, ["-B", "-m", "workers.native"], {
       cwd: "../..",
       stdio: ["ignore", "pipe", "pipe"],
       env: {
@@ -2147,7 +2150,7 @@ test(
         PJEVO_SINGER_DEVICE: "cpu",
       },
     })
-    let log = ""
+    let python = startMac(), log = ""
     python.stdout.on("data", (b) => (log += b))
     python.stderr.on("data", (b) => (log += b))
     t.after(async () => {
@@ -2166,14 +2169,14 @@ test(
         assert.equal(details.lyrics[0].text, "Sample")
         assert.equal(details.alignmentModel, "Whisper large-v3 turbo")
         assert.equal(status.compact, 0)
-        assert.equal(status.recordings, 1)
+        assert.equal(status.recordings, 0)
         assert.equal(status.opusOnly, 1)
         assert.equal(details.hasStems, true)
         assert.equal(details.recording, undefined)
         // A fresh model process must be able to regenerate both tiers from
         // the retained source after the service drops all four FLAC inputs.
         const version = details.opus.urls.low.split("/").at(-1).slice(0, 32)
-        for (const command of ["--rebuild", "--rebuild-recording"]) {
+        const rebuild = async command => {
           const recovery = spawn(process.env.PJEVO_MODEL_TEST, ["-B", "-m", "workers.backfill", command, version], {
             cwd: "../..", stdio: ["ignore", "pipe", "pipe"],
             env: {
@@ -2186,6 +2189,7 @@ test(
           recovery.stderr.on("data", (b) => (log += b))
           assert.equal((await once(recovery, "exit"))[0], 0, log.slice(-1600))
         }
+        await rebuild("--rebuild")
         const restored = await a.send("songs/" + s.id)
         assert.notDeepEqual(restored.opus.urls, details.opus.urls)
         assert.deepEqual(restored.opus.low, details.opus.low)
@@ -2204,6 +2208,42 @@ test(
           assert.equal(audio.toString("ascii", 28, 36), "OpusHead")
           assert.equal(audio.length, sizes[0])
         }
+        // A fresh agent sees an outstanding repair and no reviewer asset.
+        // Its independent recording consumer must still publish the original.
+        python.kill()
+        await once(python, "exit")
+        await a.send("songs/" + s.id + "/feedback", { rating: "bad", reasons: ["early"] })
+        const issue = (await reviewer.send("account")).inbox[0]
+        assert.equal(issue.recordingStatus, "queued")
+        const repair = await claim(mf, { compact: 3, cpuRecovery: 1 })
+        assert.ok(repair.repair)
+        python = startMac()
+        python.stdout.on("data", (b) => (log += b))
+        python.stderr.on("data", (b) => (log += b))
+        const comparison = () => reviewer.send("account/review/" + issue.id)
+        let fresh = await comparison()
+        for (let n = 0; n < 100 && fresh.recordingStatus !== "ready"; n++) {
+          await delay(150)
+          fresh = await comparison()
+        }
+        assert.equal(fresh.recordingStatus, "ready", log.slice(-1600))
+        assert.equal(fresh.original.recording.frames, restored.opus.frames)
+        await rebuild("--rebuild-recording")
+        const result = await comparison()
+        assert.equal(result.recordingStatus, "ready")
+        const recording = result.original.recording
+        assert.notEqual(recording.urls.high, fresh.original.recording.urls.high)
+        assert.deepEqual(recording.high, fresh.original.recording.high)
+        assert.equal(recording.frames, restored.opus.frames)
+        const clip = await mf.dispatchFetch(origin + recording.urls.high, {
+          headers: { ...reviewer.headers, "X-Pjevo-Review": issue.id,
+            Range: "bytes=0-" + (recording.high.original.sizes[0] - 1) },
+        })
+        assert.equal(clip.status, 206)
+        assert.match(clip.headers.get("Cache-Control"), /no-store/)
+        assert.equal(Buffer.from(await clip.arrayBuffer()).toString("ascii", 28, 36), "OpusHead")
+        assert.deepEqual((await a.send("songs/" + s.id)).opus, restored.opus)
+        await reviewer.send("account/review", { id: issue.id, approve: false })
         // The finish response can still be in flight when the packs become visible.
         const jobs = async () => (await readdir(dir)).filter(name => name.startsWith("pjevo-model-"))
         for (let n = 0; n < 40 && (await jobs()).length; n++) await delay(50)
@@ -2457,6 +2497,181 @@ test("Processor acquisition requires a matching lease and saves the source exact
   for (const [client] of requesters)
     assert.equal((await client.send("account/balance")).reserved, client === joiner ? 10 : 0)
   assert.ok(!calls.includes("audio"))
+})
+
+// Exercise both queues against the bundled Worker. The processor's generated
+// waveform test above checks the same protocol with actual encoded sections.
+async function reviewFixture(t, compact = true) {
+  const mf = await preview(t, undefined, undefined, { ...env, TEST_CLOCK: "1" })
+  const a = await browser(mf), reviewer = await browser(mf)
+  await register(a)
+  await register(reviewer)
+  await mf.reconfigure({ PJEVO_REVIEWER_ID: reviewer.guest.id })
+  const title = "Review"
+  const song = await completeTrack(mf, a, title, { instrumental: false })
+  const path = "songs/" + song.id
+  const post = (url, body, code) => json(processor(mf, url, body), code)
+  const api = origin + "/processor/v2/recording/"
+  const status = (headers = worker) => json(mf.dispatchFetch(api + "status", { headers }))
+  const alarm = seconds => status({ ...worker, "X-Test-Time": String(Date.now() + seconds * 1000), "X-Test-Alarm": "1" })
+  const packs = await claim(mf, capable)
+  const base = opusBase(packs)
+  await post(base + "finish", await putPacks(mf, base))
+  const version = (await a.send(path)).opus.urls.high.split("/").at(-1).slice(0, 32)
+  const flac = Buffer.alloc(42)
+  flac.write("fLaC")
+  flac.writeUInt32BE((44100 << 12) + (1 << 9), 18)
+  flac.writeUInt32BE(882000, 22)
+  const digest = b => [sha(b).toString("hex")]
+  const lossless = digest(flac)
+  const source = digest(title)
+  const compactSong = async () => {
+    const job = await post("compact/claim", { compact: 3 })
+    assert.equal(job.compact, 3)
+    const prefix = "compact/" + opusBase(job)
+    const files = Object.fromEntries(job.slots.map(k => [k, lossless]))
+    await post(prefix + "prove", { source, files })
+    await post(prefix + "finish", { source: digest("wrong") }, 422)
+    await post(prefix + "finish", { source })
+    assert.deepEqual((await a.send(path)).audio, {})
+  }
+  if (compact) await compactSong()
+  const report = (...reasons) => a.send(path + "/feedback", { rating: "bad", reasons })
+  const inbox = async () => (await reviewer.send("account")).inbox
+  const review = issue => reviewer.send("account/review/" + issue.id)
+  const decide = (issue, approve = false) => reviewer.send("account/review", { id: issue.id, approve })
+  const reserve = () => post("recording/claim", { recording: 1 })
+  const upload = async j => {
+    const prefix = "recording/" + opusBase(j)
+    const ogg = Buffer.alloc(6 * 128)
+    ogg.write("OggS")
+    ogg.write("OpusHead\x01\x02", 28)
+    await put(mf, "/processor/v2/" + prefix + "output/recording/0", worker, ogg)
+    const readback = await mf.dispatchFetch(api + opusBase(j) + "verify/recording", { headers: worker })
+    assert.deepEqual(Buffer.from(await readback.arrayBuffer()), ogg)
+    const body = { lossless, frames: 960000, recording: { offset: 0, sizes: Array(6).fill(128) },
+      size: ogg.length, readback: digest(ogg) }
+    return (extra = {}, code) => post(prefix + "finish", { ...body, ...extra }, code)
+  }
+  const input = (j, name) => mf.dispatchFetch(api + opusBase(j) + "input/" + name, { headers: worker })
+  const listen = (url, issue) => mf.dispatchFetch(origin + url, {
+    headers: { ...reviewer.headers, "X-Pjevo-Review": issue.id, Range: "bytes=0-3" },
+  })
+  return { mf, a, reviewer, title, path, version, status, post, report, reserve, inbox, review, decide,
+    upload, input, listen, alarm, source, lossless, compactSong }
+}
+
+test("A report prepares one verified recording independently of the repair and normal playback", async t => {
+  const { mf, a, title, path, version, status, post, report, reserve, inbox, review, decide,
+    upload, input, listen, source, lossless } = await reviewFixture(t)
+  const before = await a.send(path)
+  assert.equal((await status()).recordings, 0)
+  assert.deepEqual(await reserve(), { idle: true })
+  await post("recording/rebuild", { recording: 1, version }, 409)
+  assert.equal((await processor(mf, "recording/retire", { recording: 1, retire: "unused" }, a.headers)).status, 401)
+  await report("early", "wrong_words")
+  const [first, second] = await inbox()
+  assert.equal(first.recordingStatus, "queued")
+  assert.equal((await review(first)).original.recording, undefined)
+  const repair = await claim(mf, { compact: 3, cpuRecovery: 1 })
+  assert.ok(repair.repair)
+  const recording = await reserve()
+  assert.equal(recording.recording, 1)
+  assert.deepEqual(recording.inputs, { source: title.length })
+  assert.deepEqual(recording.recovery, { v: 1, source, files: { original: lossless } })
+  assert.equal(await (await input(recording, "source")).text(), title)
+  assert.equal((await review(first)).recordingStatus, "processing")
+  assert.deepEqual(await reserve(), { idle: true })
+  const finish = await upload(recording)
+  await finish({ lossless: source }, 422)
+  await finish({ readback: source }, 422)
+  assert.equal((await status()).recordings, 0)
+  await finish()
+  assert.equal((await review(second)).recordingStatus, "ready")
+  const url = (await review(first)).original.recording.urls.high
+  assert.equal((await review(second)).original.recording.urls.high, url)
+  assert.equal((await status()).recordings, 1)
+  assert.equal((await post("recording/retire", { recording: 1, retire: "unused" })).songs, 0)
+  assert.deepEqual((await a.send(path)).opus, before.opus)
+  assert.equal((await a.send(path)).recording, undefined)
+  await post(opusBase(repair) + "finish", { files: {} })
+  await decide(first, true)
+  assert.equal((await listen(url, first)).status, 403)
+  const response = await listen(url, second)
+  assert.equal(response.status, 206)
+  assert.match(response.headers.get("Cache-Control"), /no-store/)
+  assert.equal(await response.text(), "OggS")
+  assert.equal((await status()).retiring, 0)
+  await decide(second)
+  assert.equal((await listen(url, second)).status, 403)
+  assert.equal((await status()).retiring, 1)
+})
+
+test("Reopening during grace cancels deletion, then a later report re-creates the recording", async t => {
+  const { mf, a, title, path, report, inbox, reserve, review, decide, upload, alarm, status, input, post } = await reviewFixture(t)
+  const bucket = await mf.getR2Bucket("LIBRARY")
+  const objects = async () => (await bucket.list()).objects.map(o => o.key)
+  const start = await objects()
+  await report("late")
+  await (await upload(await reserve()))()
+  const [key] = (await objects()).filter(k => !start.includes(k))
+  assert.ok(key)
+  const [first] = await inbox()
+  const url = (await review(first)).original.recording.urls.high
+  const repair = await claim(mf, { compact: 3 })
+  await post(opusBase(repair) + "finish", { files: {} })
+  await decide(first)
+  await alarm(3500)
+  assert.ok(await bucket.head(key))
+  await report("drift")
+  const [next] = await inbox()
+  assert.equal((await review(next)).original.recording.urls.high, url)
+  assert.equal((await status()).retiring, 0)
+  await alarm(3700)
+  assert.ok(await bucket.head(key))
+  await decide(next)
+  await alarm(7400)
+  assert.equal((await alarm(7410)).recordings, 0)
+  assert.equal(await bucket.head(key), null)
+  assert.ok((await a.send(path)).opus)
+  await report("backing")
+  const fresh = await reserve()
+  assert.equal(await (await input(fresh, "source")).text(), title)
+  await (await upload(fresh))()
+  assert.notEqual((await review((await inbox())[0])).original.recording.urls.high, url)
+})
+
+test("A decision during upload cannot publish a stale recording, even after another submission", async t => {
+  const { report, inbox, reserve, upload, decide, status, post } = await reviewFixture(t)
+  await report("late")
+  const old = await reserve()
+  const stale = await upload(old)
+  await decide((await inbox())[0])
+  await report("backing")
+  const current = await reserve()
+  assert.notEqual(current.attempt, old.attempt)
+  await stale({}, 409)
+  assert.equal((await status()).recordings, 0)
+  await post("recording/" + opusBase(current) + "fail")
+  assert.equal((await status()).queued, 1)
+  for (let n = 0; n < 2; n++) await post("recording/" + opusBase(await reserve()) + "fail")
+  assert.equal((await status()).failed, 1)
+  assert.deepEqual(await reserve(), { idle: true })
+  assert.equal((await post("recording/seed", { recording: 1 })).added, 1)
+  await (await upload(await reserve()))()
+  assert.equal((await status()).ready, 1)
+})
+
+test("A reviewer lease keeps its original across concurrent lossless compaction", async t => {
+  const { report, inbox, reserve, upload, review, input, lossless, compactSong } = await reviewFixture(t, false)
+  await report("artifacts")
+  const job = await reserve()
+  assert.deepEqual(job.inputs, { original: 42 })
+  assert.deepEqual(job.originalDigests, lossless)
+  await compactSong()
+  assert.equal((await input(job, "original")).status, 200)
+  await (await upload(job))()
+  assert.equal((await review((await inbox())[0])).recordingStatus, "ready")
 })
 
 test("Only exact rebuilds retire FLACs, both fallback and Opus stay grant-bound, protected repairs survive", async (t) => {

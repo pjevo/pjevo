@@ -190,6 +190,10 @@ For a missed singer change, tap thumbs down at the handoff and choose **Wrong vo
 
 Lyric and mix repairs take priority over new imports. Pjevo finishes the current song, checks reported songs in order, then resumes the import queue. **Process next** still chooses the next import. Downloads, decoding and lyric lookups can continue during a repair.
 
+On the hosted service, the first report for a song starts preparing a private copy of the unmodified recording. Reviewers can choose **Open preview** and listen to available mixes while the recording is being prepared. The preview updates automatically. Choose **Recording** and press play to hear the unmodified audio. Once the recording is ready, **Play at** opens a report at the marked time.
+
+All open reports for a song share the same copy. Closing the last report ends reviewer access immediately. Pjevo keeps the copy for an hour in case another report arrives, then removes it after verifying the original source and playback files. Reporting a song never interrupts karaoke playback.
+
 A part-only check can run while other songs are being prepared. Updated singer colors, turns and mixer controls appear without reloading the audio. A new part uses the existing vocal track. The check does not create an additional audio stem.
 
 Pjevo applies a successful repair automatically once it verifies the result and confirms the song has not changed during processing. Updated lyrics can appear during playback. An open lyric edit stays intact. A repaired mix loads on pause or replay so the current performance can continue.

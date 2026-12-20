@@ -130,8 +130,11 @@ class Attempt:
         for key in ("id", "attempt"):
             transfer.check(re.fullmatch("[a-f0-9]{32}", job[key]))
         self.base = job["id"] + "/" + job["attempt"] + "/"
-        if "compact" in job:
-            transfer.check(type(job["compact"]) is int and job["compact"] in (1, 2))
+        if "recording" in job:
+            transfer.check(type(job["recording"]) is int and job["recording"] == 1)
+            self.base = "recording/" + self.base
+        elif "compact" in job:
+            transfer.check(type(job["compact"]) is int and job["compact"] in (1, 2, 3))
             self.base = "compact/" + self.base
         if "cpu" in job:
             transfer.check(job["cpu"] is True and job.get("compact") == 1 and set(job) == {
@@ -231,10 +234,46 @@ class Attempt:
         transfer.check(verified == await asyncio.to_thread(compact.digests, path))
         return size, verified
 
+    async def publish_recording(self, folder, **proof):
+        frames, index = await opus.recording(folder, codec)
+        size, readback = await self.verified_upload("recording", folder / "recording")
+        await self.client.post(self.base + "finish", frames=frames, recording=index,
+                               size=size, readback=readback, **proof)
+        return True
+
+    async def review_recording(self, folder):
+        # A reviewer needs the unaltered recording even when playback uses
+        # corrected stems. Neither route is allowed to run a separation model.
+        j = self.job
+        inputs = j.get("inputs")
+        common = {"id", "attempt", "recording", "inputs"}
+        transfer.check(type(inputs) is dict and len(inputs) == 1)
+        name, size = next(iter(inputs.items()))
+        transfer.check(name in ("source", "original"))
+        transfer.valid_size(name, size)
+        if name == "source":
+            transfer.check(set(j) == common | {"recovery"})
+            recovery = j["recovery"]
+            check_recovery(recovery, ("original",))
+            transfer.check("cpu" not in recovery)
+            lossless = recovery["files"]["original"]
+            transfer.check(len(recovery["source"]) == (size + BLOCK - 1) // BLOCK)
+            await asyncio.to_thread(self.client.read, self.base + "input/source", folder / "source", size)
+            await self.restore(folder, recovery)
+        else:
+            transfer.check(set(j) == common | {"originalDigests"})
+            lossless = j["originalDigests"]
+            transfer.check(valid_digests(lossless) and len(lossless) == (size + BLOCK - 1) // BLOCK)
+            path = folder / "original.flac"
+            await asyncio.to_thread(self.client.read, self.base + "input/original", path, size)
+            transfer.check(await asyncio.to_thread(compact.digests, path) == lossless)
+        return await self.publish_recording(folder, lossless=lossless)
+
     async def compact_assets(self, folder):
         j = self.job
         slots = j["slots"]
         recording = j["compact"] == 2
+        retention = j["compact"] == 3
         inputs = j["inputs"]
         recovery = j.get("recovery")
         transfer.check(type(inputs) is dict and {"source"} <= set(inputs) <= {"source", "original"}
@@ -252,6 +291,9 @@ class Attempt:
                 transfer.check("cpu" not in recovery)
             if "original" in inputs:
                 transfer.check(valid_digests(j.get("originalDigests")))
+        elif retention:
+            transfer.check(set(j) == {"id", "attempt", "compact", "inputs", "slots", "protectedAudio"}
+                           and set(inputs) == {"source"})
         else:
             transfer.check(slots and set(inputs) == {"source"} and recovery is None)
         if j.get("cpu"):
@@ -278,6 +320,11 @@ class Attempt:
         proof = await self.client.post(self.base + "prove", source=source, files=rebuilt)
         keep = proof["keep"]
         transfer.check(type(keep) is dict and set(keep) | set(rebuilt) == set(slots))
+        if retention:
+            # The service keeps differing masters and verifies both playback
+            # packs before retirement. Reviewer audio has a separate lease.
+            await self.client.post(self.base + "finish", source=source)
+            return True
 
         # Never pass a merely similar estimate to the compatibility encoder.
         async def original(name, spec):
@@ -298,11 +345,7 @@ class Attempt:
                 await original("original", dict(size=inputs["original"], digests=j["originalDigests"]))
             elif "original" in keep:
                 await original("original", keep["original"])
-            frames, index = await opus.recording(folder, codec)
-            size, readback = await self.verified_upload("recording", folder / "recording")
-            await self.client.post(self.base + "finish", source=source, frames=frames,
-                                   recording=index, size=size, readback=readback)
-            return True
+            return await self.publish_recording(folder, source=source)
 
         async with asyncio.TaskGroup() as tasks:
             for name, spec in keep.items():
@@ -327,6 +370,8 @@ class Attempt:
         repair = self.job.get("repair")
         request = self.job.get("acquire")
         scan = self.job.get("checkInstrumental")
+        if "recording" in self.job:
+            return await self.review_recording(folder)
         if "compact" in self.job:
             transfer.check(not (repair or request or scan or "opus" in self.job))
             return await self.compact_assets(folder)
@@ -451,7 +496,40 @@ class Attempt:
         return published
 
 
-async def events(client, ready):
+async def review_worker(client, ready):
+    """Run at most one independent, model-free reviewer encode alongside normal work."""
+    while True:
+        ready.clear()
+        attempt = None
+        try:
+            # Leave the foreground model's scratch allowance available.
+            scratch.require_space(4)
+            job = await client.post("recording/claim", recording=1)
+            if job.get("idle"):
+                try:
+                    await asyncio.wait_for(ready.wait(), 30)
+                except TimeoutError:
+                    pass
+                continue
+            transfer.check(job.get("recording") == 1)
+            attempt = Attempt(client, {}, job)
+            await attempt.run()
+        except (Exception, asyncio.CancelledError) as error:
+            if attempt:
+                try:
+                    async with asyncio.timeout(5):
+                        await client.post(attempt.base + "fail")
+                except Exception as release:
+                    # The review may have closed mid-encode. A disconnected
+                    # processor can also leave the lease to expire safely.
+                    print("Review lease unavailable:", type(release).__name__, flush=True)
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            print("Review recording unavailable:", type(error).__name__, flush=True)
+            await asyncio.sleep(5 if attempt else 15)
+
+
+async def events(client, *queues):
     # A hibernating Durable Object wakes us for new work. Also poll once a
     # minute in case the connection was interrupted while a job was queued.
     url = client.base.replace("https://", "wss://").replace("http://", "ws://") + "events"
@@ -459,10 +537,12 @@ async def events(client, ready):
         try:
             async with remote.DirectConnect(url, additional_headers=client.headers,
                     proxy=None, compression=None, max_size=32, ping_interval=25) as ws:
-                ready.set()
+                for ready in queues:
+                    ready.set()
                 async for message in ws:
                     if message == "work":
-                        ready.set()
+                        for ready in queues:
+                            ready.set()
         except (OSError, remote.WebSocketException, TimeoutError):
             pass
         await asyncio.sleep(15)
@@ -481,7 +561,9 @@ async def main():
     print(f"Processor ready with {len(providers)} acquisition providers", flush=True)
     models = {role: remote.Model(role) for role in transfer.ROLES}
     ready = asyncio.Event()
-    listener = asyncio.create_task(events(client, ready))
+    review_ready = asyncio.Event()
+    listener = asyncio.create_task(events(client, ready, review_ready))
+    reviewer = asyncio.create_task(review_worker(client, review_ready))
     task = asyncio.current_task()
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, task.cancel)
@@ -492,7 +574,7 @@ async def main():
                 scratch.recover()
                 scratch.require_space(3)
                 job = await client.post("claim", acquisitionProviders=list(providers),
-                                        checkInstrumental=True, opus=1, compact=2, cpuRecovery=1, opusRecovery=1)
+                                        checkInstrumental=True, opus=1, compact=3, cpuRecovery=1, opusRecovery=1)
                 if not job.get("idle"):
                     attempt = Attempt(client, models, job, providers)
                     try:
@@ -515,7 +597,8 @@ async def main():
         pass
     finally:
         listener.cancel()
-        await asyncio.gather(listener, *(m.close() for m in models.values()), return_exceptions=True)
+        reviewer.cancel()
+        await asyncio.gather(listener, reviewer, *(m.close() for m in models.values()), return_exceptions=True)
         if updates:
             updates.lock.close()
 

@@ -25,6 +25,8 @@ import {
   type Account,
 } from './account'
 import { ReviewReports, type Issue, timeLabel } from './ReviewReports'
+import { preparing } from './reviewAudio'
+import { api } from './api'
 import { reasonLabels } from './Feedback'
 import { getLanguage, t, tIfKnown } from './i18n.ts'
 import './account.css'
@@ -183,6 +185,34 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
   useEffect(() => {
     void run(load)
   }, [])
+  // The account response includes history, so refresh the queue sparingly
+  // and only while a reviewer has it open. An open preview polls separately.
+  useEffect(() => {
+    if (busy || tab !== 'Review reports') return
+    if (!data?.inbox?.some((i) => preparing(i.recordingStatus))) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: number
+    async function refresh() {
+      if (!document.hidden) {
+        try {
+          const { inbox } = await api<Details>('account', { signal, cache: 'no-store' })
+          if (!signal.aborted && inbox) {
+            setData((current) => current && { ...current, inbox })
+            return
+          }
+        } catch {
+          // A transient failure leaves the last known statuses on screen.
+        }
+      }
+      if (!signal.aborted) timer = window.setTimeout(refresh, 30000)
+    }
+    timer = window.setTimeout(refresh, 30000)
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [tab, busy, data?.inbox])
   async function verify() {
     if (me.registered && Date.now() - me.verified >= 285000) await passkey(false)
   }

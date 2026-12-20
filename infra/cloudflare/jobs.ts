@@ -7,6 +7,7 @@ import { settleRequest } from "./wallet.ts"
 import { claimScan, eligibleForDetection, scanInputs } from "./instrumentals.ts"
 import { claimOpus, opusStatus, processOpus, requestOpusRebuild, reuseOpus } from "./opus.ts"
 import { claimCompact, compactRequest, repairInput } from "./compact.ts"
+import { claimRecording, expireRecordings, recordingRequest } from "./recordings.ts"
 
 const leaseTime = 120000
 const outputs = ["original", "lead", "backing", "instrumental", "harmony", "doubles"]
@@ -145,6 +146,7 @@ function retry(db: DB, j: Doc, error?: Retry, phase = "prepare", failure?: strin
   })
 }
 export class Scheduler {
+  private notifiedRecording?: string
   constructor(
     public db: DB,
     public catalog: Catalog,
@@ -175,6 +177,18 @@ export class Scheduler {
         else waiting = true
       }
     }
+    let queued: string | undefined, processing = false
+    for (const j of db.all("recordingJob")) {
+      if (j.expires > Date.now()) {
+        processing = true
+        when = Math.min(when, j.expires)
+      } else if (j.attempts < 3) queued ??= j.songId
+    }
+    if (!queued || processing) this.notifiedRecording = undefined
+    else if (notify && queued !== this.notifiedRecording) {
+      this.notifiedRecording = queued
+      waiting = true
+    }
     if (waiting && notify) this.notify()
     if (when !== Infinity) db.wake(when)
   }
@@ -193,7 +207,7 @@ export class Scheduler {
         this.prepare(db.put("jobs", j.id, { ...j, phase: "fetching", attempt: id(), expires: now + 300000 })),
       )
       this.plan()
-      await Promise.all([...tasks, db.clean()])
+      await Promise.all([...tasks, expireRecordings(db).then(() => db.clean())])
     } finally {
       this.plan()
     }
@@ -274,7 +288,7 @@ export class Scheduler {
       if (current(db, j)) db.tx(() => retry(db, j, e instanceof Retry ? e : undefined))
     }
   }
-  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean, compact = 0, cpuRecovery = false, opusRecovery = false) {
+  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean, compact = 0, cpuRecovery = false, opusRecovery = false, recording = false) {
     const db = this.db,
       now = Date.now()
     const jobs = sorted(db)
@@ -283,6 +297,10 @@ export class Scheduler {
       db.all("opusJob").some((j) => j.worker === worker && !j.background && j.expires > now) ||
       db.all("instrumentalScan").some((j) => j.worker === worker && j.expires > now)
     ) return ok({ idle: true })
+    if (recording) {
+      const review = claimRecording(db, worker, leaseTime)
+      if (review) return ok(review)
+    }
     let restored: ReturnType<typeof repairInput> | undefined
     let v: Version | undefined
     let r: Doc | undefined
@@ -313,7 +331,7 @@ export class Scheduler {
     if (!j) {
       const scan = checkInstrumental && !jobs.length && claimScan(db, worker, now, leaseTime)
       const pack = !scan && opus && claimOpus(db, worker, now, leaseTime, false, false, opusRecovery)
-      const cleanup = !scan && !pack && !jobs.length && compact && claimCompact(db, worker, now, leaseTime, false, compact === 2)
+      const cleanup = !scan && !pack && !jobs.length && compact && claimCompact(db, worker, now, leaseTime, false, compact)
       return ok(scan || pack || cleanup || { idle: true })
     }
     const s = song(db, j.songId),
@@ -367,6 +385,11 @@ export class Scheduler {
   }
   async processor(req: Request, worker: string, path: string) {
     const db = this.db
+    if (path.startsWith("recording/")) {
+      const result = await recordingRequest(db, req, path.slice(10), worker, leaseTime)
+      if (path !== "recording/status" && req.method === "POST") this.plan(path !== "recording/claim")
+      return result
+    }
     if (path.startsWith("compact/")) return compactRequest(db, req, path.slice(8), worker, leaseTime)
     if (path === "opus/rebuild" && req.method === "POST") return requestOpusRebuild(db, req, worker, leaseTime)
     if (path === "opus/status" && req.method === "GET") return opusStatus(db, req.headers.get("X-Pjevo-Since"))
@@ -383,7 +406,7 @@ export class Scheduler {
       return new Response(null, { status: 101, webSocket: pair[0] })
     }
     if (path === "claim" && req.method === "POST") {
-      const { acquisitionProviders = [], checkInstrumental, opus, compact, cpuRecovery, opusRecovery } = await body(req, 4096)
+      const { acquisitionProviders = [], checkInstrumental, opus, compact, cpuRecovery, opusRecovery, recording } = await body(req, 4096)
       check(
         Array.isArray(acquisitionProviders) &&
           acquisitionProviders.length <= 32 &&
@@ -392,7 +415,7 @@ export class Scheduler {
       db.put("worker", worker, { at: Date.now() })
       const response = db.tx(() => this.claim(
         worker, acquisitionProviders, checkInstrumental === true, opus === 1,
-        compact === 2 || compact === 1 ? compact : 0, cpuRecovery === 1, opusRecovery === 1,
+        [1, 2, 3].includes(compact) ? compact : 0, cpuRecovery === 1, opusRecovery === 1, recording === 1,
       ))
       this.plan(false)
       return response

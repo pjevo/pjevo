@@ -99,6 +99,11 @@ const account = {
 
 async function run(engine, mode) {
   const legacy = mode === 'legacy'
+  const waiting = mode === 'waiting'
+  const manual = mode === 'manual'
+  let inboxStatus = legacy ? undefined : waiting ? 'queued' : 'ready'
+  let recordingStatus = manual ? 'failed' : inboxStatus
+  let nextPollFails = false
   const active = legacy ? details : { ...details, audio: {} }
   const browser = await engine.launch()
   const page = await browser.newPage({ serviceWorkers: 'block', reducedMotion: 'reduce' })
@@ -107,10 +112,13 @@ async function run(engine, mode) {
   let ticket
   try {
     page.setDefaultTimeout(7500)
+    if (waiting || manual) await page.clock.install()
     page.on('pageerror', (e) => errors.push(e.stack))
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'mediaSession', { value: undefined })
       window.clips = []
+      window.reviewStarts = 0
+      window.addEventListener('pjevo:review-start', () => window.reviewStarts++)
       const start = AudioBufferSourceNode.prototype.start
       AudioBufferSourceNode.prototype.start = function (...args) {
         const b = this.buffer
@@ -159,21 +167,30 @@ async function run(engine, mode) {
       if (p.startsWith('/assets/') || p === '/mark.svg' || p === '/spotlight.png')
         return route.fulfill({ path: path.join(root, p.slice(1)) })
       if (p === '/api/health') return reply({ accounts: true, offline: true })
-      if (p === '/api/account/session' || p === '/api/account') return reply(account)
+      if (p === '/api/account/session' || p === '/api/account')
+        return reply({ ...account, inbox: [{ ...report, recordingStatus: inboxStatus }] })
       if (p === '/api/account/balance') return reply(account.balance)
       if (p === '/api/playback') {
         ticket = req.postDataJSON().id
         return reply(account.balance)
       }
-      if (p === '/api/account/review/issue')
+      if (p === '/api/account/review/issue') {
+        assert.equal(req.method(), 'GET')
+        if (nextPollFails) {
+          nextPollFails = false
+          return route.fulfill({ status: 503 })
+        }
+        const snapshot = recordingStatus === 'ready' ? { ...active, recording } : active
         return reply({
           status: 'applied',
+          recordingStatus,
           duration: song.duration,
-          original: legacy ? details : { ...active, recording },
+          original: legacy ? details : snapshot,
           fixed: legacy
             ? { lyrics: [], audio: { original: '/media/first/legacy.flac' } }
-            : { ...active, recording },
+            : snapshot,
         })
+      }
       if (p === '/api/requests') return reply({ songs: [], repairs: [] })
       if (p === '/api/songs') return reply([song])
       if (p === '/api/songs/first') return reply(active)
@@ -217,12 +234,68 @@ async function run(engine, mode) {
     if (!legacy) {
       await button(/^Account and credits/).click()
       await button('Review reports').click()
-      await button(/^Play at 0:05/).click()
+      const selector = page.getByRole('combobox', { name: 'Preview mix' })
+      if (waiting) {
+        await page.getByText('Source recording queued').waitFor()
+        inboxStatus = recordingStatus = 'processing'
+        await page.clock.fastForward(30100)
+        await page.getByText('Preparing source recording…').waitFor()
+        await button(/^Open preview/).click()
+      } else {
+        await button(/^Play at 0:05/).click()
+      }
+      if (waiting || manual) {
+        // A stale ready inbox is insufficient to start playback. In either
+        // case no request, decoder or pause of the main player is needed.
+        await selector.waitFor()
+        assert.equal(await selector.inputValue(), 'Recording')
+        assert.ok(await button('Play preview').isDisabled())
+        assert.ok(await button('Replay from report').isDisabled())
+        if (manual) {
+          await page.getByText('Source recording unavailable').waitFor()
+          recordingStatus = 'queued'
+          await button('Check again').click()
+          await page.getByText('Source recording queued').waitFor()
+          nextPollFails = true
+          await page.clock.fastForward(5100)
+          await page.getByText('Couldn’t load the preview. Retrying…').waitFor()
+          recordingStatus = 'processing'
+          await page.clock.fastForward(10100)
+          await page.getByText('Preparing source recording…').waitFor()
+        }
+        assert.deepEqual(calls, [])
+        assert.equal(await page.evaluate(() => window.reviewStarts), 0)
+        if (manual) {
+          await selector.selectOption('Lead')
+          await button('Play preview').click()
+          await page.waitForFunction(() => window.clips.some((c) => c.lead < 0.015))
+        }
+        recordingStatus = 'ready'
+        await page.clock.fastForward(5100)
+        await page.getByText('Source recording ready').waitFor()
+        if (manual) {
+          assert.equal(await selector.inputValue(), 'Lead')
+          assert.ok(calls.every((c) => c.p === opus.urls.high && c.review))
+          assert.equal(await page.evaluate(() => window.reviewStarts), 1)
+          await button('Pause preview').click()
+          await selector.selectOption('Recording')
+          await button('Replay from report').click()
+          await page.waitForFunction(() => window.clips.some((c) => c.recording < 0.015))
+          assert.deepEqual(errors, [])
+          // The simulated clock jumps during decoding, so skip timing here.
+          assert.ok(await page.evaluate(() => window.decoderStats.reviews > 0))
+          console.log(engine.name(), 'passed explicit mix, retry and late source availability')
+          return
+        }
+        assert.equal(await selector.inputValue(), 'Recording')
+        assert.deepEqual(calls, [])
+        assert.equal(await page.evaluate(() => window.reviewStarts), 0)
+        await button('Play preview').click()
+      }
       await page.waitForFunction(() => window.clips.some((c) => c.recording < 0.015))
       assert.ok(calls.every((c) => c.p === recording.urls.high && c.review))
       // Switch to the actual published lead and back, never substituting
       // the repaired preset for the source recording.
-      const selector = page.getByRole('combobox', { name: 'Preview mix' })
       await selector.selectOption('Lead')
       await button('Replay from report').click()
       await page.waitForFunction(() => window.clips.some((c) => c.lead < 0.015))
@@ -317,3 +390,5 @@ async function run(engine, mode) {
 for (const engine of [chromium, webkit, firefox]) {
   for (const mode of ['native', 'wasm', 'legacy']) await run(engine, mode)
 }
+await run(chromium, 'waiting')
+await run(webkit, 'manual')

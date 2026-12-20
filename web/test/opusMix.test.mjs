@@ -1,7 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { layout, opusChannels, sameLayout, sectionEnd } from '../src/opusMix.ts'
-import { reviewSources } from '../src/reviewAudio.ts'
+import {
+  canPlayRecording,
+  initialReviewMix,
+  preparing,
+  reviewSources,
+} from '../src/reviewAudio.ts'
 import { bufferedRanges, partRoute } from '../src/partRouting.ts'
 import { audioBlock } from '../src/audioStream.ts'
 
@@ -37,6 +42,31 @@ test('review Recording always selects a true source, never the repaired multi-pa
   assert.deepEqual(reviewSources({ audio, opus }).Recording, ['recording.flac'])
   assert.deepEqual(reviewSources({ audio }).Karaoke, ['band.flac', 'vocals.flac'])
 })
+
+test('preparation gates only source recording URLs, even when a stale URL is present', () => {
+  const opus = manifest('original', 'karaoke', 'lead', 'backing', 'instrumental')
+  const recording = manifest('original')
+  const snapshot = { audio: { original: 'legacy.flac' }, opus, recording }
+  for (const status of ['queued', 'processing', 'failed']) {
+    const mixes = reviewSources(snapshot, status)
+    assert.equal(preparing(status), status !== 'failed')
+    assert.equal(canPlayRecording(status), false)
+    assert.equal(mixes.Recording, undefined)
+    assert.equal(mixes.Lead[0].slot, 'lead')
+    assert.equal(initialReviewMix('wrong_words', mixes), 'Recording')
+    assert.equal(initialReviewMix('artifacts', mixes), 'Karaoke')
+    assert.equal(initialReviewMix('wrong_part', mixes), 'Lead')
+    assert.equal(initialReviewMix('backing', mixes), 'Backing')
+  }
+  for (const status of ['ready', undefined]) {
+    assert.equal(preparing(status), false)
+    assert.equal(canPlayRecording(status), true)
+    assert.equal(reviewSources(snapshot, status).Recording[0].manifest, recording)
+  }
+  const single = reviewSources({ audio: {}, opus: recording }, 'ready')
+  assert.equal(initialReviewMix('wrong_part', single), 'Recording')
+})
+
 test('preset renders replace their parts, including legacy three-channel mixes', () => {
   for (const [lead, preset] of [
     [0, 'karaoke'],

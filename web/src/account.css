@@ -234,8 +234,9 @@
   min-height: 31px;
   border-radius: 9px;
 }
-.ac-versions button:disabled {
+.ac-audition button:disabled {
   opacity: 0.4;
+  cursor: default;
 }
 .ac-panel .ac-versions button[aria-pressed='true'],
 .cp-root .ac-panel .ac-versions button[aria-pressed='true'] {

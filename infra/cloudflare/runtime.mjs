@@ -44,9 +44,10 @@ export async function preview(t, provider, reviewer, service = {}, outboundServi
           ${service.TEST_CLOCK ? `
           // Test-only clock for device idle and session expiry boundaries.
           export class Library extends Core {
-            fetch(req) {
+            async fetch(req) {
               const time = req.headers.get("X-Test-Time")
               if (time) Date.now = () => Number(time)
+              if (req.headers.get("X-Test-Alarm")) await super.alarm()
               return super.fetch(req)
             }
           }` : "export { Core as Library }"}

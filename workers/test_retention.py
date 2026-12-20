@@ -1,5 +1,6 @@
 """Exercise the hosted compaction and repair leases without network or model weights."""
 
+import asyncio
 import hashlib
 import io
 import json
@@ -114,7 +115,8 @@ class Retention(unittest.IsolatedAsyncioTestCase):
                    inputs={key: len(self.archive[key]) for key in inputs}, **fields)
         attempt = native.Attempt(client, {}, job)
         client.slots = fields.get("slots", [])
-        client.base = ("compact/" if "compact" in job else "") + job["id"] + "/" + job["attempt"] + "/"
+        prefix = "recording/" if "recording" in job else "compact/" if "compact" in job else ""
+        client.base = prefix + job["id"] + "/" + job["attempt"] + "/"
         attempt.infer = self.infer
         folder = self.root / directory
         folder.mkdir()
@@ -174,6 +176,60 @@ class Retention(unittest.IsolatedAsyncioTestCase):
     def recovery(self, *names):
         return dict(v=1, source=hashes(self.archive["source"]),
                     files={name: hashes(self.archive[name]) for name in names})
+
+    async def test_retention_only_proves_without_uploading_or_reading_stored_audio(self):
+        self.archive["lead"] = self.archive["instrumental"]
+        slots = list(native.STEMS + compact.SPLIT)
+        for selected, protected in ((slots, False), (slots, True), ([], False)):
+            self.roles.clear()
+            client = Lease(self.archive)
+            with patch.object(compact, "encode", side_effect=AssertionError("Unexpected MP3 encode")), \
+                    patch.object(native.opus, "recording", side_effect=AssertionError("No pending review")):
+                await self.run_job(client, f"v3-{len(selected)}-{protected}", ["source"],
+                                   compact=3, protectedAudio=protected, slots=selected)
+            self.assertEqual(self.roles, ["split", "parts"] if selected and not protected else [])
+            self.assertEqual(set(client.proof), {"original"} if protected else set(selected))
+            self.assertEqual(set(client.keep), set(selected) - {"original"} if protected else {"lead"} & set(selected))
+            self.assertEqual(client.reads, [("input", "source")])
+            self.assertFalse(client.uploads)
+            self.assertEqual(client.finished, dict(source=hashes(self.archive["source"])))
+
+    async def test_on_demand_recording_only_downloads_one_verified_input(self):
+        for name in ("source", "original"):
+            client = Lease(self.archive)
+            metadata = (dict(recovery=self.recovery("original")) if name == "source"
+                        else dict(originalDigests=hashes(self.archive["original"])))
+            with patch.object(compact, "encode", side_effect=AssertionError("Unexpected MP3 encode")):
+                await self.run_job(client, name, [name], recording=1, **metadata)
+            self.assertFalse(self.roles)
+            self.assertIsNone(client.proof)
+            self.assertEqual(client.reads, [("input", name), ("verify", "recording")])
+            self.assertEqual(list(client.uploads), ["recording"])
+            data = client.uploads["recording"]
+            self.assertEqual(client.finished, dict(
+                frames=48000, recording=dict(offset=0, sizes=[len(data)]), size=len(data),
+                readback=hashes(data), lossless=hashes(self.archive["original"])))
+            actual, rate = sf.read(io.BytesIO(data))
+            target, _ = sf.read(io.BytesIO(self.archive["original"]))
+            self.assertEqual((rate, actual.shape), (48000, (48000, 2)))
+            self.assertLess(np.sqrt(np.mean((actual[::160] - target[::147]) ** 2)), .015)
+
+    async def test_on_demand_recording_rejects_mismatches_before_publication(self):
+        for stage in ("source", "restore", "original", "readback"):
+            bad = {"source": ("input", "source"), "original": ("input", "original"),
+                   "readback": ("verify", "recording")}.get(stage)
+            client = Lease(self.archive, corrupt=bad)
+            proof = self.recovery("original")
+            if stage == "restore":
+                proof["files"]["original"] = ["0" * 64]
+            name = "original" if stage == "original" else "source"
+            metadata = (dict(recovery=proof) if name == "source"
+                        else dict(originalDigests=hashes(self.archive["original"])))
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                await self.run_job(client, stage, [name], recording=1, **metadata)
+            self.assertFalse(self.roles)
+            self.assertIsNone(client.finished)
+            self.assertEqual(bool(client.uploads), stage == "readback")
 
     async def recording(self, client, slots, directory, *, protected=False, **fields):
         inputs = ["source", "original"] if "originalDigests" in fields else ["source"]
@@ -323,6 +379,108 @@ class Retention(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.roles[-1], "split")
 
 
+class ReviewWorker(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.job = dict(id="1" * 32, attempt="2" * 32, recording=1, inputs={"original": 10},
+                        originalDigests=["0" * 64])
+        self.fail = "recording/" + self.job["id"] + "/" + self.job["attempt"] + "/fail"
+        self.client = Mock(post=AsyncMock())
+        self.enterContext(patch.object(native.scratch, "require_space"))
+
+    async def test_release_and_retry_after_failed_claim_and_failed_upload(self):
+        complete = asyncio.Event()
+        idle = asyncio.Event()
+        calls = iter([OSError(), self.job, RuntimeError("lease expired"), self.job])
+
+        async def post(*args, **kwargs):
+            result = next(calls, None)
+            if isinstance(result, Exception):
+                raise result
+            if result is None:
+                complete.set()
+                await idle.wait()
+            return result
+
+        self.client.post.side_effect = post
+        with patch.object(native.Attempt, "run", side_effect=[ValueError(), True]) as run, \
+                patch.object(asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            worker = asyncio.create_task(native.review_worker(self.client, asyncio.Event()))
+            try:
+                await asyncio.wait_for(complete.wait(), 2)
+            finally:
+                worker.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker
+        claim = call("recording/claim", recording=1)
+        self.assertEqual(self.client.post.await_args_list, [claim, claim, call(self.fail), claim, claim])
+        self.assertEqual(run.await_count, 2)
+        self.assertEqual(sleep.await_count, 2)
+
+    async def test_reviewer_is_woken_during_repair_and_cancelled_on_shutdown(self):
+        repairing, waiting, reviewing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        never = asyncio.Event()
+        folders = []
+        job = self.job
+
+        async def post(path, **data):
+            if path == "claim":
+                self.assertEqual(data["compact"], 3)
+                self.assertNotIn("recording", data)
+                return dict(id="3" * 32, attempt="4" * 32, repair={"song": {}}, inputs={})
+            if path == "recording/claim":
+                if not waiting.is_set():
+                    waiting.set()
+                    return {"idle": True}
+                return job
+            self.assertEqual(path, self.fail)
+            return {}
+
+        async def events(client, ready, review_ready):
+            await waiting.wait()
+            await repairing.wait()
+            ready.set()
+            review_ready.set()
+            await reviewing.wait()
+            review_ready.set()  # A second wake must not start a parallel reviewer.
+            await never.wait()
+
+        async def process(attempt, folder):
+            folders.append(folder)
+            if "repair" in attempt.job:
+                self.assertIn("repair", attempt.models)
+                repairing.set()
+            else:
+                self.assertEqual(attempt.models, {})
+                self.assertTrue(repairing.is_set())
+                reviewing.set()
+            await never.wait()
+
+        self.client.post.side_effect = post
+        self.enterContext(patch.dict(os.environ, PJEVO_WORKER_URL="https://unused.invalid"))
+        self.enterContext(patch.object(asyncio.get_running_loop(), "add_signal_handler"))
+        self.enterContext(patch.object(native, "Client", return_value=self.client))
+        self.enterContext(patch.object(native.rollout, "installed", return_value=None))
+        self.enterContext(patch.object(native.acquisition, "commands", return_value={}))
+        self.enterContext(patch.object(native.scratch, "recover"))
+        self.enterContext(patch.object(native.os, "access", return_value=True))
+        self.enterContext(patch.object(native, "events", events))
+        self.enterContext(patch.object(remote, "credentials", return_value={}))
+        self.enterContext(patch.object(native.Attempt, "process", process))
+        worker = asyncio.create_task(native.main())
+        try:
+            await asyncio.wait_for(reviewing.wait(), 2)
+            await asyncio.sleep(0)
+            self.assertEqual(len(folders), 2)
+            self.assertNotEqual(*folders)
+            self.assertTrue(all(path.exists() for path in folders))
+        finally:
+            worker.cancel()
+            await asyncio.wait_for(worker, 2)
+        self.assertFalse(any(path.exists() for path in folders))
+        self.assertEqual(self.client.post.await_args_list[-1], call(self.fail))
+        self.assertEqual(self.client.post.await_count, 4)
+
+
 class CpuRecovery(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.job = dict(id="1" * 32, attempt="2" * 32, compact=1, cpu=True, protectedAudio=False,
@@ -380,7 +538,7 @@ class CpuRecovery(unittest.IsolatedAsyncioTestCase):
         version = "a" * 32
         job = dict(id=self.job["id"], attempt=self.job["attempt"], opus=1, inputs={"original": 10})
         self.client.post.side_effect = [{"idle": True}, {"idle": True}, job,
-                                        dict(id=job["id"], attempt=job["attempt"], compact=2)]
+                                        dict(id=job["id"], attempt=job["attempt"], recording=1)]
         with patch.dict(os.environ, PJEVO_WORKER_URL="https://unused.invalid"), \
                 patch.object(remote, "credentials", return_value={}), \
                 patch.object(native, "Client", return_value=self.client), \
@@ -396,16 +554,28 @@ class CpuRecovery(unittest.IsolatedAsyncioTestCase):
                 await backfill.drain(self.client, rebuild="../source")
         self.assertEqual(run.await_count, 2)
         self.assertEqual(self.client.post.await_args_list, [
-            call("compact/claim", compact=2), call("compact/claim", compact=2),
+            call("compact/claim", compact=3), call("compact/claim", compact=3),
             call("opus/rebuild", opus=1, opusRecovery=1, version=version),
-            call("compact/rebuild", compact=2, version=version),
+            call("recording/rebuild", recording=1, version=version),
         ])
 
     async def test_invalid_recording_or_recovery_rejected_before_download(self):
         proof = dict(v=1, source=["0" * 64], files={"original": ["1" * 64]})
         base = dict(id=self.job["id"], attempt=self.job["attempt"], inputs={"source": 10})
         recording = base | dict(compact=2, protectedAudio=False, slots=[])
+        review = base | dict(recording=1, recovery=proof)
         for job in (recording, recording | dict(slots=["../original"]),
+                    recording | dict(compact=3, recovery=proof),
+                    recording | dict(compact=3, inputs={"source": 10, "original": 10}),
+                    review | dict(recording=True), review | dict(compact=3),
+                    review | dict(repair={"song": {}}), review | dict(opus=1),
+                    review | dict(recovery=proof | {"cpu": True}),
+                    review | dict(recovery=proof | {"files": {"lead": ["1" * 64]}}),
+                    review | dict(inputs={"source": 10, "original": 10}),
+                    review | dict(inputs={"../original": 10}),
+                    review | dict(inputs={"original": 10}, originalDigests=["1" * 64]),
+                    review | dict(inputs={"source": native.BLOCK + 1}),
+                    base | dict(recording=1, inputs={"original": 10}, originalDigests=["bad"]),
                     recording | dict(slots=["original"], recovery=proof),
                     recording | dict(inputs={"source": 10, "original": 10}),
                     recording | dict(recovery=proof | {"cpu": True}),

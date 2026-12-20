@@ -30,7 +30,9 @@ async def drain(client, historical=False, *, cpu_recovery=False, opus_only=False
 async def _drain(client, historical, cpu_recovery, opus_only, rebuild, models):
     if rebuild is not None:
         transfer.check(re.fullmatch("[a-f0-9]{32}", rebuild))
-    label = "CPU verification" if cpu_recovery else "Opus recording" if opus_only else "Opus"
+    recording = opus_only and rebuild is not None
+    label = ("CPU verification" if cpu_recovery else "Review recording" if recording
+             else "Opus retention" if opus_only else "Opus")
     failures = 0
     unavailable = 0
     while True:
@@ -39,10 +41,10 @@ async def _drain(client, historical, cpu_recovery, opus_only, rebuild, models):
         try:
             if cpu_recovery:
                 job = await client.post("compact/claim", compact=1, cpu=True)
-            elif opus_only and rebuild is not None:
-                job = await client.post("compact/rebuild", compact=2, version=rebuild)
+            elif recording:
+                job = await client.post("recording/rebuild", recording=1, version=rebuild)
             elif opus_only:
-                job = await client.post("compact/claim", compact=2)
+                job = await client.post("compact/claim", compact=3)
             elif rebuild is not None:
                 job = await client.post("opus/rebuild", opus=1, opusRecovery=1, version=rebuild)
             else:
@@ -59,8 +61,10 @@ async def _drain(client, historical, cpu_recovery, opus_only, rebuild, models):
             return
         if cpu_recovery:
             transfer.check(job.get("compact") == 1 and job.get("cpu") is True)
+        elif recording:
+            transfer.check(job.get("recording") == 1)
         elif opus_only:
-            transfer.check(job.get("compact") == 2 and "cpu" not in job)
+            transfer.check(job.get("compact") == 3 and "cpu" not in job and "recording" not in job)
         else:
             transfer.check(job.get("opus") == 1 and "cpu" not in job and "compact" not in job)
         attempt = native.Attempt(client, models, job)
@@ -97,9 +101,9 @@ async def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--historical", action="store_true", help="Only encode inactive review and rollback versions")
     mode.add_argument("--cpu-recovery", action="store_true", help="Recheck retained stems with the CPU separator")
-    mode.add_argument("--opus-only", action="store_true", help="Migrate review recordings to Opus")
+    mode.add_argument("--opus-only", action="store_true", help="Verify recovery and retain Opus playback only")
     mode.add_argument("--rebuild", metavar="VERSION", help="Regenerate Opus packs for a specific version")
-    mode.add_argument("--rebuild-recording", metavar="VERSION", help="Regenerate the original review recording")
+    mode.add_argument("--rebuild-recording", metavar="VERSION", help="Regenerate a pending review's original recording")
     args = parser.parse_args()
     client = native.Client(os.environ["PJEVO_WORKER_URL"], remote.credentials())
     if args.rebuild_recording is not None:

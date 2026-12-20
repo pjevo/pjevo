@@ -1,13 +1,21 @@
 import { t, tIfKnown } from './i18n.ts'
 import { useEffect, useRef, useState } from 'react'
-import { Check, Crosshair, Pause, Play, X } from 'lucide-react'
+import { Check, Crosshair, Headphones, Pause, Play, X } from 'lucide-react'
 import { accountHeaders } from './account'
 import { api } from './api'
 import { bufferSeconds, openTrack, startSeconds, type Clip, type Track } from './audioStream'
 import { compactPath } from './mp3'
 import { OpusStream } from './opus'
 import { sectionEnd } from './opusMix'
-import { reviewKey, reviewSources, type ReviewSource } from './reviewAudio'
+import {
+  canPlayRecording,
+  initialReviewMix,
+  preparing,
+  reviewKey,
+  reviewSources,
+  type RecordingStatus,
+  type ReviewSource,
+} from './reviewAudio'
 import { DeviceAudio } from './DeviceAudio'
 import { reasonLabels, repairTitles } from './Feedback'
 import { partColor } from './lyricParts'
@@ -21,14 +29,22 @@ export type Issue = {
   note: string
   status: string
   repair: keyof typeof repairTitles | null
+  recordingStatus?: RecordingStatus
 }
 type Snapshot = Pick<Details, 'audio' | 'lyrics' | 'singers' | 'instrumental' | 'opus' | 'recording'>
 type Comparison = {
   status: keyof typeof repairTitles
+  recordingStatus?: RecordingStatus
   duration: number
   original: Snapshot
   fixed: Snapshot | null
 }
+const recordingTitles = {
+  queued: 'Source recording queued',
+  processing: 'Preparing source recording…',
+  ready: 'Source recording ready',
+  failed: 'Source recording unavailable',
+} as const
 
 export const timeLabel = (t: number) =>
   Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
@@ -47,8 +63,7 @@ class Audition {
     this.offset = issue.position ?? 0
     this.devices.setup(this.ctx)
     this.master.connect(this.devices.destination)
-    void this.ctx.resume().catch(() => {})
-    window.dispatchEvent(new Event('pjevo:review-start'))
+    if (canPlayRecording(issue.recordingStatus)) void this.ctx.resume().catch(() => {})
   }
   position() {
     if (!this.start) return this.offset
@@ -122,24 +137,27 @@ function ReviewPlayer({ player }: { player: Audition }) {
   const { issue } = player
   const [data, setData] = useState<Comparison>()
   const [fixed, setFixed] = useState(false)
-  const [mode, setMode] = useState(
-    issue.reason === 'backing'
-      ? 'Backing'
-      : issue.reason === 'wrong_part'
-        ? 'Lead'
-        : ['lead_bleed', 'artifacts', 'other'].includes(issue.reason)
-          ? 'Karaoke'
-          : 'Recording',
-  )
+  const [mix, setMix] = useState('Recording')
   const [time, setTime] = useState(player.offset)
-  const [playing, setPlaying] = useState(true)
+  const [playing, setPlaying] = useState(canPlayRecording(issue.recordingStatus))
   const [error, setError] = useState('')
+  const [retrying, setRetrying] = useState(false)
+  const [check, setCheck] = useState(0)
   const [loading, setLoading] = useState(true)
   const [seek, setSeek] = useState(0)
   const cache = useRef(new Map<string, Track>())
   useEffect(() => {
+    const stop = () => setPlaying(false)
+    window.addEventListener('pjevo:player-start', stop)
+    return () => {
+      window.removeEventListener('pjevo:player-start', stop)
+      player.close()
+    }
+  }, [player])
+  useEffect(() => {
     const controller = new AbortController()
     let timer: number
+    let first = check === 0
     async function refresh() {
       try {
         const result = await api<Comparison>('account/review/' + issue.id, {
@@ -147,30 +165,42 @@ function ReviewPlayer({ player }: { player: Audition }) {
           cache: 'no-store',
         })
         if (controller.signal.aborted) return
+        if (first) {
+          const mixes = reviewSources(result.original, result.recordingStatus)
+          // A stale inbox may say ready. Leave the source selected and
+          // paused until the reviewer explicitly chooses another mix.
+          if (mixes.Recording) setMix(initialReviewMix(issue.reason, mixes))
+          else setPlaying(false)
+          first = false
+        }
+        setRetrying(false)
         setData(result)
-        if (['queued', 'processing'].includes(result.status))
+        if (preparing(result.status) || preparing(result.recordingStatus))
           timer = window.setTimeout(refresh, 5000)
       } catch (e) {
         if (controller.signal.aborted) return
-        if ((e as { status?: number }).status === 404) setData(undefined)
-        setPlaying(false)
-        setError('Preview unavailable. Reopen reports to refresh.')
+        const status = (e as { status?: number }).status
+        if (!status || status === 429 || status >= 500) {
+          if (first) setPlaying(false)
+          setRetrying(true)
+          timer = window.setTimeout(refresh, 10000)
+        } else {
+          setRetrying(false)
+          setData(undefined)
+          setPlaying(false)
+          setError('Preview unavailable. Reopen reports to refresh.')
+        }
       }
     }
     void refresh()
-    const stop = () => setPlaying(false)
-    window.addEventListener('pjevo:player-start', stop)
     return () => {
-      window.removeEventListener('pjevo:player-start', stop)
       controller.abort()
       clearTimeout(timer)
-      player.close()
     }
-  }, [player])
+  }, [player, check])
 
   const version = fixed && data?.fixed ? data.fixed : data?.original
-  const mixes = version ? reviewSources(version) : {}
-  const mix = mixes[mode] ? mode : Object.keys(mixes)[0]
+  const mixes = version ? reviewSources(version, data?.recordingStatus) : {}
   const selected = mixes[mix]
   const paths = selected?.map(reviewKey).join('|')
   const manifest =
@@ -179,6 +209,13 @@ function ReviewPlayer({ player }: { player: Audition }) {
   const marker = Math.min(issue.position ?? 0, Math.max(0, duration - 0.1))
   useEffect(() => {
     if (!duration || !playing) return
+    // Never switch to a different mix when comparing versions or waiting
+    // for the original recording. A later refresh must not start playback.
+    if (!paths) {
+      setPlaying(false)
+      return
+    }
+    window.dispatchEvent(new Event('pjevo:review-start'))
     const controller = new AbortController()
     const { signal } = controller
     let frame = 0
@@ -186,12 +223,12 @@ function ReviewPlayer({ player }: { player: Audition }) {
     async function begin() {
       setLoading(true)
       try {
-        if (!paths) throw new Error()
         // Retain at most the selected mix for each version.
-        const retain = new Set([
-          ...((data?.fixed && reviewSources(data.fixed)[mix]?.map(reviewKey)) || []),
-          ...((data && reviewSources(data.original)[mix]?.map(reviewKey)) || []),
-        ])
+        const retain = new Set(
+          [data?.original, data?.fixed].flatMap((side) =>
+            side ? reviewSources(side, data?.recordingStatus)[mix]?.map(reviewKey) ?? [] : [],
+          ),
+        )
         for (const url of cache.current.keys()) if (!retain.has(url)) cache.current.delete(url)
         if (player.offset >= duration) player.offset = marker
         const tracks = await Promise.all(
@@ -261,7 +298,6 @@ function ReviewPlayer({ player }: { player: Audition }) {
   }, [player, paths, duration, playing, seek])
 
   function resume() {
-    window.dispatchEvent(new Event('pjevo:review-start'))
     void player.ctx.resume().catch(() => {})
     setError('')
     setPlaying(true)
@@ -272,7 +308,18 @@ function ReviewPlayer({ player }: { player: Audition }) {
     setTime(at)
     setSeek((n) => n + 1)
   }
-  if (!data) return <small role="status">{tIfKnown(error) || t('Loading report…')}</small>
+  const retryMessage = t('Couldn’t load the preview. Retrying…')
+  if (!data)
+    return (
+      <small role="status">
+        {retrying ? retryMessage : tIfKnown(error) || t('Loading report…')}
+      </small>
+    )
+  const status =
+    mixes.Recording || preparing(data.recordingStatus) ? data.recordingStatus : 'failed'
+  const options = Object.keys(mixes)
+  if (!mixes.Recording) options.push('Recording')
+  if (!selected && mix !== 'Recording') options.push(mix)
   const line = version?.lyrics.findLast((l) => l.start <= time)
   const singer = version?.singers?.segments.find(
     (s) => s.start <= time && time < s.end,
@@ -289,18 +336,32 @@ function ReviewPlayer({ player }: { player: Audition }) {
       </div>
       <div className="ac-row">
         <small role="status">{t(repairTitles[data.status] ?? 'No fix available')}</small>
-        {Object.keys(mixes).length > 1 && (
+        {options.length > 1 && (
           <select
             aria-label={t('Preview mix')}
             value={mix}
-            onChange={(e) => setMode(e.target.value)}
+            onChange={(e) => setMix(e.target.value)}
           >
-            {Object.keys(mixes).map((m) => (
-              <option key={m} value={m}>{tIfKnown(m)}</option>
+            {options.map((m) => (
+              <option key={m} value={m} disabled={!mixes[m]}>
+                {tIfKnown(m)}
+              </option>
             ))}
           </select>
         )}
       </div>
+      {status && (
+        <div className="ac-row">
+          <small role="status">{t(recordingTitles[status])}</small>
+          {status === 'failed' && (
+            <button onClick={() => setCheck((n) => n + 1)}>{t('Check again')}</button>
+          )}
+        </div>
+      )}
+      {retrying && <small role="status">{retryMessage}</small>}
+      {!selected && mix !== 'Recording' && (
+        <small role="status">{t('This mix is unavailable for this version.')}</small>
+      )}
       <div className="ac-line">
         {singer && <b style={{ color: partColor(singer) }}>{t('Part {number}', { number: singer })} · </b>}
         {line && time <= line.end ? (
@@ -332,6 +393,7 @@ function ReviewPlayer({ player }: { player: Audition }) {
       <div className="ac-row">
         <button
           className="ac-main"
+          disabled={!selected}
           aria-label={playing ? t('Pause preview') : t('Play preview')}
           onClick={() => (playing ? setPlaying(false) : resume())}
         >
@@ -346,6 +408,7 @@ function ReviewPlayer({ player }: { player: Audition }) {
         </small>
         <button
           title={t('Replay from report')}
+          disabled={!selected}
           aria-label={t('Replay from report')}
           onClick={() => {
             jump(marker)
@@ -382,15 +445,27 @@ export function ReviewReports({
           {player?.issue.id === i.id ? (
             <ReviewPlayer player={player} />
           ) : (
-            <button
-              className="ac-listen"
-              disabled={!i.title || !i.repair}
-              onClick={() => setPlayer(new Audition(i))}
-            >
-              <Play size={14} fill="currentColor" />{' '}
-              {t('Play at {time}', { time: timeLabel(i.position ?? 0) })}
-              <small>{i.repair ? t(repairTitles[i.repair]) : t('Unavailable')}</small>
-            </button>
+            <>
+              {i.recordingStatus && <small>{t(recordingTitles[i.recordingStatus])}</small>}
+              <button
+                className="ac-listen"
+                disabled={!i.title || !i.repair}
+                onClick={() => setPlayer(new Audition(i))}
+              >
+                {canPlayRecording(i.recordingStatus) ? (
+                  <>
+                    <Play size={14} fill="currentColor" />
+                    {t('Play at {time}', { time: timeLabel(i.position ?? 0) })}
+                  </>
+                ) : (
+                  <>
+                    <Headphones size={14} />
+                    {t('Open preview')}
+                  </>
+                )}
+                <small>{i.repair ? t(repairTitles[i.repair]) : t('Unavailable')}</small>
+              </button>
+            </>
           )}
           <div className="ac-row ac-decide">
             <button onClick={() => review(i.id, true)}>

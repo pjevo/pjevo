@@ -39,8 +39,14 @@ async function fixture(t, v = compacted) {
             const db = this.api.db
             for (const [scope, key, value] of await req.json())
               value ? db.put(scope, key, value) : db.del(scope, key)
+            if (req.headers.has("X-Alarm-Time")) {
+              const time = Number(req.headers.get("X-Alarm-Time"))
+              Date.now = () => time
+              await super.alarm()
+            }
             return Response.json({
               active: db.get("song", "${songId}")?.version, queue: db.all("compactQueue"),
+              recording: db.get("recording", "${songId}"), due: db.get("recordingDue", "${songId}"),
               packs: db.get("opusFiles", "${version}"), owners: db.all("opusOwners"),
               garbage: db.sql.exec("SELECT key FROM garbage").toArray().map(r => r.key),
             })
@@ -56,7 +62,7 @@ async function fixture(t, v = compacted) {
   const post = (path, body = {}, status = 200) => json(processor(mf, path, body), status)
   const state = (...changes) => post("fixture", changes)
   await state(
-    ["sessions", hash(token), { user: owner, id: id(5), expires: Date.now() + 600000 }],
+    ["sessions", hash(token), { user: owner, id: id(5), expires: Date.now() + 86400000 }],
     ["users", owner, { id: owner, registered: true, earned: 0 }],
     ["active", owner, { id: id(6), session: id(5), song: songId, at: Date.now() }],
     ["song", songId, { id: songId, version, status: "ready", hasStems: true, duration: 1 }],
@@ -117,6 +123,64 @@ test("A missing pair uses only verified missing slots and an opted-in processor"
   assert.ok((await details()).opus.low.harmony)
   assert.equal((await status()).karaoke.flacBytes, "backing".length + 4)
   assert.deepEqual(await post("claim", capabilities), { idle: true })
+})
+
+test("Legacy review cleanup requires explicit authorization and rechecks every pending report before expiry", async t => {
+  const { mf, post, bucket, state, details } = await fixture(t)
+  const original = await post("claim", capabilities)
+  await post(base(original) + "finish", await upload(mf, original))
+  const before = await details()
+  const key = "audio/" + id(33)
+  const bytes = Buffer.alloc(128)
+  bytes.write("OggS")
+  bytes.write("OpusHead\x01\x02", 28)
+  await bucket.put(key, bytes)
+  const rec = {
+    generation: id(34), frames: 48000, source: [hash("source")], lossless: [hash("original")],
+    original: { offset: 0, sizes: [128] },
+    file: { size: 128, type: "audio/ogg", parts: [{ key, size: 128, digest: hash(bytes) }] },
+  }
+  const alarm = time => json(processor(mf, "fixture", [], { ...worker, "X-Alarm-Time": String(time) }))
+  const now = Date.now()
+  const requested = { recording: 1, retire: "unused" }
+  const retire = () => post("recording/retire", requested)
+  const pending = { id: id(35), songId, status: "pending" }
+  await state(["recording", songId, rec])
+  assert.equal((await alarm(now + 4000000)).due, undefined)
+  assert.equal((await processor(mf, "recording/retire", requested, auth)).status, 401)
+  await post("recording/retire", { recording: 1 }, 400)
+  await state(["reports", pending.id, pending])
+  assert.equal((await retire()).skipped.pending, 1)
+  await state(["reports", pending.id], ["recording", songId, { ...rec, source: [hash("other")] }])
+  assert.equal((await retire()).skipped.unsafe, 1)
+  await state(["recording", songId, rec])
+  await bucket.delete("source")
+  assert.equal((await retire()).skipped.unsafe, 1)
+  await bucket.put("source", "source")
+  // Even a reference outside the song must prevent retiring a shared key.
+  await state(["source", id(50), rec.file])
+  assert.equal((await retire()).skipped.unsafe, 1)
+  await state(["source", id(50)], ["recording", songId, rec])
+  const result = await retire()
+  assert.deepEqual([result.songs, result.chunks, result.bytes], [1, 1, 128])
+  assert.equal((await retire()).songs, 0)
+  const due = (await state()).due
+  assert.ok(due.expires > now + 4000000)
+  await state(["reports", pending.id, pending])
+  const saved = await alarm(due.expires + 1)
+  assert.deepEqual(saved.recording, rec)
+  assert.ok(!saved.garbage.includes(key))
+  await state(["reports", pending.id])
+  assert.equal((await retire()).songs, 1)
+  const expiry = (await state()).due.expires
+  await alarm(expiry + 1)
+  const after = await alarm(expiry + 1000)
+  assert.equal(after.recording, undefined)
+  assert.equal(await bucket.head(key), null)
+  assert.ok(await bucket.head("source"))
+  assert.ok(await bucket.head("kept"))
+  for (const pack of Object.values(after.packs.files)) assert.ok(await bucket.head(pack.parts[0].key))
+  assert.deepEqual((await details()).opus, before.opus)
 })
 
 test("Rebuilding damaged objects swaps both packs together and preserves authorized old ranges", async t => {

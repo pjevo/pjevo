@@ -5,6 +5,7 @@ import { allowsPlayback, settle, reserveRequest, settleRequest, reward } from ".
 import { type Asset, type Files, coverDownload, download, keys, publish, revalidate } from "./objects.ts"
 import { type Catalog, artistNames, external, musicText } from "./catalog.ts"
 import { cancelOpus, opusAsset, opusDetails, removeOpus } from "./opus.ts"
+import { cancelRecording, enqueueRecording, reportClosed } from "./recordings.ts"
 
 export type Version = {
   id: string
@@ -433,6 +434,7 @@ function parseLrc(value: string) {
 export function remove(db: DB, s: Doc) {
   clearMusic(db, s.id)
   cancelOpus(db, s.id)
+  cancelRecording(db, s.id)
   const rec = db.get<Recording>("recording", s.id)
   if (rec) {
     db.retire(keys({ recording: rec.file }))
@@ -496,6 +498,7 @@ export function decision(db: DB, r: Doc, approve: boolean) {
     for (const i of pending.slice(1)) db.put("reports", i.id, { ...i, status: "duplicate" })
   }
   db.put("reports", r.id, { ...r, status: approve ? "approved" : "rejected" })
+  reportClosed(db, r.songId)
 }
 // Only the reviewer gets account identities. Never send the user record,
 // which also contains preferences, credits and other private state.
@@ -663,6 +666,7 @@ export function feedback(db: DB, a: Actor, s: Doc, method: string, action: strin
         added = true
       }
       if (added) {
+        enqueueRecording(db, s.id, s.version)
         db.put("repair", r.id, r)
         if (!db.get("jobs", r.id))
           db.put("jobs", r.id, {

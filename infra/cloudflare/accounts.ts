@@ -20,6 +20,7 @@ import {
   isReviewer,
 } from "./state.ts"
 import { balance, member, settle, entry, releaseDuplicateRequests, releasePlayer } from "./wallet.ts"
+import { recordingStatus, reportClosed } from "./recordings.ts"
 
 const cookie = "__Host-pjevo",
   day = 86400000
@@ -148,7 +149,10 @@ function purge(db: DB, u: string, into?: User) {
       if (into && ["reports", "holds", "votes", "savedRequests"].includes(scope)) {
         if (scope === "holds") data.month = "" // Guest monthly credit cannot be refunded as member credit.
         db.put(scope, key, { ...data, user: into.id })
-      } else db.del(scope, key)
+      } else {
+        db.del(scope, key)
+        if (scope === "reports" && data.status === "pending") reportClosed(db, data.songId)
+      }
     }
   }
 }
@@ -376,7 +380,8 @@ export async function account(db: DB, req: Request, a: Actor, path: string, p: D
     ...(path === "export"
       ? { playlists: db.all("lists:" + u), songs: db.all("personal:" + u) }
       : a.reviewer
-        ? { inbox: issues.filter((r) => r.status === "pending" && r.user !== u).map(show) }
+        ? { inbox: issues.filter((r) => r.status === "pending" && r.user !== u)
+            .map(r => ({ ...show(r), recordingStatus: recordingStatus(db, r.songId) })) }
         : {}),
   })
 }

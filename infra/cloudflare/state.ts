@@ -55,7 +55,7 @@ export async function body(req: Request, max?: number): Promise<Doc> {
 // Only cache scopes written through put/del. The two bulk cleanup paths
 // explicitly drop affected lists. Never cache sessions or playback grants.
 const cachedLists = new Set([
-  "jobs", "music", "tracks", "queue", "worker", "speed", "repair", "holds", "opusJob", "instrumentalScan",
+  "jobs", "music", "tracks", "queue", "worker", "speed", "repair", "holds", "opusJob", "instrumentalScan", "recordingJob",
 ])
 // Only descriptors for authorized reads. Leave lyrics and singer timelines
 // out of range requests, even on the first read of a lossless version.
@@ -67,6 +67,9 @@ const mediaColumns = {
   opusFiles: "value",
 }
 const maxMediaBytes = 1024 * 1024
+const audioOwners = [
+  "source", "cover", "version", "opusFiles", "retiringAudio", "retiringMp3", "retiringOpus", "retiringRecording",
+]
 export class DB {
   onLibraryChange?: (scope: string, key?: string) => void
   // Most UI polls read the same library. Keep an in-memory copy while the
@@ -80,6 +83,37 @@ export class DB {
   private readonly maxListChars = 6_000_000
   private mediaCache = new Map<string, { value: string; bytes: number }>()
   private mediaBytes = 0
+  // Built only for a review recording sweep. Keep just the recording chunk
+  // keys. A reference anywhere else vetoes deletion, even across songs.
+  private reviewOwners?: Map<string, string>
+  private excludeShared(data: string) {
+    // Chunks are canonical JSON produced by put(), including during imports.
+    for (const match of data.matchAll(/"key":("(?:[^"\\]|\\.)*")/g))
+      this.reviewOwners!.delete(JSON.parse(match[1]))
+  }
+  ownsRecording(songId: string, chunks: string[]) {
+    if (!this.reviewOwners) {
+      const owners = new Map<string, string>()
+      for (const row of this.sql.exec(
+        "SELECT key,json_extract(value,'$.file.parts') AS parts FROM records WHERE scope='recording'",
+      )) {
+        for (const part of JSON.parse(String(row.parts ?? "[]")))
+          owners.set(part.key, owners.has(part.key) ? "" : String(row.key))
+      }
+      this.reviewOwners = owners
+      try {
+        const scopes = audioOwners.map(() => "?").join(",")
+        for (const row of this.sql.exec(
+          "SELECT CASE WHEN scope='version' THEN json_extract(value,'$.files','$.compact') ELSE value END AS files " +
+          "FROM records WHERE scope IN (" + scopes + ") OR scope GLOB 'parts:*' OR scope GLOB 'import:*'", ...audioOwners,
+        )) this.excludeShared(String(row.files))
+      } catch (e) {
+        this.reviewOwners = undefined
+        throw e
+      }
+    }
+    return chunks.length > 0 && chunks.every(k => this.reviewOwners!.get(k) === songId)
+  }
   private dropMedia(id: string) {
     this.mediaBytes -= this.mediaCache.get(id)?.bytes ?? 0
     this.mediaCache.delete(id)
@@ -144,6 +178,13 @@ export class DB {
       "CREATE INDEX IF NOT EXISTS reports_by_user ON records(json_extract(value,'$.user'),json_extract(value,'$.songId')) WHERE scope='reports'",
     )
     storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS pending_by_song ON records(json_extract(value,'$.songId')) " +
+      "WHERE scope='reports' AND json_extract(value,'$.status')='pending'",
+    )
+    storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS recording_expiry ON records(json_extract(value,'$.expires')) WHERE scope='recordingDue'",
+    )
+    storage.sql.exec(
       "CREATE INDEX IF NOT EXISTS votes_by_song ON records(json_extract(value,'$.songId'),json_extract(value,'$.rating')) WHERE scope='votes'",
     )
     storage.sql.exec(
@@ -163,6 +204,12 @@ export class DB {
   get sql() {
     return this.storage.sql
   }
+  hasPendingReport(songId: string) {
+    return !!this.sql.exec(
+      "SELECT 1 FROM records INDEXED BY pending_by_song WHERE scope='reports' " +
+      "AND json_extract(value,'$.status')='pending' AND json_extract(value,'$.songId')=? LIMIT 1", songId,
+    ).toArray().length
+  }
   tx<T>(fn: () => T): T {
     try {
       return this.storage.transactionSync(fn)
@@ -173,6 +220,7 @@ export class DB {
       this.listChars = 0
       this.mediaCache.clear()
       this.mediaBytes = 0
+      this.reviewOwners = undefined
       this.onLibraryChange?.("reset")
       throw e
     }
@@ -226,6 +274,9 @@ export class DB {
       (scope.startsWith("personal:") && this.requesterLists.has("song") &&
         this.get(scope, key)?.requestedByMe === (v as Doc).requestedByMe)
     this.sql.exec("INSERT OR REPLACE INTO records VALUES (?,?,?)", scope, key, data)
+    if (scope === "recording") this.reviewOwners = undefined
+    else if (this.reviewOwners && (audioOwners.includes(scope) || scope.startsWith("parts:") || scope.startsWith("import:")))
+      this.excludeShared(data)
     this.invalidateMedia(scope, key)
     if (!keepRequesters) this.changed(scope)
     if (scope === "song") this.songs?.set(key, JSON.parse(data))
