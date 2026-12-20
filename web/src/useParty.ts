@@ -3,7 +3,7 @@ import { getStore, saveStore } from './api'
 import { account, accountHeaders, handleStatus, refreshBalance } from './account'
 import { activeTurn, adoptPartyTurn, finishTurn } from './creditPlay'
 import { t, type MessageKey } from './i18n'
-import { PartyClock, queueEdit, type Mix, type Room } from './party'
+import { maxPartyAdvanceMs, PartyClock, queueEdit, type Mix, type Room } from './party'
 import { forgetParty, partyKey, rememberParty, savedParty, type Monitor, type SavedParty } from './partySession'
 import type { Action } from './useUpNext'
 
@@ -79,7 +79,7 @@ export function useParty(
   const [connecting, setConnecting] = useState(false)
   const [advance, setAdvance] = useState(() => {
     const ms = getStore('partyAdvance', 0)
-    return Number.isInteger(ms) && Math.abs(ms) <= 500 ? ms : 0
+    return Number.isInteger(ms) && Math.abs(ms) <= maxPartyAdvanceMs ? ms : 0
   })
   const [offline, setOffline] = useState(false)
   const [error, setError] = useState<MessageKey>()
@@ -418,6 +418,7 @@ export function useParty(
       saveStore('partyAdvance', ms)
     },
     error: error && t(error),
+    clearError: () => setError(undefined),
     now: session?.clock.now ?? Date.now,
     grant: session ? grant(session) : undefined,
     create: (name: string) => void connect(name),

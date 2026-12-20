@@ -176,6 +176,8 @@ export default {
   Testing: 'Testiranje',
   Live: 'Uživo',
   'Use mic while singing': 'Koristi mikrofon dok pjevaš',
+  'Keep screen on': 'Drži zaslon uključenim',
+  'The browser couldn’t keep the screen on.': 'Preglednik nije mogao zadržati zaslon uključenim.',
   'Mic level': 'Glasnoća mikrofona',
   'Refresh devices': 'Osvježi uređaje',
   'Stop live microphone': 'Isključi mikrofon uživo',

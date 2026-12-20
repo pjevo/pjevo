@@ -315,11 +315,21 @@ async function run(browser, engine, session) {
     assert.ok(faded > 0 && faded < 1)
     assert.equal(await header.evaluate((el) => getComputedStyle(el).opacity), '0')
     assert.deepEqual(await transport.boundingBox(), beforeHide)
-    if (mobile) await page.touchscreen.tap(12, 12)
+    const play = transport.locator('.cp-play')
+    const box = await play.boundingBox()
+    const tapPlay = () => page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    if (mobile) await tapPlay()
     else await page.mouse.move(12, 12)
     await opacity('1')
     assert.equal(await tray.evaluate((el) => getComputedStyle(el).opacity), '1')
     assert.equal(await header.evaluate((el) => getComputedStyle(el).opacity), '1')
+    if (mobile) {
+      assert.equal(await play.getAttribute('aria-label'), 'Pause', 'waking the transport must not pause')
+      await tapPlay()
+      await track(0, false)
+      await tapPlay()
+      await track(0)
+    }
     phase = 'expanded queue and typing'
     await page.locator('.sq-tabs button').nth(2).click()
     const field = page.getByLabel('Search songs for queue')

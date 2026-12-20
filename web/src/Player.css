@@ -850,6 +850,7 @@
   background: var(--active);
 }
 .cp-stem {
+  --stem: var(--active);
   display: grid;
   grid-template-columns: 41px minmax(0, 1fr);
   border-radius: 11px;
@@ -972,7 +973,12 @@
 .cp-dim .cp-fader {
   --stem: #c1c1c8;
 }
-.cp-stem .cp-isolate {
+.cp-stem label {
+  display: grid;
+  place-items: center;
+}
+.cp-stem .cp-isolate,
+.cp-stem label {
   color: var(--stem);
   border-radius: 11px 0 0 11px;
   background: color-mix(in srgb, var(--stem) 10%, transparent);
@@ -1821,7 +1827,6 @@
   background: var(--wash);
   color: var(--active);
 }
-.cp-party-mix label,
 .cp-personal {
   display: grid;
   grid-template-columns: auto 1fr;

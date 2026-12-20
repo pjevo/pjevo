@@ -40,6 +40,7 @@ import {
   Captions,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock3,
   Disc3,
@@ -79,6 +80,7 @@ import './Player.css'
 import { AmbientCover, type useCoverTheme } from './CoverTheme'
 import { useMediaControls } from './useMediaControls'
 import { useIdleControls } from './useIdleControls'
+import { useScreenWakeLock } from './useScreenWakeLock'
 import { readPlayback, savePlayback, tryResume } from './playbackResume'
 import { listening } from './listening'
 import LeadParts, { PartLabel, partAt } from './LeadParts'
@@ -105,7 +107,7 @@ import {
 import Feedback, { rateGood, repairVersion, type Repair } from './Feedback'
 import RecordingCredits, { CreditsDetails } from './RecordingCredits'
 import { DeviceAudio } from './DeviceAudio'
-import DeviceControls from './DeviceControls'
+import DeviceControls, { DeviceButton } from './DeviceControls'
 import PlaylistPicker from './PlaylistPicker'
 import { usePlaylists } from './usePlaylists'
 import PartyControls from './PartyControls'
@@ -173,16 +175,17 @@ const channels = [
   { index: 3, name: 'Doubled vocals', Icon: Layers2, color: '#79dce5' },
   { index: 2, name: 'Instruments', Icon: Music2, color: '#ffb580' },
 ] as const
-function StemFader({
-  channel: { index, name },
+function MixFader({
+  id,
+  label,
   level,
   onChange,
 }: {
-  channel: (typeof channels)[number]
+  id: string
+  label: string
   level: number
-  onChange: (i: number, level: number) => void
+  onChange: (level: number) => void
 }) {
-  const label = t(name)
   const caption = (
     <>
       <span>{label}</span>
@@ -199,14 +202,14 @@ function StemFader({
         {caption}
       </span>
       <input
-        id={'cp-fader-' + index}
+        id={id}
         type="range"
         min="0"
         max="100"
         aria-label={label}
         aria-valuetext={level + '%'}
         value={level}
-        onChange={(e) => onChange(index, +e.target.value)}
+        onChange={(e) => onChange(+e.target.value)}
       />
     </div>
   )
@@ -1310,10 +1313,17 @@ export default function Player(props: PlayerProps) {
     lastQueueOpen.current = queueOpen
   }, [queueOpen, expanded])
   const editorReturn = useRef<'feedback' | 'mixer'>('feedback')
+  const devicesReturn = useRef<'mixer' | null>(null)
   function openDock(next: Dock | null) {
     if (next === 'editor') editorReturn.current = active === 'feedback' ? 'feedback' : 'mixer'
+    if (next === 'devices') devicesReturn.current = active === 'mixer' ? 'mixer' : null
     setFeedbackReceipt('')
     onDockChange(active === next ? null : next)
+  }
+  function closeDock() {
+    if (active === 'editor') openDock(editorReturn.current)
+    else if (active === 'devices') openDock(devicesReturn.current)
+    else openDock(null)
   }
   const restore = useRef<{ id: string; time: number; wanted: boolean; played: boolean } | null>(
     null,
@@ -1321,6 +1331,7 @@ export default function Player(props: PlayerProps) {
   const [fullscreen, setFullscreen] = useState(false)
   const area = useRef<HTMLDivElement>(null)
   const idle = useIdleControls(area, expanded && playing && !!id)
+  const screen = useScreenWakeLock(expanded && !!id && !props.layout)
   const lastPlayToken = useRef(0)
   const lastRetry = useRef(0)
   const propsRef = useRef(props)
@@ -2194,7 +2205,7 @@ export default function Player(props: PlayerProps) {
       )
       if (dialog) return
       if (e.key === 'Escape' && expanded) {
-        if (active) openDock(active === 'editor' ? editorReturn.current : null)
+        if (active) closeDock()
         else if (!document.fullscreenElement) shrink()
         e.stopPropagation()
         return
@@ -2571,7 +2582,12 @@ export default function Player(props: PlayerProps) {
             >
               {soloIndex === i ? <Headphones size={17} /> : <Icon size={17} />}
             </button>
-            <StemFader channel={channel} level={displayLevel(i)} onChange={setLevel} />
+            <MixFader
+              id={'cp-fader-' + i}
+              label={t(name)}
+              level={displayLevel(i)}
+              onChange={(value) => setLevel(i, value)}
+            />
           </div>
         )
       })}
@@ -2676,9 +2692,17 @@ export default function Player(props: PlayerProps) {
         <h3>
           <SlidersHorizontal size={17} /> {t('Vocal mix')}
         </h3>
-        <button className="cp-icon" aria-label={t('Close mixer')} onClick={() => openDock(null)}>
-          <X />
-        </button>
+        <div className="cp-actions">
+          <DeviceButton
+            onClick={() => {
+              engine.context()
+              openDock('devices')
+            }}
+          />
+          <button className="cp-icon" aria-label={t('Close mixer')} onClick={closeDock}>
+            <ChevronRight />
+          </button>
+        </div>
       </div>
       {room && (
         <div className="cp-party-mix">
@@ -2693,16 +2717,17 @@ export default function Player(props: PlayerProps) {
             </div>
           )}
           {stage ? (
-            <label>
-              <span>{t('Stage volume')}</span>
-              <input
-                type="range"
-                className="cp-range"
-                value={Math.round(room.volume * 100)}
-                onChange={(e) => party.levels(room.mix, +e.target.value / 100)}
-                style={progress(room.volume * 100)}
+            <div className="cp-stem">
+              <label htmlFor="cp-fader-stage">
+                {room.volume ? <Volume2 size={17} /> : <VolumeX size={17} />}
+              </label>
+              <MixFader
+                id="cp-fader-stage"
+                label={t('Stage volume')}
+                level={Math.round(room.volume * 100)}
+                onChange={(value) => party.levels(room.mix, value / 100)}
               />
-            </label>
+            </div>
           ) : (
             <div className="cp-personal">
               <button
@@ -2890,12 +2915,14 @@ export default function Player(props: PlayerProps) {
       )}
     </>
   )
+  // Keep the live microphone and its stop control mounted when the mixer closes.
   const devices = (
     <DeviceControls
       engine={engine}
       stage
       outlet={deviceOutlet}
-      onToggle={() => openDock('devices')}
+      screen={screen}
+      onToggle={closeDock}
     />
   )
   if (props.layout)

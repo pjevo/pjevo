@@ -61,7 +61,7 @@ test('party clock uses the fastest midpoint and ages out old estimates', () => {
 
 test('outputs with different hardware delays hit the same scheduled downbeat', () => {
   const track = { position: 11, playing: true, at: 10000 }
-  for (const [now, latency] of [[9650, 0.13], [9775, 0.01], [9850, -0.07]]) {
+  for (const [now, latency] of [[9650, 0.13], [9775, 0.01], [9850, -0.07], [8000, 1.5], [9850, -1.5]]) {
     const { wait, offset } = partyStart(track, now, latency)
     assert.equal(offset, 11)
     assert.equal(now + (wait + latency) * 1000, 10000)
@@ -72,7 +72,7 @@ test('outputs with different hardware delays hit the same scheduled downbeat', (
 
 test('late arrivals and refills skip elapsed audio without delaying anyone else', () => {
   const track = { position: 27, playing: true, at: 10000 }
-  for (const [now, latency] of [[13500, 0.12], [9998, 0.025], [22500, 0.04]]) {
+  for (const [now, latency] of [[13500, 0.12], [9998, 0.025], [22500, 0.04], [13500, 1.5], [13500, -1.5]]) {
     const { offset, wait } = partyStart(track, now, latency)
     assert.equal(wait, 0.025)
     assert.equal(offset, positionAt(track, now + 1000 * (latency + wait)))

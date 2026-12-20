@@ -2,12 +2,13 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Check,
+  CirclePlus,
   LoaderCircle,
   Link2,
+  LogIn,
   LogOut,
   Monitor,
   PartyPopper,
-  Plus,
   Smartphone,
   Tablet,
   Tv,
@@ -16,8 +17,9 @@ import {
   X,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { account, metered } from './account'
+import { metered } from './account'
 import { plural, t, useLanguage } from './i18n.ts'
+import { maxPartyAdvanceMs } from './party'
 import type { Party } from './useParty'
 import './PartyControls.css'
 
@@ -40,22 +42,26 @@ function inviteCode(value: string) {
   return value.replace(/^.*#party=/i, '').toUpperCase().replace(/[-\s]/g, '').slice(0, 8)
 }
 
+const entryTabs = ['Start', 'Join'] as const
+
 function Entry({ party, invite }: { party: Party; invite?: string }) {
   const [name, setName] = useState(defaultName)
   const [code, setCode] = useState(invite ?? '')
-  const joining = invite !== undefined
+  const direct = invite !== undefined
+  const [mode, setMode] = useState<typeof entryTabs[number]>(direct ? 'Join' : 'Start')
+  const joining = mode === 'Join'
   const disabled = party.connecting || !name.trim()
   const valid = /^[A-HJ-NP-Z2-9]{8}$/.test(code)
   const invalid = /[^A-HJ-NP-Z2-9]/.test(code)
-  return (
+  const form = (
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        if (!disabled && valid) party.join(name.trim(), code)
+        if (disabled) return
+        if (!joining) party.create(name.trim())
+        else if (valid) party.join(name.trim(), code)
       }}
     >
-      {!joining && <p>{t('Everyone can change the queue, control playback and choose which device plays the main mix.')}</p>}
-      {account() && <p>{t('Join without signing in. The host covers playback on every device.')}</p>}
       {!joining && metered() && (
         <p className="party-cost">
           {t('If you start the party, each song costs you 1 credit in total.')}
@@ -71,44 +77,91 @@ function Entry({ party, invite }: { party: Party; invite?: string }) {
           disabled={party.connecting}
         />
       </label>
-      {!joining && (
-        <button
-          type="button"
-          className="btn primary full"
-          disabled={disabled}
-          onClick={() => party.create(name.trim())}
-        >
-          <Plus aria-hidden="true" />
+      {!joining ? (
+        <button className="btn primary full" disabled={disabled}>
           {t('Start a party')}
         </button>
+      ) : (
+        <div className="party-join">
+          <label>
+            {t('Invite code')}
+            <input
+              className="party-code"
+              value={code}
+              placeholder="ABCD 2345"
+              onChange={(e) => setCode(inviteCode(e.target.value))}
+              autoCapitalize="characters"
+              enterKeyHint="go"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={invalid}
+              aria-describedby={invalid ? 'party-code-help' : undefined}
+              disabled={party.connecting}
+            />
+          </label>
+          <button className="btn primary" disabled={disabled || !valid}>
+            {t('Join party')}
+          </button>
+        </div>
       )}
-      <div className="party-join">
-        <label>
-          {t('Invite code')}
-          <input
-            className="party-code"
-            value={code}
-            placeholder="ABCD 2345"
-            onChange={(e) => setCode(inviteCode(e.target.value))}
-            autoCapitalize="characters"
-            enterKeyHint="go"
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={invalid}
-            aria-describedby={invalid ? 'party-code-help' : undefined}
-            disabled={party.connecting}
-          />
-        </label>
-        <button className={joining ? 'btn primary' : 'btn'} disabled={disabled || !valid}>
-          {t('Join party')}
-        </button>
-      </div>
-      {invalid && (
+      {joining && invalid && (
         <p id="party-code-help" role="alert">
           {t('Invite codes never include I, O, 1 or 0. Check the code and try again.')}
         </p>
       )}
     </form>
+  )
+  if (direct) return form
+  return (
+    <>
+      <div
+        className="party-tabs"
+        role="tablist"
+        aria-labelledby="party-heading"
+        onKeyDown={(event) => {
+          const { key, currentTarget } = event
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
+          event.preventDefault()
+          const first = key === 'Home' || (key !== 'End' && joining)
+          const tab = currentTarget.children[first ? 0 : 1] as HTMLButtonElement
+          tab.focus()
+          tab.click()
+        }}
+      >
+        {entryTabs.map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            className="btn"
+            role="tab"
+            id={'party-tab-' + tab}
+            aria-selected={mode === tab}
+            aria-controls={'party-panel-' + tab}
+            tabIndex={mode === tab ? 0 : -1}
+            disabled={party.connecting}
+            onClick={() => {
+              if (mode === tab) return
+              party.clearError()
+              setMode(tab)
+            }}
+          >
+            {tab === 'Start' ? <CirclePlus aria-hidden="true" /> : <LogIn aria-hidden="true" />}
+            {t(tab)}
+          </button>
+        ))}
+      </div>
+      {entryTabs.map((tab) => (
+        <div
+          key={tab}
+          id={'party-panel-' + tab}
+          role="tabpanel"
+          aria-labelledby={'party-tab-' + tab}
+          hidden={mode !== tab}
+        >
+          {mode === tab && form}
+        </div>
+      ))}
+    </>
   )
 }
 
@@ -209,6 +262,7 @@ function PartyControls({ party }: { party: Party }) {
   }, [open, invite])
 
   function close() {
+    if (!room) party.clearError()
     setOpen(false)
     setInvite(undefined)
     setEnding(false)
@@ -317,6 +371,29 @@ function PartyControls({ party }: { party: Party }) {
             )}
             {showControls && room && (
               <>
+                <section className="party-timing">
+                  <h3 id="party-timing-heading">{t('Sound timing on this device')}</h3>
+                  <p>{t('If you hear an echo, move the sound earlier on the slower device.')}</p>
+                  <input
+                    type="range"
+                    min={-maxPartyAdvanceMs}
+                    max={maxPartyAdvanceMs}
+                    step={10}
+                    value={-party.advance}
+                    aria-labelledby="party-timing-heading"
+                    aria-valuetext={t(party.advance >= 0 ? '{ms} ms earlier' : '{ms} ms later', {
+                      ms: Math.abs(party.advance),
+                    })}
+                    onChange={(e) => party.adjust(-Number(e.target.value))}
+                  />
+                  <div className="between">
+                    <span>{t('Earlier')}</span>
+                    <button className="btn compact" onClick={() => party.adjust(0)}>
+                      {t('Reset')} · {-party.advance} ms
+                    </button>
+                    <span>{t('Later')}</span>
+                  </div>
+                </section>
                 <h3>{t('Connected devices')} · {count}</h3>
                 <ul aria-live="polite">
                   {devices.map(({ id, name }) => {
@@ -347,40 +424,6 @@ function PartyControls({ party }: { party: Party }) {
                     )
                   })}
                 </ul>
-                <p>{t('For a separate mix, turn on personal sound in the mixer on a second device.')}</p>
-                {room.isHost ? (
-                  <p>
-                    {metered()
-                      ? t('Make the TV the main stage and it will keep playing on your credits when you lock your phone.')
-                      : t('Make the TV the main stage and it will keep playing when you lock your phone.')}{' '}
-                    {t('Choosing “Leave party” on your last device ends the party.')}
-                  </p>
-                ) : account() && (
-                  <p>{t('The host covers playback, even when this device is the main stage.')}</p>
-                )}
-                <details className="party-timing">
-                  <summary>{t('Sound timing on this device')}</summary>
-                  <p>{t('If you hear an echo, move the sound earlier on the slower device.')}</p>
-                  <input
-                    type="range"
-                    min={-500}
-                    max={500}
-                    step={10}
-                    value={-party.advance}
-                    aria-label={t('Sound timing on this device')}
-                    aria-valuetext={t(party.advance >= 0 ? '{ms} ms earlier' : '{ms} ms later', {
-                      ms: Math.abs(party.advance),
-                    })}
-                    onChange={(e) => party.adjust(-Number(e.target.value))}
-                  />
-                  <div className="between">
-                    <span>{t('Earlier')}</span>
-                    <button className="btn compact" onClick={() => party.adjust(0)}>
-                      {t('Reset')} · {-party.advance} ms
-                    </button>
-                    <span>{t('Later')}</span>
-                  </div>
-                </details>
                 <div className="between party-actions" data-host={room.isHost || undefined}>
                   <button
                     type="button"

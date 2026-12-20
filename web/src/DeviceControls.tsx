@@ -13,12 +13,14 @@ import {
   X,
 } from 'lucide-react'
 import { DeviceAudio, rememberDevice } from './DeviceAudio'
+import type { useScreenWakeLock } from './useScreenWakeLock'
 import './Devices.css'
 
 type Props = {
   engine: { ctx: AudioContext | null; context: () => AudioContext; devices: DeviceAudio }
   stage: boolean
   outlet?: HTMLElement | null
+  screen?: ReturnType<typeof useScreenWakeLock>
   open?: boolean
   onToggle?: () => void
 }
@@ -41,7 +43,22 @@ function micError(error: unknown): MessageKey {
   }
 }
 
-function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
+export function DeviceButton({ onClick, expanded }: { onClick: () => void; expanded?: boolean }) {
+  return (
+    <button
+      className="cp-icon cp-devices"
+      title={t('Audio devices')}
+      aria-label={t('Audio devices')}
+      aria-haspopup={expanded === undefined ? undefined : 'dialog'}
+      aria-expanded={expanded}
+      onClick={onClick}
+    >
+      <Headphones />
+    </button>
+  )
+}
+
+function DeviceControls({ engine, stage, outlet, open, onToggle, screen }: Props) {
   useLanguage()
   const router = engine.devices
   const media: Devices | undefined = navigator.mediaDevices
@@ -446,6 +463,23 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
           )}
         </section>
       )}
+      {screen && (
+        <section>
+          <div className="dv-row">
+            <label htmlFor="dv-screen">{t('Keep screen on')}</label>
+            <button
+              className="dv-toggle"
+              role="switch"
+              id="dv-screen"
+              aria-checked={screen.enabled}
+              onClick={screen.toggle}
+            >
+              <span />
+            </button>
+          </div>
+          {screen.denied && <p role="status">{t('The browser couldn’t keep the screen on.')}</p>}
+        </section>
+      )}
       <div className="dv-row dv-foot">
         <button className="dv-refresh" onClick={() => void refresh()}>
           <RefreshCw size={15} />
@@ -469,17 +503,7 @@ function DeviceControls({ engine, stage, outlet, open, onToggle }: Props) {
           <MicOff size={16} /> <span>{t('Mic on')}</span>
         </button>
       )}
-      <button
-        className="cp-icon cp-devices"
-        title={t('Audio devices')}
-        aria-label={t('Audio devices')}
-        aria-haspopup={stage ? undefined : 'dialog'}
-        aria-expanded={stage ? undefined : visible}
-        aria-pressed={stage ? !!outlet : undefined}
-        onClick={toggle}
-      >
-        <Headphones />
-      </button>
+      {!stage && <DeviceButton expanded={visible} onClick={toggle} />}
       {stage ? (
         outlet && createPortal(content, outlet)
       ) : (

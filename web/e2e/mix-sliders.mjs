@@ -135,11 +135,24 @@ async function run(browser, width, height) {
       }
     }
     await checkPanel('bottom')
+    const header = page.locator('.cp-mix > .cp-between:first-child')
+    assert.deepEqual(
+      await header.getByRole('button').evaluateAll((buttons) =>
+        buttons.map((b) => b.getAttribute('aria-label')),
+      ),
+      ['Audio devices', 'Close mixer'],
+    )
+    assert.ok(await button('Close mixer').locator('.lucide-chevron-right').isVisible())
+    await button('Close mixer').click()
+    assert.equal(await button('Audio devices').count(), 0)
+    await button('Vocal mixer').click()
     await button('Audio devices').click()
     await page.locator('.cp-device-dock .dv-title').waitFor()
     await checkPanel('top')
     assert.equal(await page.locator('.cp-device-dock p:not([role])').count(), 0)
-    await button('Vocal mixer').click()
+    await button('Close audio devices').click()
+    await page.locator('.cp-device-dock').waitFor({ state: 'hidden' })
+    assert.equal(await button('Vocal mixer').getAttribute('aria-pressed'), 'true')
     await page.locator('.cp-presets').waitFor()
     const names = ['Lead vocals', 'Backing vocals', 'Doubled vocals', 'Instruments']
     assert.equal(await stems.count(), 4)
@@ -259,11 +272,17 @@ async function run(browser, width, height) {
     await page.mouse.move(8, 8)
     await page.locator('.cp-stage[data-idle]').waitFor()
     await checkMixer(true)
-    if (mobile) await page.touchscreen.tap(12, 12)
+    const fader = await page.locator('#cp-fader-0').boundingBox()
+    const tapLead = () => page.touchscreen.tap(fader.x + fader.width / 2, fader.y + fader.height / 2)
+    if (mobile) await tapLead()
     else await page.mouse.move(12, 12)
     await page.locator('.cp-stage:not([data-idle])').waitFor()
     await checkMixer(false)
-    assert.deepEqual(await levels(), [90, 100, 100])
+    assert.deepEqual(await levels(), [90, 100, 100], 'waking the mixer must not adjust the fader')
+    if (mobile) {
+      await tapLead()
+      assert.ok(Math.abs(Number(await lead.inputValue()) - 50) <= 2, 'second tap adjusts the fader')
+    }
     assert.deepEqual(errors, [])
     console.log(
       JSON.stringify({ engine: browser.browserType().name(), width, saved, pass: true }),

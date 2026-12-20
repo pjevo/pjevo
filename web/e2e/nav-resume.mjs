@@ -53,9 +53,31 @@ async function run(browser, mobile) {
   let documents = 0
   // Parallel desktop and mobile tabs must not pause each other via system media focus.
   // media-controls.mjs exercises that integration separately.
-  await page.addInitScript(() =>
-    Object.defineProperty(navigator, 'mediaSession', { value: undefined }),
-  )
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaSession', { value: undefined })
+    const wake = { requests: [], held: 0, denied: false }
+    window.wake = wake
+    Object.defineProperty(navigator, 'wakeLock', {
+      value: {
+        async request(type) {
+          wake.requests.push(type)
+          if (wake.denied) throw new DOMException('Gesture required', 'NotAllowedError')
+          wake.held++
+          return Object.assign(new EventTarget(), {
+            type,
+            released: false,
+            async release() {
+              if (this.released) return
+              this.released = true
+              wake.held--
+              this.dispatchEvent(new Event('release'))
+            },
+          })
+        },
+      },
+    })
+  })
+  const locks = (count) => page.waitForFunction((n) => window.wake.held === n, count)
   page.setDefaultTimeout(6000)
   page.on('pageerror', (e) => errors.push(e.message))
   await page.route('**/*', (route) => {
@@ -194,8 +216,11 @@ async function run(browser, mobile) {
 
     await page.locator('main .rowTitle').filter({ hasText: query }).click()
     await track(songs[1])
+    if (mobile) await locks(1)
     await playing.click()
     await paused.waitFor()
+    assert.deepEqual(await page.evaluate(() => window.wake.requests), mobile ? ['screen'] : [])
+    if (mobile) await locks(1)
     await seek.fill('17')
     await button('Play queue').click()
     const suggestions = page.locator('.sq-tabs').getByRole('button', { name: 'Suggestions' })
@@ -294,11 +319,13 @@ async function run(browser, mobile) {
     await playing.click()
     assert.deepEqual(played, [query, songs[2].title])
     await lyricsEditor(songs[2], 'Add timed lyrics')
+    if (mobile) await locks(1)
 
     // Another tab can change the shared selection between a pause and reload.
     // The mini player's URL carries no track identifier to mask that race.
     await button('Minimize player').click()
     await library()
+    await locks(0)
     const mini = page.locator('.cp-mini')
     const miniSeek = mini.locator('.cp-seek:enabled')
     await miniSeek.fill('26')
@@ -327,17 +354,49 @@ async function run(browser, mobile) {
     await button('Close dialog').click()
     await mini.locator('.cp-play').click()
     assert.deepEqual(played, [query, songs[2].title, songs[0].title])
+    assert.deepEqual(await page.evaluate(() => window.wake.requests), [])
+    if (mobile) await page.evaluate(() => { window.wake.denied = true })
     await mini.locator('.cp-info').click()
     await track(songs[0])
+    if (mobile) {
+      await page.waitForFunction(() => window.wake.requests.length > 0)
+      await page.evaluate(() => { window.wake.denied = false })
+    }
     await player.locator('.cp-empty').getByText('Instrumental', { exact: true }).waitFor()
     assert.equal(await button('Add timed lyrics').count(), 0)
-    await button('Report a problem').click()
+    if (mobile) {
+      await button('Report a problem').tap()
+      await locks(1) // The next gesture retries the denied request.
+    } else await button('Report a problem').click()
     await button('Add timed lyrics').waitFor()
     assert.equal(await button('Lyrics too early').count(), 0)
     await button('This song has vocals').click()
     await button('Send report').click()
     await player.getByText('Report sent', { exact: true }).waitFor()
     assert.deepEqual(ratings.at(-1).reasons, ['missing_lyrics'])
+    if (mobile) {
+      for (const hidden of [true, false]) {
+        await page.evaluate((hidden) => {
+          Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+          Object.defineProperty(document, 'visibilityState', {
+            value: hidden ? 'hidden' : 'visible', configurable: true,
+          })
+          document.dispatchEvent(new Event('visibilitychange'))
+        }, hidden)
+        await locks(hidden ? 0 : 1)
+      }
+      await button('Vocal mixer').click()
+      await button('Audio devices').click()
+      const keepOn = page.getByRole('switch', { name: 'Keep screen on' })
+      assert.equal(await keepOn.isChecked(), true)
+      await keepOn.click()
+      await locks(0)
+      await page.reload()
+      assert.equal(await keepOn.isChecked(), false)
+      assert.deepEqual(await page.evaluate(() => window.wake.requests), [])
+      await keepOn.click()
+      await locks(1)
+    }
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ engine, mobile, resumed, before, after, pass: true }))
   } finally {

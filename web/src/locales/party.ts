@@ -7,7 +7,9 @@ export default {
   '{ms} ms later': '{ms} ms kasnije',
   Earlier: 'Ranije',
   Later: 'Kasnije',
-  Reset: 'Vrati na početno',
+  Reset: 'Poništi',
+  Start: 'Pokreni',
+  Join: 'Pridruži se',
   'Start a party': 'Pokreni zabavu',
   'Join party': 'Pridruži se',
   'Leave party': 'Napusti zabavu',
@@ -29,20 +31,8 @@ export default {
   'Scan to join the party': 'Skeniraj za pristup zabavi',
   'Scan the QR code or enter the code at {address}.':
     'Skeniraj QR kod ili unesi kod na adresi {address}.',
-  'Everyone can change the queue, control playback and choose which device plays the main mix.':
-    'Svi mogu mijenjati red čekanja, upravljati reprodukcijom i odabrati uređaj za glavni miks.',
-  'Join without signing in. The host covers playback on every device.':
-    'Pridruži se bez prijave. Domaćin plaća reprodukciju na svim uređajima.',
   'If you start the party, each song costs you 1 credit in total.':
     'Ako pokreneš zabavu, za svaku pjesmu trošiš ukupno 1 kredit.',
-  'Make the TV the main stage and it will keep playing on your credits when you lock your phone.':
-    'Postavi TV kao glavnu pozornicu. Kad zaključaš mobitel, TV nastavlja s reprodukcijom i troši tvoje kredite.',
-  'Make the TV the main stage and it will keep playing when you lock your phone.':
-    'Postavi TV kao glavnu pozornicu. Kad zaključaš mobitel, TV nastavlja s reprodukcijom.',
-  'Choosing “Leave party” on your last device ends the party.':
-    'Kad na svom posljednjem uređaju odabereš „Napusti zabavu”, zabava završava.',
-  'The host covers playback, even when this device is the main stage.':
-    'Domaćin plaća reprodukciju čak i kad je ovaj uređaj glavna pozornica.',
   'The party host is out of credits.': 'Domaćin više nema kredita.',
   'Ask the host to prepare new songs for the party.':
     'Zamoli domaćina da pripremi nove pjesme za zabavu.',
@@ -54,8 +44,6 @@ export default {
   'Main stage': 'Glavna pozornica',
   'Make main': 'Postavi kao glavni',
   'Make {device} the main stage': 'Postavi uređaj {device} kao glavnu pozornicu',
-  'For a separate mix, turn on personal sound in the mixer on a second device.':
-    'Za zaseban miks uključi osobni zvuk u mikseru na drugom uređaju.',
   'Reconnecting…': 'Ponovno povezivanje…',
   'Stop reconnecting': 'Prekini ponovno povezivanje',
   'This party has ended. Start or join another party.':

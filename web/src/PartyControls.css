@@ -121,6 +121,32 @@
   letter-spacing: 0.07em;
   font-weight: 700;
 }
+.party-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-bottom: 18px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #101113;
+}
+.party-tabs .btn {
+  border-radius: 10px;
+  color: var(--muted);
+  background: transparent;
+}
+.party-tabs .btn:hover {
+  color: var(--text);
+  background: #ffffff0d;
+}
+.party-tabs .btn[aria-selected='true'] {
+  color: var(--accent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+@media (forced-colors: active) {
+  .party-tabs .btn[aria-selected='true'] {
+    text-decoration: underline;
+  }
+}
 .party-join {
   align-items: flex-end;
 }
@@ -154,12 +180,6 @@
     letter-spacing: 0.1em;
   }
 }
-.party-panel .btn + .party-join,
-.party-panel h3 {
-  border-top: 1px solid var(--border);
-  margin-top: 20px;
-  padding-top: 18px;
-}
 .party-invite {
   justify-content: space-evenly;
   text-align: center;
@@ -179,12 +199,15 @@
   margin: auto;
 }
 .party-panel h3 {
-  margin-bottom: 7px;
+  border-top: 1px solid var(--border);
+  margin: 20px 0 7px;
+  padding-top: 18px;
   font-size: 16px;
 }
 .party-panel ul {
-  margin: 0;
-  padding: 0;
+  margin: 0 0 12px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--border);
 }
 .party-panel li {
   padding-block: 9px;
@@ -244,14 +267,10 @@
   }
 }
 .party-timing {
-  margin-bottom: 12px;
-  padding-block: 12px;
-  border-block: 1px solid var(--border);
   font-size: 13px;
 }
-.party-timing summary {
-  cursor: pointer;
-  font-weight: 700;
+.party-timing p {
+  margin: 0 0 8px;
 }
 .party-panel .party-timing input[type='range'] {
   width: 100%;

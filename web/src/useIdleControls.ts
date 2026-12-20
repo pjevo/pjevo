@@ -40,8 +40,17 @@ export function useIdleControls(stage: RefObject<HTMLDivElement | null>, enabled
     const pointer = (event: PointerEvent) => {
       // Touch devices can leave :hover set long after the finger lifts.
       hovering = event.pointerType !== 'touch'
+      // Touch pointerenter and pointerdown can both precede touchstart.
+      // Keep the faded controls out of hit testing until we consume that tap.
+      if (idle && event.pointerType === 'touch') return
       if (event.type === 'pointerdown' && (event.target as Element).closest(controls))
         held = event.pointerId
+      wake()
+    }
+    function touch(event: TouchEvent) {
+      // Otherwise the browser can synthesize a click on the newly visible
+      // control under the finger. The top bar stays visible throughout.
+      if (idle && !(event.target as Element).closest('.cp-top')) event.preventDefault()
       wake()
     }
     function release(event: PointerEvent) {
@@ -60,7 +69,7 @@ export function useIdleControls(stage: RefObject<HTMLDivElement | null>, enabled
     root.addEventListener('pointerenter', pointer, { signal })
     root.addEventListener('pointerdown', pointer, capture)
     root.addEventListener('pointerleave', leave, { signal })
-    root.addEventListener('touchstart', wake, capture)
+    root.addEventListener('touchstart', touch, { signal, capture: true, passive: false })
     root.addEventListener('wheel', wake, capture)
     root.addEventListener('focusin', wake, capture)
     root.addEventListener('focusout', wake, capture)

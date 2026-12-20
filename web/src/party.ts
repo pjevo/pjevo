@@ -25,6 +25,8 @@ export type Room = {
   volume: number
 }
 
+export const maxPartyAdvanceMs = 1500
+
 // Ignore wall clock changes and prefer the least congested round trip. Never
 // feed a long poll into this estimate, since its server wait is asymmetric.
 export class PartyClock {
