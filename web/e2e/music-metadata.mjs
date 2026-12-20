@@ -32,6 +32,8 @@ for (const engine of [chromium, webkit]) {
       const request = route.request()
       const { origin: host, pathname } = new URL(request.url())
       if (host !== origin) return route.abort()
+      // WebKit exposes the local Media Session audio blob to request routing.
+      if (request.url().startsWith('blob:')) return route.continue()
       if (request.isNavigationRequest()) return route.fulfill({ path: path.join(root, 'index.html') })
       if (pathname.startsWith('/assets/') || pathname === '/site.webmanifest')
         return route.fulfill({ path: path.join(root, pathname) })

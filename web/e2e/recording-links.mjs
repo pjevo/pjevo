@@ -83,7 +83,9 @@ async function run(browser, mobile) {
   })
   await page.route('**/*', (route) => {
     const req = route.request()
-    const { origin: host, pathname: p, searchParams } = new URL(req.url())
+    const { origin: host, pathname: p, protocol, searchParams } = new URL(req.url())
+    // WebKit exposes the local Media Session audio blob to request routing.
+    if (host === origin && protocol === 'blob:') return route.continue()
     const reply = (json) => route.fulfill({ json })
     if (host === origin && req.method() === 'GET') {
       if (req.isNavigationRequest())

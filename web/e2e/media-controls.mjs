@@ -69,6 +69,20 @@ function mockBrowser({ session, seed }) {
     },
   }
   Object.defineProperty(navigator, 'mediaSession', { value: session ? mock : undefined })
+  // Count the silent Media Session clip: when it is made and each time it plays.
+  const Native = window.Audio
+  window.clips = { made: 0, played: 0 }
+  window.Audio = function (...args) {
+    const audio = new Native(...args)
+    if (String(args[0]).startsWith('blob:')) {
+      window.clips.made++
+      audio.play = () => {
+        window.clips.played++
+        return Native.prototype.play.call(audio)
+      }
+    }
+    return audio
+  }
   Object.defineProperty(window, 'MediaMetadata', {
     value: class {
       constructor(data) {
@@ -188,6 +202,9 @@ async function run(browser, engine, session) {
   try {
     await page.goto(origin)
     await button('Play').waitFor()
+    // The clip loads with the song, so the first play never waits for it.
+    await page.waitForFunction((made) => window.clips.made === made, session ? 1 : 0)
+    assert.equal(await page.evaluate(() => window.clips.played), 0)
     phase = 'search'
     const search = page.locator('.search input')
     await search.click()
@@ -373,6 +390,9 @@ async function run(browser, engine, session) {
     await rewind()
     if (session)
       assert.equal(await page.evaluate(() => navigator.mediaSession.invalidPositions), 0)
+    const clips = await page.evaluate(() => window.clips)
+    assert.equal(clips.made, session ? 1 : 0, 'one clip serves every song')
+    assert.equal(clips.played > 0, session)
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ engine, session, pass: true, queueEvents: events.length }))
   } catch (e) {

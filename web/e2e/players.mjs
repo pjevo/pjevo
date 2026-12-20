@@ -83,6 +83,8 @@ async function run(engine) {
       const url = new URL(req.url())
       const p = url.pathname
       if (url.origin !== origin) return route.abort()
+      // WebKit exposes the local Media Session audio blob to request routing.
+      if (url.protocol === 'blob:') return route.continue()
       if (req.method() === 'GET') {
         if (req.isNavigationRequest()) return route.fulfill({ path: path.join(root, 'index.html') })
         if (p.startsWith('/assets/') || p === '/mark.svg' || p === '/spotlight.png')

@@ -152,6 +152,16 @@ export function useMediaControls(controls: Controls) {
       media.metadata = null
     }
   }, [id, song?.cover, song?.title, song?.artist, song?.album])
+  // Load the silent loop as soon as a song is chosen. WebKit can stall when
+  // `play()` reaches its media process while the clip is still arriving.
+  useEffect(() => {
+    if (!id || typeof navigator.mediaSession?.setActionHandler !== 'function') return
+    try {
+      sessionAudio.current ??= sessionElement()
+    } catch {
+      // A host can allow Web Audio but restrict HTML media or local blobs.
+    }
+  }, [id])
   useEffect(() => {
     const media = navigator.mediaSession
     if (!media) return
