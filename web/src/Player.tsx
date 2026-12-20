@@ -193,7 +193,6 @@ function MixFader({
       id={id}
       left={label}
       right={level + '%'}
-      aria-label={label}
       aria-valuetext={level + '%'}
       value={level}
       onChange={onChange}

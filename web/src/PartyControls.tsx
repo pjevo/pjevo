@@ -412,22 +412,20 @@ function PartyControls({ party }: { party: Party }) {
             )}
             {showControls && room && (
               <>
-                <section className="party-timing">
-                  <h3 id="party-timing-heading">{t('Sound timing on this device')}</h3>
-                  <p>{t('If you hear an echo, move the sound earlier on the slower device.')}</p>
+                <div className="party-timing">
                   <TimingFader
                     resetLabel={t('Reset sound timing')}
+                    left={t('Sound timing')}
                     right={`${offsetMs > 0 ? '+' : ''}${offsetMs} ms`}
                     limit={maxPartyAdvanceMs}
                     step={10}
                     value={offsetMs}
-                    aria-labelledby="party-timing-heading"
                     aria-valuetext={offsetMs === 0
                       ? '0 ms'
                       : t(offsetMs < 0 ? '{ms} ms earlier' : '{ms} ms later', { ms: Math.abs(offsetMs) })}
                     onChange={(value) => party.adjust(-value)}
                   />
-                </section>
+                </div>
                 <h3>{t('Connected devices')} · {count}</h3>
                 <ul aria-live="polite">
                   {devices.map(({ id, name }) => {

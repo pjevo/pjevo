@@ -267,10 +267,7 @@
   }
 }
 .party-timing {
-  font-size: 13px;
-}
-.party-timing p {
-  margin: 0 0 8px;
+  margin-top: 20px;
 }
 .party-timing .cp-delay {
   grid-template-columns: 44px minmax(0, 1fr);

@@ -2,7 +2,7 @@ import type { AriaAttributes, CSSProperties, PointerEvent } from 'react'
 import { RotateCcwClock } from 'lucide-react'
 import './Fader.css'
 
-type Props = Pick<AriaAttributes, 'aria-label' | 'aria-labelledby' | 'aria-valuetext'> & {
+type Props = Pick<AriaAttributes, 'aria-label' | 'aria-valuetext'> & {
   id?: string
   left?: string
   right: string
@@ -78,6 +78,7 @@ export default function Fader({
         {caption}
       </span>
       <input
+        aria-label={left}
         {...input}
         type="range"
         min={min}
