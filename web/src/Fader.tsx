@@ -1,4 +1,4 @@
-import type { AriaAttributes, CSSProperties } from 'react'
+import type { AriaAttributes, CSSProperties, PointerEvent } from 'react'
 import './Fader.css'
 
 type Props = Pick<AriaAttributes, 'aria-label' | 'aria-labelledby' | 'aria-valuetext'> & {
@@ -10,6 +10,19 @@ type Props = Pick<AriaAttributes, 'aria-label' | 'aria-labelledby' | 'aria-value
   step?: number
   value: number
   onChange: (value: number) => void
+}
+
+// A dragged handle follows the finger. Only presets and remote changes glide.
+function hold({ currentTarget }: PointerEvent<HTMLInputElement>) {
+  const fader = currentTarget.parentElement!
+  const release = () => {
+    delete fader.dataset.held
+    removeEventListener('pointerup', release)
+    removeEventListener('pointercancel', release)
+  }
+  fader.dataset.held = ''
+  addEventListener('pointerup', release)
+  addEventListener('pointercancel', release)
 }
 
 export default function Fader({
@@ -49,6 +62,7 @@ export default function Fader({
         step={step}
         value={value}
         onChange={(e) => onChange(e.target.valueAsNumber)}
+        onPointerDown={hold}
       />
     </div>
   )

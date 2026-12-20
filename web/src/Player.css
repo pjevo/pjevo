@@ -305,12 +305,12 @@
   );
   overflow: clip;
   outline: none;
-  animation: cp-in 0.25s ease-out;
+  animation: cp-in 0.34s var(--ease-out);
 }
 @keyframes cp-in {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(18px);
   }
 }
 .cp-ambient {
@@ -926,7 +926,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .cp-compare::before {
-    transition: transform 0.18s ease;
+    transition: transform 0.26s var(--ease-out);
   }
 }
 .cp-compare button {
@@ -1498,7 +1498,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .cp-queue-tray > .songQueue {
-    animation: cp-queue-rise 250ms cubic-bezier(0.18, 0.8, 0.21, 1);
+    animation: cp-queue-rise 320ms var(--ease-out);
   }
 }
 @keyframes cp-queue-rise {

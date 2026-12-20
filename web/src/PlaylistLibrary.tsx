@@ -16,6 +16,7 @@ import { playlistRoute, urlFor } from './navigation'
 import PlaylistPicker from './PlaylistPicker'
 import { usePlaylists, type Playlist } from './usePlaylists'
 import { useQueueDrag } from './useQueueDrag'
+import { Exit } from './motion'
 import type { Song } from './types'
 import './playlists.css'
 
@@ -381,7 +382,9 @@ function Tracks({
           })}
         </div>
       </div>
-      {edit && <PlaylistDialog {...edit} close={() => setEdit(undefined)} deleted={deleted} />}
+      <Exit ms={180}>
+        {edit && <PlaylistDialog {...edit} close={() => setEdit(undefined)} deleted={deleted} />}
+      </Exit>
     </>
   )
 }

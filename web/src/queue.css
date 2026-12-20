@@ -21,7 +21,7 @@
   border-bottom: 0;
   border-radius: 20px 20px 0 0;
   box-shadow: 0 -16px 70px #0006;
-  animation: sq-in 0.18s ease-out;
+  animation: sq-in 0.32s var(--ease-out);
 }
 .hasPlayer .sq-bottom {
   bottom: 82px;
@@ -34,8 +34,8 @@
 }
 @keyframes sq-in {
   from {
-    transform: translateY(40px);
-    opacity: 0.2;
+    transform: translateY(56px);
+    opacity: 0;
   }
 }
 .songQueue header,
@@ -807,7 +807,7 @@
 }
 @media (min-width: 1000px) and (prefers-reduced-motion: no-preference) {
   .cp-stage .cp-queue-tray > .songQueue {
-    animation: sq-side-in 220ms ease-out;
+    animation: sq-side-in 300ms var(--ease-out);
   }
 }
 @keyframes sq-side-in {

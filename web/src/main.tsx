@@ -107,6 +107,9 @@ import { useParty } from './useParty'
 import PartyControls from './PartyControls'
 import { TvApproval } from './TvPairing'
 import { reasonLabels, repairTitles, type Repair } from './Feedback'
+import { Exit, pop } from './motion'
+// Keep the motion layer last so it can refine every component's rules.
+import './motion.css'
 
 const tabs = [
   ['Home', House],
@@ -1020,7 +1023,10 @@ function App({layout}: {layout?: LibraryLayout}) {
         <button
           aria-label={s.liked ? t('Unlike {title}', { title: s.title }) : t('Like {title}', { title: s.title })}
           className={'icon heart ' + (s.liked ? 'lime' : '')}
-          onClick={() => like(s)}
+          onClick={(event) => {
+            pop(event)
+            void like(s)
+          }}
         >
           <Heart fill={s.liked ? 'currentColor' : 'none'} />
         </button>
@@ -1029,7 +1035,10 @@ function App({layout}: {layout?: LibraryLayout}) {
           title={t('Add to queue')}
           aria-label={t('Queue {title}', { title: s.title })}
           disabled={!canSave}
-          onClick={() => enqueue(s)}
+          onClick={(event) => {
+            pop(event)
+            enqueue(s)
+          }}
         >
           <ListPlus />
         </button>
@@ -1139,7 +1148,7 @@ function App({layout}: {layout?: LibraryLayout}) {
         </div>
       )
     return list.length ? (
-      <div>{list.map(online)}</div>
+      <div className="results">{list.map(online)}</div>
     ) : (
       <div className="empty">
         {searchState === 'Searching…' ? <LoaderCircle className="spin" /> : <SquarePlay />}
@@ -1237,7 +1246,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       <>
         {feature ? (
           <section className="spot">
-            <div className="spotContent">
+            <div className="spotContent" key={feature.id}>
               <div className="eyebrow">
                 <MicVocal size={17} />
                 {t('Song spotlight')}
@@ -1255,7 +1264,10 @@ function App({layout}: {layout?: LibraryLayout}) {
                 <button
                   className="btn glass"
                   aria-label={t('Add to queue')}
-                  onClick={() => enqueue(feature)}
+                  onClick={(event) => {
+                    pop(event)
+                    enqueue(feature)
+                  }}
                 >
                   <ListPlus />
                   {t('Add to queue')}
@@ -1578,6 +1590,12 @@ function App({layout}: {layout?: LibraryLayout}) {
     )
   }
   const theme = useCoverTheme(active?.cover)
+  // Each destination enters once. Filters and search text update it in place.
+  const view = isLink
+    ? 'link'
+    : searching
+      ? 'search'
+      : [page, route.collection, route.playlist].join('/')
   const dockQueue = expanded && modal?.type === 'queue'
   const toggleQueue = () => (modal?.type === 'queue' ? close() : open({ type: 'queue' }))
   const dialog =
@@ -1733,9 +1751,11 @@ function App({layout}: {layout?: LibraryLayout}) {
   )
   const app = (
     <div className={'app ' + (active ? 'hasPlayer' : '')} style={theme.style}>
-      {drawer && !presenting && (
-        <button className="shade" aria-label={t('Close menu')} onClick={() => setDrawer(false)} />
-      )}
+      <Exit ms={240}>
+        {drawer && !presenting && (
+          <button className="shade" aria-label={t('Close menu')} onClick={() => setDrawer(false)} />
+        )}
+      </Exit>
       <aside className={drawer && !presenting ? 'sidebar drawer' : 'sidebar'} inert={presenting}>
         <button className="brand" onClick={() => go('Home')}>
           <img src={pjevoLogo} width="112" height="35" alt="Pjevo" />
@@ -1763,7 +1783,7 @@ function App({layout}: {layout?: LibraryLayout}) {
                 >
                   <Icon />
                   {t(dest)}
-                  {dest === 'Requests' && !!pendingCount && <span>{pendingCount}</span>}
+                  {dest === 'Requests' && !!pendingCount && <span key={pendingCount}>{pendingCount}</span>}
                 </a>
               </div>
             ),
@@ -1813,7 +1833,9 @@ function App({layout}: {layout?: LibraryLayout}) {
         <main>
           {offline && <div className="err">{t('Local server disconnected. Reconnecting…')}</div>}
           {loaded ? (
-            content()
+            <div className="view" key={view}>
+              {content()}
+            </div>
           ) : (
             <div className="empty">
               <LoaderCircle className="spin" />
@@ -1830,17 +1852,20 @@ function App({layout}: {layout?: LibraryLayout}) {
           onClick={toggleQueue}
         >
           <ListMusic />
-          {upcoming.length > 0 && <b>{upcoming.length}</b>}
+          {upcoming.length > 0 && <b key={upcoming.length}>{upcoming.length}</b>}
         </button>
       )}
       {player()}
       {party.pairing && <TvApproval key={party.pairing.pairId} party={party} />}
-      {loaded && !presenting && !dockQueue && dialog}
-      {toast && !expanded && modal?.type !== 'queue' && (
-        <div role="status" className="toast">
-          {toast}
-        </div>
-      )}
+      {/* The stage takes over at once. Nothing lingers above or below it. */}
+      <Exit ms={expanded ? 0 : 180}>{loaded && !presenting && !dockQueue && dialog}</Exit>
+      <Exit ms={180}>
+        {toast && !expanded && modal?.type !== 'queue' && (
+          <div role="status" className="toast">
+            {toast}
+          </div>
+        )}
+      </Exit>
     </div>
   )
   return withLibrary(app)

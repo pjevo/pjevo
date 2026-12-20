@@ -659,7 +659,7 @@ nav a span {
   color: #ffffff99;
 }
 .tileArt img {
-  transition: transform 0.32s ease;
+  transition: transform 0.52s var(--ease-out);
 }
 .record:hover img {
   transform: scale(1.055);
@@ -1220,13 +1220,16 @@ nav a span {
     bottom: 0 !important;
     transform: translateX(-104%);
     visibility: hidden;
-    transition: transform 0.19s;
+    transition:
+      transform 0.34s var(--ease-out),
+      visibility 0s linear 0.34s;
     z-index: 61;
     padding-inline: 16px;
   }
   .drawer {
     visibility: visible;
     transform: none;
+    transition-delay: 0s;
   }
   .shade {
     position: fixed;

@@ -46,7 +46,7 @@ python -B -m unittest discover -s tools -p '*_test.py'
 python tools/check.py
 ```
 
-To test the play queue, artwork colors, vocal countdown and media controls in desktop Chromium and mobile WebKit, run the following from the project directory. These optional browser tests serve a local build with synthetic songs, silent audio and simulated API responses. They leave the live library and queue untouched.
+To test the play queue, artwork colors, entrances and exits, vocal countdown and media controls in desktop Chromium and mobile WebKit, run the following from the project directory. These optional browser tests serve a local build with synthetic songs, silent audio and simulated API responses. They leave the live library and queue untouched.
 
 ```bash
 cd web
@@ -71,6 +71,7 @@ node e2e/queue-history.mjs
 node e2e/queue-fades.mjs
 node e2e/media-controls.mjs
 node e2e/cover-accent.mjs
+node e2e/motion.mjs
 node e2e/count-in.mjs
 node e2e/players.mjs
 node e2e/suggestions.mjs

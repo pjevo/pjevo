@@ -7,6 +7,7 @@ import { Byline } from './Popularity'
 import type { QueueView } from './navigation'
 import QueueSearch from './QueueSearch'
 import { useQueueDrag } from './useQueueDrag'
+import { useArrivals } from './motion'
 import {
   AudioLines,
   ChevronDown,
@@ -396,6 +397,8 @@ export default function Queue({
       </div>
     )
   }
+  // Songs added while the queue is open announce themselves once.
+  const arrived = useArrivals(queue.map((s) => s.id))
   const now = active && (
     <div key="now" className="sq-row sq-now">
       <AudioLines size={17} />
@@ -541,7 +544,11 @@ export default function Queue({
             <div className="sq-lineup" data-players={byPlayer || undefined} ref={lineup}>
               {cursor == null && now}
               {queue.map((s, i) => (
-                <div key={s.id} className={'sq-row sq-up' + drag.rowClass(i)}>
+                <div
+                  key={s.id}
+                  className={'sq-row sq-up' + drag.rowClass(i)}
+                  data-arrived={arrived(s.id) || undefined}
+                >
                   <button
                     className="sq-grip"
                     type="button"

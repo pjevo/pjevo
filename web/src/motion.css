@@ -1,0 +1,496 @@
+/* Motion layer for the whole app. It loads last, so it only adds entrances,
+   exits and feedback on top of each component's own layout and states. */
+
+/* `Exit` keeps a dismissed element mounted for its exit. It adds no box. */
+.exit {
+  display: contents;
+}
+.exit[data-leaving],
+.exit[data-leaving] *,
+.exit[data-leaving]::before {
+  pointer-events: none;
+}
+
+/* Glide a mixer handle to a preset or an automated level. */
+@property --level {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.search:focus-within {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.search:focus-within > svg {
+  color: var(--accent);
+}
+.record .music-play:focus-visible .tilePlay {
+  opacity: 1;
+}
+
+@keyframes m-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes m-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes m-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+@keyframes m-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+}
+@keyframes m-icon-in {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+}
+@keyframes m-bump {
+  35% {
+    transform: scale(0.78);
+  }
+  70% {
+    transform: scale(1.18);
+  }
+}
+@keyframes m-heart {
+  25% {
+    transform: scale(0.7);
+  }
+  60% {
+    transform: scale(1.32);
+  }
+}
+@keyframes m-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 16px) scale(0.95);
+  }
+}
+@keyframes m-toast-out {
+  to {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.97);
+  }
+}
+@keyframes m-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+  }
+}
+@keyframes m-modal-out {
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+@keyframes m-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.97);
+  }
+}
+@keyframes m-sheet-out {
+  to {
+    opacity: 0;
+    transform: translateY(40px);
+  }
+}
+@keyframes m-mini-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes m-curtain {
+  from {
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    visibility: visible;
+  }
+}
+@keyframes m-dock-side {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+}
+@keyframes m-dock-up {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+@keyframes m-dock-down {
+  from {
+    opacity: 0;
+    transform: translateY(-16px);
+  }
+}
+@keyframes m-arrive {
+  from {
+    opacity: 0;
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+}
+@keyframes m-halo {
+  to {
+    opacity: 0;
+    transform: scale(1.8);
+  }
+}
+@keyframes m-sheen {
+  from {
+    transform: translateX(-100%);
+  }
+  60%,
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes m-live {
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes m-party {
+  20% {
+    transform: rotate(-16deg) scale(1.2);
+  }
+  45% {
+    transform: rotate(12deg) scale(1.2);
+  }
+  70% {
+    transform: rotate(-6deg) scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Library shell */
+  .view {
+    animation: m-rise var(--motion-enter) var(--ease-out);
+  }
+  .empty,
+  .results,
+  .requestEntry,
+  .linkResult {
+    animation: m-fade var(--motion-enter) ease-out;
+  }
+  .err {
+    animation: m-rise var(--motion-enter) var(--ease-out);
+  }
+  nav a svg,
+  .navBtn svg,
+  .titleLink svg,
+  .music-back svg,
+  .circle svg,
+  .btn > svg,
+  .requestTabs a svg {
+    transition: transform var(--motion-fast) var(--ease-out);
+  }
+  nav a:hover svg,
+  .navBtn:hover svg {
+    transform: scale(1.1);
+  }
+  nav a[aria-current] svg,
+  .requestTabs a[aria-current] svg {
+    animation: m-bump 0.42s var(--ease-out);
+  }
+  nav a > span,
+  .queueBtn b,
+  .cp-queue-count,
+  .party-trigger b {
+    animation: m-pop 0.36s var(--ease-spring);
+  }
+  .titleLink:hover svg,
+  .btn:hover > .lucide-arrow-right,
+  .shelf .circle:last-child:hover svg {
+    transform: translateX(3px);
+  }
+  .music-back:hover svg,
+  .shelf .circle:first-child:hover svg {
+    transform: translateX(-3px);
+  }
+  .search {
+    transition:
+      border-color var(--motion-fast),
+      background var(--motion-fast),
+      box-shadow 0.26s var(--ease-out);
+  }
+  .search > svg {
+    transition: color var(--motion-fast);
+  }
+  .queueBtn {
+    animation: m-pop 0.4s var(--ease-spring);
+  }
+
+  /* Spotlight */
+  .spotContent > * {
+    animation: m-rise 0.46s var(--ease-out) backwards;
+  }
+  .spotContent > :nth-child(2) {
+    animation-delay: 50ms;
+  }
+  .spotContent > :nth-child(3) {
+    animation-delay: 100ms;
+  }
+  .spotContent > :nth-child(4) {
+    animation-delay: 150ms;
+  }
+  .dots button:after {
+    transition:
+      width 0.3s var(--ease-out),
+      background var(--motion-fast);
+  }
+
+  /* Covers and rows */
+  .tileArt .tilePlay {
+    transform: translate(-50%, -38%) scale(0.8);
+    transition:
+      opacity 0.18s,
+      transform 0.32s var(--ease-spring);
+  }
+  .record:hover .tilePlay,
+  .record .music-play:focus-visible .tilePlay {
+    transform: translate(-50%, -50%);
+  }
+  .rowTitle .thumb .hov {
+    transform: translate(-50%, -50%) scale(0.6);
+    transition:
+      opacity 0.16s,
+      transform 0.28s var(--ease-spring);
+  }
+  .rowTitle:hover .thumb .hov {
+    transform: translate(-50%, -50%);
+  }
+  .thumb .art {
+    transition: transform 0.4s var(--ease-out);
+  }
+  .rowTitle:hover .thumb .art {
+    transform: scale(1.07);
+  }
+
+  /* The mark on the playing song stays still. WebKit can stall as playback
+     starts (see the silent loop in `useMediaControls`), and a level meter that
+     began moving in that instant made it likelier in `e2e/cover-accent.mjs`. */
+
+  /* One-off feedback, set by `pop()` on the pressed control. */
+  [data-pop] > svg {
+    animation: m-bump 0.42s var(--ease-out);
+  }
+  :is(.heart, .cp-like)[data-pop] > svg {
+    animation: m-heart 0.5s var(--ease-out);
+  }
+
+  /* Messages, sheets and dialogs */
+  .toast {
+    animation: m-toast-in 0.38s var(--ease-spring);
+  }
+  .exit[data-leaving] > .toast {
+    animation: m-toast-out var(--motion-exit) var(--ease-in) forwards;
+  }
+  .sq-notice,
+  .cp-feedback-receipt:not(:empty) {
+    animation: m-fade 0.24s ease-out;
+  }
+  dialog.modal[open],
+  .cp-root .dv-panel[open] {
+    animation: m-modal-in var(--motion-enter) var(--ease-out);
+  }
+  dialog.modal[open]::backdrop,
+  .cp-root .dv-panel[open]::backdrop {
+    animation: m-fade 0.24s ease-out;
+  }
+  /* `Exit` has already closed the dialog. Keep its picture and scrim in place. */
+  .exit[data-leaving] > dialog.modal {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    margin: auto;
+    overflow: auto;
+    animation: m-modal-out var(--motion-exit) var(--ease-in) forwards;
+  }
+  .exit[data-scrim]::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 69;
+    background: #000a;
+    backdrop-filter: blur(8px);
+    animation: m-fade-out var(--motion-exit) ease-in forwards;
+  }
+  .ac-panel:popover-open {
+    transform-origin: top right;
+    animation: m-menu-in 0.24s var(--ease-out);
+  }
+  .exit[data-leaving] > .sq-bottom {
+    animation: m-sheet-out var(--motion-exit) var(--ease-in) forwards;
+  }
+  .shade {
+    animation: m-fade 0.26s ease-out;
+  }
+  .exit[data-leaving] > .shade {
+    animation: m-fade-out 0.24s ease-in forwards;
+  }
+  .party-panel li {
+    animation: m-rise var(--motion-enter) var(--ease-out);
+  }
+  .party-trigger[data-active] > svg:first-child {
+    animation: m-party 0.8s var(--ease-out);
+  }
+
+  /* Queue */
+  .sq-lineup,
+  .sq-history,
+  .sq-recs:not([hidden]),
+  .sq-search-pane:not([hidden]) {
+    animation: m-fade 0.24s ease-out;
+  }
+  .sq-row[data-arrived] {
+    animation: m-arrive 0.6s var(--ease-out);
+  }
+  .songQueue .sq-up {
+    transition:
+      box-shadow var(--motion-fast),
+      background var(--motion-fast);
+  }
+
+  /* Requests in preparation */
+  .prepSteps .working .prepIcon {
+    position: relative;
+  }
+  .prepSteps .working .prepIcon::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    border-radius: inherit;
+    pointer-events: none;
+    animation: m-halo 1.8s ease-out infinite;
+  }
+  .prepSteps .done .prepIcon svg {
+    animation: m-icon-in 0.36s var(--ease-spring);
+  }
+  .prepLine [role='progressbar'] > div {
+    position: relative;
+    overflow: hidden;
+  }
+  .prepLine [role='progressbar'] > div::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, #ffffffb0, transparent);
+    animation: m-sheen 2.2s ease-in-out infinite;
+  }
+
+  /* Player bar */
+  .cp-mini:not([data-from-stage]) {
+    animation: m-mini-in 0.42s var(--ease-out);
+  }
+  /* Minimizing swaps the stage for the bar in one step. Let the stage's
+     backdrop fall away behind the bar instead of cutting to the library. */
+  .cp-mini[data-from-stage]::after {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 100dvh;
+    background: radial-gradient(
+      ellipse at 10% 12%,
+      color-mix(in srgb, var(--active) 16%, #121419),
+      #14131d 70%
+    );
+    mask-image: linear-gradient(to bottom, transparent, #000 24%);
+    pointer-events: none;
+    visibility: hidden;
+    opacity: 0;
+    transform: translateY(18%);
+    animation: m-curtain 0.4s var(--ease-out);
+  }
+  .cp-mini[data-from-stage] > :is(.cp-track, .cp-mini-center, .cp-actions) {
+    animation: m-rise 0.36s var(--ease-out) backwards;
+  }
+  .cp-meta,
+  img.cp-art {
+    animation: m-fade 0.36s ease-out;
+  }
+  .cp-mini .cp-seek {
+    transition: background-size var(--motion-fast) var(--ease-out);
+  }
+  .cp-root .cp-range::-webkit-slider-thumb {
+    transition:
+      opacity 0.16s,
+      transform var(--motion-fast) var(--ease-out);
+  }
+  .cp-root .cp-range:active::-webkit-slider-thumb {
+    transform: scale(1.3);
+  }
+  /* Keep the box still: the play icon is measured against its button. */
+  .cp-play > svg:not(.cp-spin) {
+    animation: m-fade 0.2s ease-out;
+  }
+  :is(.cp-volume .cp-icon, .cp-fs, .cp-playlist, .cp-good, .cp-feedback, .cp-isolate)
+    > svg:not(.cp-spin),
+  .cp-presets button[aria-pressed='true'] > svg {
+    animation: m-icon-in 0.28s var(--ease-spring);
+  }
+  .cp-root .cp-live svg {
+    animation: m-live 1.6s ease-in-out infinite;
+  }
+
+  /* Stage */
+  .cp-body > aside:not(.cp-queue-tray) {
+    animation: m-dock-side 0.32s var(--ease-out);
+  }
+  .cp-empty > *,
+  .cp-empty > img.cp-art {
+    animation: m-rise 0.42s var(--ease-out) backwards;
+  }
+  .cp-empty > :nth-child(n + 2) {
+    animation-delay: 60ms;
+  }
+  .cp-lyrics {
+    animation: m-fade 0.4s ease-out;
+  }
+  .cp-fader {
+    transition: --level 0.22s var(--ease-out);
+  }
+  .cp-fader[data-held] {
+    transition: none;
+  }
+  .cp-personal i,
+  .cp-personal i::after {
+    transition:
+      transform 0.24s var(--ease-spring),
+      background var(--motion-fast);
+  }
+  .cp-parts summary svg:last-child {
+    transition: transform 0.22s var(--ease-out);
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 639px) and (orientation: portrait),
+  (prefers-reduced-motion: no-preference) and (max-width: 459px) {
+  .cp-body > aside:not(.cp-queue-tray) {
+    animation-name: m-dock-up;
+  }
+  .cp-body > .cp-dock-top:not(.cp-queue-tray) {
+    animation-name: m-dock-down;
+  }
+}

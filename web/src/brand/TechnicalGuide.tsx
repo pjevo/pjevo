@@ -177,7 +177,8 @@ export function TechnicalGuide() {
         <h2>Design tokens</h2>
         <p>
           Start with these CSS custom properties from the app. Use <code>--brand-accent</code> for
-          Pjevo itself and <code>--accent</code> for controls that can take a song’s color.
+          Pjevo itself and <code>--accent</code> for controls that can take a song’s color. The
+          easing curves and durations set the pace of every entrance and exit.
         </p>
         <div className="bg-code">
           <div className="bg-row">
@@ -240,6 +241,25 @@ export function TechnicalGuide() {
             </dd>
           </div>
           <div>
+            <dt>Entrances and exits</dt>
+            <dd>
+              Bring pages, sheets, dialogs and player tools in over <code>--motion-enter</code>{' '}
+              with <code>--ease-out</code>, rising 10 to 20 px into place. Dismiss them in{' '}
+              <code>--motion-exit</code> with <code>--ease-in</code>. A dismissed surface gives up
+              focus and input before its exit plays.
+            </dd>
+          </div>
+          <div>
+            <dt>Feedback</dt>
+            <dd>
+              Answer a press with one short movement of its icon, such as a like, a queued song or
+              a finished step. Keep <code>--ease-spring</code> for these small details. Loop only
+              for live state: a working step and an open microphone. A loop moves or fades a
+              whole element and never redraws it. Keep lyric lines, countdowns and the mark on the
+              playing song still.
+            </dd>
+          </div>
+          <div>
             <dt>Countdown</dt>
             <dd>
               After a vocal break longer than five seconds, pulse the badge in place during the
@@ -250,8 +270,8 @@ export function TechnicalGuide() {
           <div>
             <dt>Reduced motion</dt>
             <dd>
-              Honor <code>prefers-reduced-motion</code>. Skip the cover entrance, fades and pulses.
-              Preserve the active line, filled words and time remaining.
+              Honor <code>prefers-reduced-motion</code>. Skip entrances, exits, the cover entrance,
+              fades and pulses. Preserve the active line, filled words and time remaining.
             </dd>
           </div>
           <div>

@@ -111,6 +111,7 @@ import PlaylistPicker from './PlaylistPicker'
 import { usePlaylists } from './usePlaylists'
 import PartyControls from './PartyControls'
 import type { Party } from './useParty'
+import { pop } from './motion'
 import { monitorLead, monitorRange, partyStart, positionAt, StageSync, type Mix, type Room } from './party'
 
 export type Dock =
@@ -1317,6 +1318,13 @@ export default function Player(props: PlayerProps) {
   )
   const [fullscreen, setFullscreen] = useState(false)
   const area = useRef<HTMLDivElement>(null)
+  // The bar and the stage share one element. Remember a minimize so the bar
+  // can let the stage fall away, and skip that on its first appearance.
+  const wasExpanded = useRef(expanded)
+  const fromStage = useRef(false)
+  if (!song) fromStage.current = false
+  else if (wasExpanded.current !== expanded) fromStage.current = !expanded
+  wasExpanded.current = expanded
   const idle = useIdleControls(area, expanded && playing && !!id && !presenting)
   const screen = useScreenWakeLock(expanded && (!!id || presenting) && !props.layout)
   const lastPlayToken = useRef(0)
@@ -2443,7 +2451,7 @@ export default function Player(props: PlayerProps) {
   const identity = (
     <>
       {artwork}
-      <span className="cp-meta">
+      <span className="cp-meta" key={song.id}>
         <strong>{song.title}</strong>
         <span>
           {expanded && <PartLabel part={labelPart} players={players} />}
@@ -2470,7 +2478,10 @@ export default function Player(props: PlayerProps) {
       aria-label={t(song.liked ? 'Unlike song' : 'Like song')}
       title={t(song.liked ? 'Unlike' : 'Like')}
       aria-pressed={song.liked}
-      onClick={() => onLike(song)}
+      onClick={(event) => {
+        pop(event)
+        onLike(song)
+      }}
     >
       <Heart fill={song.liked ? 'currentColor' : 'none'} />
     </button>
@@ -2488,7 +2499,7 @@ export default function Player(props: PlayerProps) {
       <ListMusic />
       {expanded && <span>{t('Queue')}</span>}
       {!!props.queueCount && (
-        <b aria-hidden="true" className="cp-queue-count">
+        <b aria-hidden="true" className="cp-queue-count" key={props.queueCount}>
           {props.queueCount}
         </b>
       )}
@@ -2501,7 +2512,12 @@ export default function Player(props: PlayerProps) {
   )
   if (!expanded && !props.layout)
     return (
-      <div className="cp-root cp-mini" role="region" aria-label={t('Now playing')}>
+      <div
+        className="cp-root cp-mini"
+        role="region"
+        aria-label={t('Now playing')}
+        data-from-stage={fromStage.current || undefined}
+      >
         {seekBar}
         <div className="cp-track">
           <button

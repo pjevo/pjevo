@@ -182,7 +182,9 @@
   height: 19px;
   border-radius: 50%;
   background: #fff;
-  transition: transform 0.15s;
+  transition:
+    transform 0.24s var(--ease-spring),
+    background 0.16s;
   transform: translateX(-9px);
 }
 .cp-root .dv-toggle[aria-checked='true'] {

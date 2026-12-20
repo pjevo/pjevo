@@ -331,7 +331,7 @@ function PartyControls({ party }: { party: Party }) {
             {others.length > 3 && '+' + (others.length - 3)}
           </span>
         )}
-        {count > 0 && <b>{count}</b>}
+        {count > 0 && <b key={count}>{count}</b>}
       </button>
       {open && createPortal(
         <dialog
