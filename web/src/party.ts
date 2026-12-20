@@ -1,6 +1,8 @@
 import type { Action } from './useUpNext'
 
 export type Mix = [lead: number, backing: number, instruments: number, doubles: number]
+// Both faders use positive offsets for later, in whole milliseconds.
+export type StageTiming = { soundMs?: number; lyricsMs?: number }
 export type PartyGrant = { code: string; token: string; generation: number }
 export type Track = {
   song: string | null
@@ -17,6 +19,7 @@ export type Room = {
   main: string
   mainAt?: number
   phase?: number
+  stageTiming?: StageTiming
   devices: { id: string; name: string }[]
   track: Track
   queue: string[]
@@ -26,6 +29,7 @@ export type Room = {
 }
 
 export const maxPartyAdvanceMs = 1500
+export const maxLyricDelay = 1.5
 
 // Ignore wall clock changes and prefer the least congested round trip. Never
 // feed a long poll into this estimate, since its server wait is asymmetric.

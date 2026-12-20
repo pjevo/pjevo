@@ -13,7 +13,7 @@ type Props = Pick<AriaAttributes, 'aria-label' | 'aria-labelledby' | 'aria-value
   onChange: (value: number) => void
 }
 
-type TimingProps = Omit<Props, 'left' | 'min' | 'max'> & {
+type TimingProps = Omit<Props, 'min' | 'max'> & {
   limit: number
   resetLabel: string
 }

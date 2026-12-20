@@ -27,6 +27,7 @@ type Room = {
   main: string
   mainAt?: number
   phase?: number
+  stageTiming?: { soundMs?: number; lyricsMs?: number }
   queue: string[]
   queueRevision: number
   mix: number[]
@@ -79,6 +80,25 @@ function timing(song: string | null, { position, playing }: Doc) {
   check(within(position, 86400) && typeof playing === "boolean" && (song || !playing))
   return { position, playing }
 }
+function adjustTiming(room: Room, device: Device, p: Doc) {
+  check(p.device === room.main && p.generation === room.track.generation, "The stage or song changed", 409)
+  check(p.initialize === undefined || typeof p.initialize === "boolean")
+  check(!p.initialize || device.id === room.main, "Only the main stage can initialize timing", 403)
+  check(p.soundMs !== undefined || p.lyricsMs !== undefined)
+  check(p.lyricsMs === undefined || room.track.song)
+  // The TV seeds its saved values after a handoff. A remote edit can
+  // arrive first, so initialize only the fields still missing.
+  const next = { ...room.stageTiming }
+  for (const key of ["soundMs", "lyricsMs"] as const) {
+    const ms = p[key]
+    if (ms === undefined) continue
+    check(Number.isInteger(ms) && Math.abs(ms) <= 1500)
+    if (!p.initialize || next[key] === undefined) next[key] = ms
+  }
+  if (next.soundMs === room.stageTiming?.soundMs && next.lyricsMs === room.stageTiming?.lyricsMs) return false
+  room.stageTiming = next
+  return true
+}
 function changed(room: Room) {
   room.revision++
   for (const device of room.members.values()) device.wake?.()
@@ -88,6 +108,7 @@ function rosterChanged(room: Room) {
   if (!active.some((d) => d.id === room.main)) {
     room.main = active[0]?.id ?? ""
     delete room.mainAt
+    delete room.stageTiming
   }
   changed(room)
 }
@@ -384,8 +405,15 @@ export class Parties {
         return ok()
       case "main":
         check(online(room).some((d) => d.id === p.device))
+        if (room.main !== p.device) delete room.stageTiming
         room.main = p.device
         room.mainAt = now + 180
+        break
+      case "timing":
+        if (!adjustTiming(room, device, p)) {
+          device.seen = now
+          return reply(room, device, now)
+        }
         break
       case "mix":
         Object.assign(room, levels(p))
@@ -408,6 +436,9 @@ export class Parties {
             checkPlayCredit(this.db, room.host)
           })
           delete room.phase
+          // Sound calibration belongs to the stage, lyric delay to the song.
+          if (room.stageTiming?.soundMs === undefined) delete room.stageTiming
+          else delete room.stageTiming.lyricsMs
           room.paid = false
           room.track = {
             song, position: 0, playing: true, at: now + 350,

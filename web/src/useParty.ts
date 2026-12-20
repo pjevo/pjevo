@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { getStore, saveStore } from './api'
 import { account, refreshBalance } from './account'
 import { activeTurn, adoptPartyTurn, finishTurn } from './creditPlay'
 import { t, type MessageKey } from './i18n'
-import { maxPartyAdvanceMs, PartyClock, queueEdit, type Mix, type Room } from './party'
+import { maxLyricDelay, maxPartyAdvanceMs, PartyClock, queueEdit, type Mix, type Room, type StageTiming } from './party'
 import { forgetParty, partyKey, rememberParty, savedParty, type Monitor, type SavedParty } from './partySession'
 import { partyRequest } from './partyRequest'
 import { smartTv, tvName, useTvStage } from './useTvStage'
@@ -36,6 +36,7 @@ type Session = {
   stop: AbortController
   tail: Promise<void>
   mix?: Pick<Room, 'mix' | 'volume'>
+  timing?: StageTiming
   seek?: { playing: boolean; position: number }
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -48,6 +49,17 @@ function tvLink() {
 
 function grant(session: Session) {
   return { code: session.room.code, token: session.saved.token, generation: session.room.track.generation }
+}
+
+// Party calibration belongs to the stage's browser, even when both devices
+// share an account. Use the ordinary lyric setting until the first adjustment.
+function savedStageLyrics(song: string) {
+  const ms = getStore<number | null>('stageLyrics.' + song, null)
+  if (ms !== null && Number.isInteger(ms) && Math.abs(ms) <= maxLyricDelay * 1000) return ms
+  const seconds = getStore('latency.' + song, 0)
+  return Number.isFinite(seconds)
+    ? Math.round(Math.min(maxLyricDelay, Math.max(-maxLyricDelay, seconds)) * 1000)
+    : 0
 }
 
 export type Party = ReturnType<typeof useParty>
@@ -82,7 +94,7 @@ export function useParty(
   const [past, setPast] = useState<string[]>([])
   const [connecting, setConnecting] = useState(false)
   const [inviting, setInviting] = useState(false)
-  const [advance, setAdvance] = useState(() => {
+  const [localAdvance, setAdvance] = useState(() => {
     const ms = getStore('partyAdvance', 0)
     return Number.isInteger(ms) && Math.abs(ms) <= maxPartyAdvanceMs ? ms : 0
   })
@@ -94,6 +106,8 @@ export function useParty(
 
   function publish(s: Session, next: Room) {
     if (s !== current.current || next.revision < s.room.revision) return
+    if (s.room.main !== next.main || s.room.track.generation !== next.track.generation)
+      s.timing = undefined
     if (s.room.track.generation !== next.track.generation) {
       // The server has already invalidated the old performance. Retire its
       // ticket before unloading can send a stale progress checkpoint.
@@ -107,7 +121,8 @@ export function useParty(
     if (next.mix.every((value, i) => value === s.room.mix[i])) next.mix = s.room.mix
     if (s.takeStageFrom !== next.main) s.takeStageFrom = undefined
     s.room = next
-    setRoom(s.mix ? { ...next, ...s.mix } : next)
+    const display = s.mix ? { ...next, ...s.mix } : next
+    setRoom(s.timing ? { ...display, stageTiming: { ...next.stageTiming, ...s.timing } } : display)
   }
   function ended() {
     const message = 'This party has ended. Start or join another party.'
@@ -406,6 +421,26 @@ export function useParty(
       },
     )
   }
+  function adjustStage(field: keyof StageTiming, ms: number) {
+    const s = current.current
+    if (!room || !s || s.room.main !== room.main || s.room.track.generation !== room.track.generation) return
+    const timing = s.timing ??= {}
+    timing[field] = ms
+    publish(s, s.room)
+    // Collapse rapid drags independently. Never resend the other slider's
+    // value, which another controller may have changed in the meantime.
+    send(
+      () => s.timing === timing && timing[field] === ms
+        ? { action: 'timing', device: room.main, generation: room.track.generation, [field]: ms }
+        : undefined,
+      () => {
+        if (s.timing !== timing || timing[field] !== ms) return
+        delete timing[field]
+        if (!Object.keys(timing).length) s.timing = undefined
+        publish(s, s.room)
+      },
+    )
+  }
   function transport(playing: boolean, position: number) {
     const s = current.current
     if (!s || !room) return
@@ -427,13 +462,56 @@ export function useParty(
   }
   const session = current.current
   const membership = session?.saved ?? pending
-  const tvMain = !!room && room.main === session?.self &&
+  const main = !!room && room.main === session?.self
+  const tvMain = main &&
     (smartTv || room.devices.some((device) => device.id === room.main && tvName(device.name)))
   const tvStage = useTvStage(tvMain && !inviting, !!session?.takeStageFrom)
+  const song = room?.track.song
+  const localLyrics = useMemo(() => main && song ? savedStageLyrics(song) : 0,
+    [main, song, room?.code, room?.track.generation])
+  const soundMs = room?.stageTiming?.soundMs ?? (main ? -localAdvance : 0)
+  const lyricsMs = room?.stageTiming?.lyricsMs ?? localLyrics
+  useEffect(() => {
+    if (!main || !session) return
+    // Seed unassigned fields on a handoff or new song. The server fills
+    // only missing values, so a phone edit can safely beat this request.
+    const { main: device, track, stageTiming } = session.room
+    if (stageTiming?.soundMs !== undefined && (!song || stageTiming.lyricsMs !== undefined)) return
+    const controller = new AbortController()
+    const { signal } = controller
+    async function initialize(s: Session) {
+      for (let attempt = 0; !signal.aborted; attempt++) {
+        try {
+          const result = await call({
+            action: 'timing', ...grant(s), device, generation: track.generation, initialize: true,
+            soundMs: -localAdvance, lyricsMs: song ? localLyrics : undefined,
+          }, s.clock, signal)
+          if (!signal.aborted) publish(s, result.room)
+          return
+        } catch (e) {
+          if (signal.aborted || (typeof e === 'number' && e < 500)) return
+          await sleep(Math.min(5000, 500 * 2 ** attempt))
+        }
+      }
+    }
+    void initialize(session)
+    return () => controller.abort()
+  }, [session, main, song, room?.track.generation])
+  useEffect(() => {
+    if (!main) return
+    if (-soundMs !== localAdvance) {
+      setAdvance(-soundMs)
+      saveStore('partyAdvance', -soundMs)
+    }
+    if (song && lyricsMs !== savedStageLyrics(song)) saveStore('stageLyrics.' + song, lyricsMs)
+  }, [main, song, soundMs, lyricsMs])
   return {
-    player, room, past, self: session?.self, performanceId, connecting, offline, advance,
+    player, room, past, self: session?.self, performanceId, connecting, offline,
+    advance: main ? -soundMs : localAdvance,
+    stageTiming: { soundMs, lyricsMs }, adjustStage,
     tvStage, dismissInvite: () => setInviting(false),
     adjust(ms: number) {
+      if (main) return adjustStage('soundMs', -ms)
       setAdvance(ms)
       saveStore('partyAdvance', ms)
     },

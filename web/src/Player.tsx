@@ -111,7 +111,10 @@ import { usePlaylists } from './usePlaylists'
 import PartyControls from './PartyControls'
 import type { Party } from './useParty'
 import { pop } from './motion'
-import { monitorLead, monitorRange, partyStart, positionAt, StageSync, type Mix, type Room } from './party'
+import {
+  maxLyricDelay, maxPartyAdvanceMs, monitorLead, monitorRange, partyStart, positionAt,
+  StageSync, type Mix, type Room,
+} from './party'
 
 export type Dock =
   | 'mixer'
@@ -213,7 +216,6 @@ function savedMix(): Mix {
 const number = (n: number) => String(n).padStart(2, '0')
 const clock = (s: number) => Math.floor(s / 60) + ':' + number(Math.floor(s % 60))
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
-const maxLyricDelay = 1.5
 const progress = (percent: number) =>
   ({ '--progress': clamp(percent, 0, 100) + '%' }) as CSSProperties
 function read(key: string, fallback: number) {
@@ -1274,7 +1276,10 @@ export default function Player(props: PlayerProps) {
   const [personalVolume, setPersonalVolume] = useState(localVolume)
   const volume = main ? Math.round(room.volume * 100) : room ? personal ? personalVolume : 0 : localVolume
   const lastVolume = useRef(volume || 80)
-  const [delay, setDelay] = useState(0)
+  const [localDelay, setDelay] = useState(0)
+  // The target selector changes what the faders edit. Only the stage
+  // renders its lyrics with the shared delay.
+  const delay = main ? party.stageTiming.lyricsMs / 1000 : localDelay
   const { dock, onDockChange } = props
   const [feedbackReceipt, setFeedbackReceipt] = useState<MessageKey | ''>('')
   const [ratingSong, setRatingSong] = useState('')
@@ -1486,6 +1491,7 @@ export default function Player(props: PlayerProps) {
   }
   function adjustDelay(n: number) {
     const value = clamp(Math.round(n * 10) / 10, -maxLyricDelay, maxLyricDelay)
+    if (stage) return party.adjustStage('lyricsMs', Math.round(value * 1000))
     setDelay(value)
     write('latency.' + id, value)
   }
@@ -2106,7 +2112,7 @@ export default function Player(props: PlayerProps) {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', align)
     }
-  }, [track?.revision, playing, room?.code, room?.main])
+  }, [track?.revision, playing, room?.code, room?.main, party.advance])
   // A paired TV starts as a silent follower. Hand over only once its
   // sources are actually scheduled, or immediately for an idle stage.
   useEffect(() => {
@@ -2258,15 +2264,16 @@ export default function Player(props: PlayerProps) {
     () => (setup?.enabled ? playerLabels(setup.names) : undefined),
     [setup, language],
   )
+  const faderDelay = stage ? party.stageTiming.lyricsMs / 1000 : delay
   const delayText = useMemo(
     () => t('{value}s', {
-      value: delay.toLocaleString(language, {
+      value: faderDelay.toLocaleString(language, {
         minimumFractionDigits: 1,
         maximumFractionDigits: 1,
         signDisplay: 'exceptZero',
       }),
     }),
-    [delay, language],
+    [faderDelay, language],
   )
   const palette = useMemo(
     () =>
@@ -2682,7 +2689,22 @@ export default function Player(props: PlayerProps) {
       jump={(t) => seek(Math.max(0, t - 0.2))}
     />
   )
-  const timing = (catalog || !!lyrics.length) && (
+  const lyricDelay = !!lyrics.length && (
+    <TimingFader
+      id="cp-lyric-delay"
+      resetLabel={t(stage ? 'Reset stage lyric delay' : 'Reset delay')}
+      left={stage ? t('Lyric delay') : undefined}
+      right={delayText}
+      limit={maxLyricDelay}
+      step={0.1}
+      value={faderDelay}
+      aria-label={t(stage ? 'Stage lyric delay' : 'Lyric delay')}
+      aria-valuetext={delayText}
+      onChange={adjustDelay}
+    />
+  )
+  const { soundMs } = party.stageTiming
+  const timing = (!stage || main) && (catalog || details?.lyricsDraft || (!stage && !!lyrics.length)) && (
     <div className="cp-lyrics-tools">
       {catalog && (
         <div className="cp-compare" role="group" aria-label={t('Compare lyric timing')}>
@@ -2701,19 +2723,7 @@ export default function Player(props: PlayerProps) {
           {t('Draft lyrics · Check timing and words')}
         </span>
       )}
-      {!!lyrics.length && (
-        <TimingFader
-          id="cp-lyric-delay"
-          resetLabel={t('Reset delay')}
-          right={delayText}
-          limit={maxLyricDelay}
-          step={0.1}
-          value={delay}
-          aria-label={t('Lyric delay')}
-          aria-valuetext={delayText}
-          onChange={adjustDelay}
-        />
-      )}
+      {!stage && lyricDelay}
     </div>
   )
   const mixerPanel = (
@@ -2742,17 +2752,33 @@ export default function Player(props: PlayerProps) {
             </div>
           )}
           {stage ? (
-            <div className="cp-stem">
-              <label htmlFor="cp-fader-stage">
-                {room.volume ? <Volume2 size={17} /> : <VolumeX size={17} />}
-              </label>
-              <MixFader
-                id="cp-fader-stage"
-                label={t('Stage volume')}
-                level={Math.round(room.volume * 100)}
-                onChange={(value) => party.levels(room.mix, value / 100)}
+            <>
+              <div className="cp-stem">
+                <label htmlFor="cp-fader-stage">
+                  {room.volume ? <Volume2 size={17} /> : <VolumeX size={17} />}
+                </label>
+                <MixFader
+                  id="cp-fader-stage"
+                  label={t('Stage volume')}
+                  level={Math.round(room.volume * 100)}
+                  onChange={(value) => party.levels(room.mix, value / 100)}
+                />
+              </div>
+              {lyricDelay}
+              <TimingFader
+                id="cp-stage-sound"
+                resetLabel={t('Reset stage sound timing')}
+                left={t('Sound timing')}
+                right={`${soundMs > 0 ? '+' : ''}${soundMs} ms`}
+                limit={maxPartyAdvanceMs}
+                step={10}
+                value={soundMs}
+                aria-label={t('Stage sound timing')}
+                aria-valuetext={!soundMs ? '0 ms'
+                  : t(soundMs < 0 ? '{ms} ms earlier' : '{ms} ms later', { ms: Math.abs(soundMs) })}
+                onChange={(ms) => party.adjustStage('soundMs', ms)}
               />
-            </div>
+            </>
           ) : (
             <div className="cp-personal">
               <button

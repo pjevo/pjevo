@@ -221,6 +221,89 @@ function partyClock(...clients) {
   }
 }
 
+test("Party timing targets the active stage and song without moving playback or changing the bill", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const host = await browser(mf), tv = await browser(mf), guest = await browser(mf)
+  await register(host)
+  const { song, start, media } = await partySong(mf, host)
+  const { room, token, self } = await host.send("party", {
+    action: "create", name: "Phone", song, playing: true, position: 4, queue: [song],
+    mix: [0, 100, 100, 100], volume: 0.75,
+  })
+  const { code, track } = room
+  const phone = { code, token }
+  const joined = await tv.send("party", { action: "join", name: "TV", code })
+  const stage = { code, token: joined.token, generation: track.generation }
+  const edit = { ...phone, action: "timing", device: joined.self, generation: track.generation }
+  await host.send("party", { ...edit, device: self, soundMs: -20, lyricsMs: 200 })
+  const handed = await host.send("party", { ...phone, action: "main", device: joined.self })
+  assert.equal(handed.room.stageTiming, undefined)
+  const play = { ...start(), party: stage }
+  await tv.send("playback", play)
+  const balance = await host.send("account/balance")
+  assert.equal(balance.reserved, 1)
+  const phase = await tv.send("party", { ...stage, action: "phase", trackRevision: track.revision, phase: 0.04 })
+  await guest.send("party", { ...edit, soundMs: 0 }, 404)
+  await host.send("party", { ...edit, initialize: true, soundMs: 0 }, 403)
+  await host.send("party", { ...edit, device: self, soundMs: 50 }, 409)
+  for (const invalid of [
+    {}, { soundMs: 1501 }, { lyricsMs: -1501 }, { soundMs: 0.1 }, { lyricsMs: "40" },
+    { soundMs: 40, lyricsMs: null }, { initialize: 1, lyricsMs: 20 },
+  ]) await host.send("party", { ...edit, ...invalid }, 400)
+  const watch = tv.send("party", { ...stage, action: "watch", compact: true, revision: phase.room.revision })
+  const sound = await host.send("party", { ...edit, soundMs: -1500 })
+  assert.deepEqual((await watch).room, {
+    ...phase.room, revision: phase.room.revision + 1, stageTiming: { soundMs: -1500 },
+  })
+  // A slow TV initialization must not overwrite an edit from the phone.
+  const seed = { ...edit, ...stage, initialize: true, soundMs: 0, lyricsMs: 1500 }
+  const seeded = await tv.send("party", seed)
+  assert.deepEqual(seeded.room.stageTiming, { soundMs: -1500, lyricsMs: 1500 })
+  assert.deepEqual((await tv.send("party", { ...seed, lyricsMs: 50 })).room, seeded.room)
+  const friend = await guest.send("party", { action: "join", name: "Guest", code })
+  assert.deepEqual(friend.room.stageTiming, seeded.room.stageTiming)
+  const adjusted = await guest.send("party", { ...edit, token: friend.token, lyricsMs: 0 })
+  const timing = { soundMs: -1500, lyricsMs: 0 }
+  assert.deepEqual(adjusted.room, { ...friend.room, revision: friend.room.revision + 1, stageTiming: timing })
+  assert.deepEqual(adjusted.room.track, track)
+  assert.equal(adjusted.room.phase, phase.room.phase)
+  assert.deepEqual(await host.send("account/balance"), balance)
+  assert.deepEqual(await tv.send("account/balance"), tv.guest.balance)
+  assert.deepEqual(await guest.send("account/balance"), guest.guest.balance)
+  await media(tv, play, 206)
+  const paused = await host.send("party", {
+    ...phone, action: "transport", playing: false, position: 6, trackRevision: track.revision,
+  })
+  assert.deepEqual(paused.room.stageTiming, timing)
+  assert.deepEqual((await tv.send("party", { ...stage, action: "resume" })).room.stageTiming, timing)
+  const next = await host.send("party", {
+    ...phone, action: "select", song, queue: [], queueRevision: room.queueRevision,
+    trackRevision: paused.room.track.revision,
+  })
+  assert.deepEqual(next.room.stageTiming, sound.room.stageTiming)
+  await host.send("party", { ...edit, lyricsMs: 200 }, 409)
+  await host.send("party", { ...edit, soundMs: 500 }, 409)
+  await tv.send("party", { ...stage, action: "leave" })
+  const restored = await host.send("party", { ...phone, action: "watch", revision: 0 })
+  assert.equal(restored.room.main, self)
+  assert.equal(restored.room.stageTiming, undefined)
+})
+
+test("An empty party can calibrate sound but needs a song for lyric delay", async (t) => {
+  const mf = await preview(t, undefined, undefined, env)
+  const host = await browser(mf)
+  const { room, token, self } = await host.send("party", {
+    action: "create", name: "TV", song: null, playing: false, position: 0, queue: [],
+    mix: [0, 100, 100, 100], volume: 0.75,
+  })
+  const edit = { action: "timing", code: room.code, token, device: self, generation: room.track.generation }
+  await host.send("party", { ...edit, lyricsMs: 0 }, 400)
+  const calibrated = await host.send("party", { ...edit, soundMs: 1500, initialize: true })
+  assert.deepEqual(calibrated.room.stageTiming, { soundMs: 1500 })
+  assert.deepEqual(calibrated.room.track, room.track)
+  assert.deepEqual(await host.send("account/balance"), host.guest.balance)
+})
+
 test("Party TV QR pairs once, discloses the invite only to the receiver and leaves audio untouched", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const phone = await browser(mf), tv = await browser(mf), other = await browser(mf)

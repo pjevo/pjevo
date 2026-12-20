@@ -271,7 +271,7 @@ try {
   const personalVolume = await fader(phone, 'Personal volume').inputValue()
   await button(phone, 'Main stage').click()
   const stageVolume = fader(phone, 'Stage volume')
-  assert.ok(await phone.locator('.cp-party-mix .cp-fader').isVisible())
+  assert.ok(await phone.locator('.cp-party-mix .cp-fader #cp-fader-stage').isVisible())
   await stageVolume.fill('64')
   await stageVolume.press('ArrowRight')
   assert.equal(await stageVolume.getAttribute('aria-valuetext'), '65%')
@@ -610,8 +610,27 @@ try {
   await button(mobile, 'Main stage').click()
   await fader(mobile, 'Stage volume').fill('62')
   await tv.waitForFunction(() => window.handoffs.at(-1)?.value === 0.62)
+  // Check that the TV actually receives the edits while its controls are
+  // unmounted. The sliders on the phone can move before the TV responds.
+  const stageTiming = async (p, seconds, ms) => {
+    for (const [label, value] of [['Stage lyric delay', seconds], ['Stage sound timing', ms]])
+      await fader(p, label).and(p.locator('input[value="' + value + '"]')).waitFor()
+  }
+  const beforeTiming = await cuts(tv)
+  await fader(mobile, 'Stage lyric delay').fill('0.6')
+  await fader(mobile, 'Stage sound timing').fill('30')
+  await tv.waitForFunction((id) =>
+    localStorage.getItem('pjevo.stageLyrics.' + id) === '600' &&
+    localStorage.getItem('pjevo.partyAdvance') === '-30', ids[0])
+  await stageTiming(mobile, 0.6, 30)
+  assert.equal(await cuts(tv), beforeTiming, 'timing must not restart TV audio')
+  assert.equal(await tv.evaluate(() => !!document.fullscreenElement), true)
   await lyricsOnly()
   await button(mobile, 'This device').click()
+  assert.equal(await fader(mobile, 'Lyric delay').inputValue(), '0')
+  await menu(mobile)
+  assert.equal(await soundTiming(mobile).inputValue(), '0')
+  await button(mobile, 'Done').click()
   await button(mobile, 'Solo lead vocals').click()
   await mobile.getByRole('switch', { name: 'Personal sound', checked: true }).waitFor()
   console.log('TV pairing, cancellation, single-use approval and control from the original phone passed')
@@ -625,6 +644,8 @@ try {
   assert.equal(refreshed.room.main, joined.self)
   assert.equal(refreshed.room.isHost, false)
   assert.equal(refreshed.room.devices.length, 2)
+  assert.deepEqual(refreshed.room.stageTiming, { lyricsMs: 600, soundMs: 30 })
+  assert.deepEqual(refreshed.room.track, stage.room.track, 'calibration must not move the playhead')
   await tv.waitForFunction(() => window.starts.length || document.querySelector('.party-tv-sound'))
   if (!await tv.evaluate(() => window.starts.length)) await button(tv, 'Enable TV sound').click()
   await tv.waitForFunction(() => window.starts.length && window.ctx.state === 'running')
@@ -661,6 +682,8 @@ try {
   }), ids[0], false)
   await mobile.waitForFunction(() => window.starts.length && window.ctx.state === 'running')
   await resume(mobile, () => mobile.reload(), ids[0], false)
+  await button(mobile, 'Main stage').click()
+  await stageTiming(mobile, 0.6, 30)
   assert.equal(await cuts(tv), beforeReload, 'host reload must not restart TV audio')
   await mobile.close()
   // Keep a second control page alive but suspend its audio and long poll,
@@ -734,6 +757,8 @@ try {
   const beforeReopen = await cuts(tv)
   const reopened = await openTab(context)
   await resume(reopened, () => reopened.goto(base), nextId, true)
+  await button(reopened, 'Main stage').click()
+  await stageTiming(reopened, 0, 30)
   assert.equal(await cuts(tv), beforeReopen, 'returning host must not interrupt the next song')
   await lyricsOnly()
   assert.equal((await account(context)).ledger.filter((e) => e.reason === 'play reserved').length, 2)
@@ -781,6 +806,26 @@ try {
     assert.equal(await p.evaluate(() => window.starts.length), 0)
     assert.equal((await account(p)).balance.reserved, 0)
   }
+  // The same song on the same TV remembers its calibration in a new party.
+  // Freeze just past the first line's end (7 s). At +600 ms it should still
+  // be active on the TV alone. Resetting should advance only the lyric.
+  if (!(await button(newPhone, 'Close mixer').isVisible())) await button(newPhone, 'Vocal mixer').click()
+  await button(newPhone, 'Main stage').click()
+  await stageTiming(newPhone, 0.6, 30)
+  await seek(newPhone, 7.3)
+  await newPhone.locator('.cp-current', { hasText: 'Two' }).waitFor()
+  await tvStage.locator('.cp-current', { hasText: 'One' }).waitFor()
+  await Promise.all([reply(newPhone, 'timing'), button(newPhone, 'Reset stage lyric delay').click()])
+  await tvStage.locator('.cp-current', { hasText: 'Two' }).waitFor()
+  const [resetStage] = await Promise.all([
+    reply(newPhone, 'timing'), button(newPhone, 'Reset stage sound timing').click(),
+  ])
+  assert.deepEqual(resetStage.room.stageTiming, { lyricsMs: 0, soundMs: 0 })
+  assert.equal(resetStage.room.track.position, 7.3)
+  assert.equal(resetStage.room.track.playing, false)
+  await lyricsOnly()
+  assert.equal(await tv.evaluate(() => !!document.fullscreenElement), true)
+  console.log('Remote TV timing, local isolation, per-song lyric delay and fullscreen resets passed')
   await button(newPhone, 'Play').click()
   for (const p of [reopened, newPhone]) await button(p, 'Pause').waitFor()
   await tv.waitForFunction(() => window.starts.length && window.ctx.state === 'running')

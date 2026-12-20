@@ -1,6 +1,11 @@
 export default {
   Party: 'Zabava',
   'Sound timing on this device': 'Vrijeme zvuka na ovom uređaju',
+  'Sound timing': 'Pomak zvuka',
+  'Stage sound timing': 'Pomak zvuka na glavnoj pozornici',
+  'Stage lyric delay': 'Pomak teksta na glavnoj pozornici',
+  'Reset stage sound timing': 'Poništi pomak zvuka na glavnoj pozornici',
+  'Reset stage lyric delay': 'Poništi pomak teksta na glavnoj pozornici',
   'If you hear an echo, move the sound earlier on the slower device.':
     'Ako čuješ jeku, pomakni zvuk na sporijem uređaju malo ranije.',
   '{ms} ms earlier': '{ms} ms ranije',

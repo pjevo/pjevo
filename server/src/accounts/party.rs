@@ -62,6 +62,14 @@ enum Action {
     Main {
         device: String,
     },
+    Timing {
+        device: String,
+        generation: u32,
+        #[serde(default)]
+        initialize: bool,
+        #[serde(flatten)]
+        offsets: StageTiming,
+    },
     Phase {
         track_revision: u32,
         phase: f64,
@@ -96,6 +104,52 @@ struct Receiver {
     receiver: String,
 }
 
+// Omission preserves the other fader. An explicit null is not a reset.
+fn millis<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<i16>, D::Error> {
+    i16::deserialize(d).map(Some)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StageTiming {
+    #[serde(
+        default,
+        deserialize_with = "millis",
+        skip_serializing_if = "Option::is_none"
+    )]
+    sound_ms: Option<i16>,
+    #[serde(
+        default,
+        deserialize_with = "millis",
+        skip_serializing_if = "Option::is_none"
+    )]
+    lyrics_ms: Option<i16>,
+}
+
+impl StageTiming {
+    fn is_empty(&self) -> bool {
+        self.sound_ms.is_none() && self.lyrics_ms.is_none()
+    }
+
+    fn merge(&mut self, offsets: Self, initialize: bool) -> Result<bool> {
+        check(!offsets.is_empty())?;
+        let before = *self;
+        // A late initialization from the stage must preserve remote edits.
+        for (setting, value) in [
+            (&mut self.sound_ms, offsets.sound_ms),
+            (&mut self.lyrics_ms, offsets.lyrics_ms),
+        ] {
+            if let Some(ms) = value {
+                check((-1500..=1500).contains(&ms))?;
+                if !initialize || setting.is_none() {
+                    *setting = Some(ms);
+                }
+            }
+        }
+        Ok(before != *self)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Room {
@@ -103,6 +157,8 @@ struct Room {
     main_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     phase: Option<f64>,
+    #[serde(default, skip_serializing_if = "StageTiming::is_empty")]
+    stage_timing: StageTiming,
     queue: Vec<String>,
     queue_revision: u32,
     mix: Mix,
@@ -517,6 +573,7 @@ fn update(
                 Room {
                     main_at: None,
                     phase: None,
+                    stage_timing: StageTiming::default(),
                     queue: queue.clone(),
                     queue_revision: 1,
                     mix: *mix,
@@ -600,8 +657,29 @@ fn update(
                 c.prepare_cached("SELECT 1 FROM party_devices WHERE id=? AND code=? AND active=1")?
                     .exists(params![device, code])?,
             )?;
-            main.clone_from(device);
+            if main != *device {
+                room.stage_timing = StageTiming::default();
+                main.clone_from(device);
+            }
             room.main_at = Some(at + 180);
+        }
+        Action::Timing {
+            device: target,
+            generation,
+            initialize,
+            offsets,
+        } => {
+            if main != *target || room.track.generation != *generation {
+                return Err(conflict());
+            }
+            if *initialize && main != device {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Only the main stage can initialize timing.".into(),
+                ));
+            }
+            check(offsets.lyrics_ms.is_none() || room.track.song.is_some())?;
+            changed = room.stage_timing.merge(*offsets, *initialize)?;
         }
         Action::Phase {
             track_revision,
@@ -653,6 +731,7 @@ fn update(
                 // tickets if the host cannot pay for another performance.
                 check_credit(c, &host, at)?;
                 room.phase = None;
+                room.stage_timing.lyrics_ms = None;
                 room.track = Track {
                     song: Some(song.clone()),
                     playing: true,

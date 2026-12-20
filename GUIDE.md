@@ -45,6 +45,8 @@ Open the same Pjevo library on both devices. Use [Pjevo](https://pjevo.com) or a
 
 When a TV becomes the main stage, it opens a fullscreen lyrics view. Use your phone for playback, the queue and the mix. If the TV browser still shows its address bar, press **OK** or **Enter** on the remote to request fullscreen. Press **Escape** or click the lyrics to show local controls, then choose **Fullscreen** to hide them again. Transferring the stage away brings back the regular player.
 
+On your phone, open **Mix → Main stage** to adjust the TV without leaving fullscreen. Drag **Lyric delay** left if the words appear late or right if they appear early. The TV remembers the adjustment for that song. If the TV sounds late compared with your headphones, drag **Sound timing** left. That adjustment stays with the TV across songs. Both sliders allow up to 1.5 seconds in either direction. Tap the clock beside a slider to reset it.
+
 The TV’s QR code expires after three minutes and works once. If the camera opens a browser outside your party, enter the party invite code on the phone first. The TV never needs a login or credits.
 
 To join as a regular device, scan the QR code on a party member’s screen, open their copied link or enter the eight-character code at [pjevo.com/join](https://pjevo.com/join). Choose **Join party** to confirm. Up to 12 devices can join, change the queue, control playback and choose **Make main** beside a device to move the stage.

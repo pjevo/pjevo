@@ -1430,6 +1430,10 @@
     width: 100%;
     max-height: min(52%, 340px);
   }
+  /* Keep the stage volume and both timing controls together on short phones. */
+  .cp-mix:has(#cp-stage-sound) {
+    max-height: clamp(min(222px, 70%), 52%, 340px);
+  }
 }
 @media (max-width: 670px) and (orientation: landscape) {
   .cp-body:has(.cp-mix) {
