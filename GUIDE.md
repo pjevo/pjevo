@@ -119,7 +119,7 @@ For intros and breaks of at least two seconds, **Vocals in** counts down to the 
 
 Musical note placeholders stay in the source and are hidden on stage. If the alignment is uncertain, that line keeps its catalog timing. To compare during playback, open **Mix** and switch between **Aligned** and **Catalog**. Recording credits identify the timing model.
 
-In **Mix**, drag the slider beside the clock left to show lyrics earlier or right to show them later. The slider shows the delay in seconds and remembers up to 1.5 seconds in either direction for each song. Tap the clock to reset it to zero.
+In **Mix**, drag **Lyric delay** left to show lyrics earlier or right to show them later. The slider shows the delay in seconds and remembers up to 1.5 seconds in either direction for each song. Tap the clock to reset it to zero.
 
 ## Vocal doubles and lead parts
 

@@ -2696,7 +2696,7 @@ export default function Player(props: PlayerProps) {
     <TimingFader
       id="cp-lyric-delay"
       resetLabel={t(stage ? 'Reset stage lyric delay' : 'Reset delay')}
-      left={stage ? t('Lyric delay') : undefined}
+      left={t('Lyric delay')}
       right={delayText}
       limit={maxLyricDelay}
       step={0.1}

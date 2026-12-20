@@ -253,15 +253,17 @@ async function run(browser, width, height) {
     assert.deepEqual(saved, [90, 100, +(await doubles.inputValue()), 100])
     const delay = slider('Lyric delay')
     const reset = button('Reset delay')
-    const delayText = panel
-      .locator('.cp-lyrics-tools .cp-fader[data-centered] .cp-fader-text b')
-      .first()
+    const delayFader = panel.locator('.cp-lyrics-tools .cp-fader[data-centered]')
+    const delayLabel = delayFader.locator('.cp-fader-text span').first()
+    const delayText = delayFader.locator('.cp-fader-text b').first()
     const checkDelay = async (value) => {
       const text = (value > 0 ? '+' : '') + value.toFixed(1) + 's'
       assert.equal(Number(await delay.inputValue()), value)
       assert.equal(await delay.getAttribute('aria-valuetext'), text)
       assert.equal(await delayText.innerText(), text)
     }
+    assert.ok(await delayLabel.isVisible())
+    assert.equal(await delayLabel.innerText(), 'Lyric delay')
     assert.ok(await delayText.isVisible())
     assert.equal(await reset.innerText(), '')
     await checkDelay(0)

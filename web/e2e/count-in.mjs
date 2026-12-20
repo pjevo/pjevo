@@ -292,7 +292,14 @@ async function run(engine) {
       /1 lead part estimated|one audio track|Vocal controls need separated audio/i,
     )
     assert.equal(await page.locator('.cp-mix :is(.cp-parts, .cp-presets, .cp-stem)').count(), 0)
-    assert.doesNotMatch(await timing.innerText(), /Lyric timing|Lyric delay/i)
+    assert.doesNotMatch(await timing.innerText(), /Lyric timing/i)
+    const delayLabels = timing.getByText('Lyric delay', { exact: true })
+    assert.ok(
+      await delayLabels.evaluateAll(
+        (els) => els.length > 0 && els.every((el) => el.closest('.cp-fader-text')),
+      ),
+      'Lyric delay appears only inside the fader',
+    )
     const compare = timing.getByRole('group', { name: 'Compare lyric timing' })
     const aligned = compare.getByRole('button', { name: 'Aligned', exact: true })
     const catalog = compare.getByRole('button', { name: 'Catalog', exact: true })
