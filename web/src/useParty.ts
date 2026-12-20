@@ -3,7 +3,7 @@ import { getStore, saveStore } from './api'
 import { account, refreshBalance } from './account'
 import { activeTurn, adoptPartyTurn, finishTurn } from './creditPlay'
 import { t, type MessageKey } from './i18n'
-import { maxLyricDelay, maxPartyAdvanceMs, PartyClock, queueEdit, type Mix, type Room, type StageTiming } from './party'
+import { lyricDelayMs, maxTimingMs, PartyClock, queueEdit, type Mix, type Room, type StageTiming } from './party'
 import { forgetParty, partyKey, rememberParty, savedParty, type Monitor, type SavedParty } from './partySession'
 import { partyRequest } from './partyRequest'
 import { smartTv, tvName, useTvStage } from './useTvStage'
@@ -55,11 +55,8 @@ function grant(session: Session) {
 // share an account. Use the ordinary lyric setting until the first adjustment.
 function savedStageLyrics(song: string) {
   const ms = getStore<number | null>('stageLyrics.' + song, null)
-  if (ms !== null && Number.isInteger(ms) && Math.abs(ms) <= maxLyricDelay * 1000) return ms
-  const seconds = getStore('latency.' + song, 0)
-  return Number.isFinite(seconds)
-    ? Math.round(Math.min(maxLyricDelay, Math.max(-maxLyricDelay, seconds)) * 1000)
-    : 0
+  if (ms !== null && Number.isInteger(ms) && Math.abs(ms) <= maxTimingMs) return ms
+  return lyricDelayMs(getStore('latency.' + song, 0))
 }
 
 export type Party = ReturnType<typeof useParty>
@@ -96,7 +93,7 @@ export function useParty(
   const [inviting, setInviting] = useState(false)
   const [localAdvance, setAdvance] = useState(() => {
     const ms = getStore('partyAdvance', 0)
-    return Number.isInteger(ms) && Math.abs(ms) <= maxPartyAdvanceMs ? ms : 0
+    return Number.isInteger(ms) && Math.abs(ms) <= maxTimingMs ? ms : 0
   })
   const [offline, setOffline] = useState(false)
   const [error, setError] = useState<MessageKey>()

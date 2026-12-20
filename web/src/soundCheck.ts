@@ -1,4 +1,4 @@
-import { maxPartyAdvanceMs } from './party.ts'
+import { maxTimingMs, timingStepMs } from './party.ts'
 
 // Both buffers start at the same party time. The two sweeps go in opposite
 // directions. Unequal gaps identify each pulse even when the TV is so late
@@ -114,6 +114,6 @@ export function measureSound(samples: Float32Array, rate: number): number | null
 /** Sound timing is positive for later playback. Tones omit both user offsets. */
 export function calibratedSound(stageSoundMs: number, differenceMs: number): number | null {
   const ms = stageSoundMs + differenceMs
-  if (!Number.isFinite(ms) || Math.abs(ms) > maxPartyAdvanceMs) return null
-  return Math.round(ms / 10) * 10 || 0
+  if (!Number.isFinite(ms) || Math.abs(ms) > maxTimingMs) return null
+  return Math.round(ms / timingStepMs) * timingStepMs || 0
 }

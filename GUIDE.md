@@ -45,7 +45,7 @@ Open the same Pjevo library on both devices. Use [Pjevo](https://pjevo.com) or a
 
 When a TV becomes the main stage, it opens a fullscreen lyrics view. Use your phone for playback, the queue and the mix. If the TV browser still shows its address bar, press **OK** or **Enter** on the remote to request fullscreen. Press **Escape** or click the lyrics to show local controls, then choose **Fullscreen** to hide them again. Transferring the stage away brings back the regular player.
 
-On your phone, open **Mix → Main stage** to adjust the TV without leaving fullscreen. Drag **Lyric delay** left if the words appear late or right if they appear early. The TV remembers the adjustment for that song. If the TV sounds late compared with your headphones, drag **Sound timing** left. That adjustment stays with the TV across songs. Both sliders allow up to 1.5 seconds in either direction. Tap the clock beside a slider to reset it.
+On your phone, open **Mix → Main stage** to adjust the TV without leaving fullscreen. Drag **Lyric delay** left if the words appear late or right if they appear early. The TV remembers the adjustment for that song. If the TV sounds late compared with your headphones, drag **Sound timing** left. That adjustment stays with the TV across songs. Both sliders move in 10 ms steps, up to 1,500 ms in either direction. Tap the clock beside a slider to reset it.
 
 To match your phone to the TV automatically, pause the song and tap **Check sound** in **Mix** on your phone. Allow microphone access and keep the phone where you normally listen. Both devices play short tones, even if personal sound is off. The microphone needs to hear both outputs. If you use headphones, hold one earpiece near the microphone. The check takes about seven seconds and uses no credits. Audio is analyzed on the phone and discarded.
 
@@ -123,7 +123,7 @@ For intros and breaks of at least two seconds, **Vocals in** counts down to the 
 
 Musical note placeholders stay in the source and are hidden on stage. If the alignment is uncertain, that line keeps its catalog timing. To compare during playback, open **Mix** and switch between **Aligned** and **Catalog**. Recording credits identify the timing model.
 
-In **Mix**, drag **Lyric delay** left to show lyrics earlier or right to show them later. The slider shows the delay in seconds and remembers up to 1.5 seconds in either direction for each song. Tap the clock to reset it to zero.
+In **Mix**, drag **Lyric delay** left to show lyrics earlier or right to show them later. The slider moves in 10 ms steps, up to 1,500 ms in either direction. Pjevo remembers the delay for each song. Tap the clock to reset it to zero.
 
 ## Vocal doubles and lead parts
 

@@ -1,5 +1,7 @@
 import type { AriaAttributes, CSSProperties, PointerEvent } from 'react'
 import { RotateCcwClock } from 'lucide-react'
+import { t } from './i18n'
+import { maxTimingMs, timingStepMs } from './party'
 import './Fader.css'
 
 type Props = Pick<AriaAttributes, 'aria-label' | 'aria-valuetext'> & {
@@ -13,12 +15,12 @@ type Props = Pick<AriaAttributes, 'aria-label' | 'aria-valuetext'> & {
   onChange: (value: number) => void
 }
 
-type TimingProps = Omit<Props, 'min' | 'max'> & {
-  limit: number
+type TimingProps = Pick<Props, 'id' | 'left' | 'aria-label' | 'value' | 'onChange'> & {
   resetLabel: string
 }
 
-export function TimingFader({ limit, resetLabel, ...props }: TimingProps) {
+export function TimingFader({ resetLabel, ...props }: TimingProps) {
+  const ms = props.value
   return (
     <div className="cp-delay">
       <button
@@ -30,7 +32,16 @@ export function TimingFader({ limit, resetLabel, ...props }: TimingProps) {
       >
         <RotateCcwClock size={17} aria-hidden="true" />
       </button>
-      <Fader {...props} min={-limit} max={limit} />
+      <Fader
+        {...props}
+        min={-maxTimingMs}
+        max={maxTimingMs}
+        step={timingStepMs}
+        right={`${ms > 0 ? '+' : ''}${ms} ms`}
+        aria-valuetext={ms === 0
+          ? '0 ms'
+          : t(ms < 0 ? '{ms} ms earlier' : '{ms} ms later', { ms: Math.abs(ms) })}
+      />
     </div>
   )
 }

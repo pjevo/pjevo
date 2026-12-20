@@ -20,7 +20,6 @@ import { QRCodeSVG } from 'qrcode.react'
 import { metered } from './account'
 import { TimingFader } from './Fader'
 import { plural, t, useLanguage } from './i18n.ts'
-import { maxPartyAdvanceMs } from './party'
 import type { Party } from './useParty'
 import { TvCode } from './TvPairing'
 import { smartTv, tvName } from './useTvStage'
@@ -235,7 +234,6 @@ function PartyControls({ party }: { party: Party }) {
   const stage = devices.find((device) => device.id === room?.main)
   const others = devices.filter((device) => device.id !== room?.main)
   const count = devices.length
-  const offsetMs = -party.advance
 
   useEffect(() => {
     setEnding(false)
@@ -416,13 +414,7 @@ function PartyControls({ party }: { party: Party }) {
                   <TimingFader
                     resetLabel={t('Reset sound timing')}
                     left={t('Sound timing')}
-                    right={`${offsetMs > 0 ? '+' : ''}${offsetMs} ms`}
-                    limit={maxPartyAdvanceMs}
-                    step={10}
-                    value={offsetMs}
-                    aria-valuetext={offsetMs === 0
-                      ? '0 ms'
-                      : t(offsetMs < 0 ? '{ms} ms earlier' : '{ms} ms later', { ms: Math.abs(offsetMs) })}
+                    value={-party.advance}
                     onChange={(value) => party.adjust(-value)}
                   />
                 </div>

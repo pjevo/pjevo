@@ -1,7 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { monitorLead, PartyClock, partyStart, positionAt, queueEdit, StageSync } from '../src/party.ts'
+import { lyricDelayMs, monitorLead, PartyClock, partyStart, positionAt, queueEdit, StageSync } from '../src/party.ts'
 import { forgetParty, partyKey, rememberParty, savedParty } from '../src/partySession.ts'
+
+test('every 10 ms lyric delay survives storage in seconds', () => {
+  for (let ms = -1500; ms <= 1500; ms += 10) {
+    assert.equal(lyricDelayMs(ms / 1000), ms)
+  }
+  assert.equal(lyricDelayMs(-20), -1500)
+  assert.equal(lyricDelayMs(20), 1500)
+  assert.equal(lyricDelayMs(NaN), 0)
+})
 
 test('a slower wake sample replaces a clock paused during phone sleep', () => {
   const clock = new PartyClock()

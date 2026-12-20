@@ -256,42 +256,46 @@ async function run(browser, width, height) {
     const delayFader = panel.locator('.cp-lyrics-tools .cp-fader[data-centered]')
     const delayLabel = delayFader.locator('.cp-fader-text span').first()
     const delayText = delayFader.locator('.cp-fader-text b').first()
-    const checkDelay = async (value) => {
-      const text = (value > 0 ? '+' : '') + value.toFixed(1) + 's'
-      assert.equal(Number(await delay.inputValue()), value)
-      assert.equal(await delay.getAttribute('aria-valuetext'), text)
-      assert.equal(await delayText.innerText(), text)
+    const checkDelay = async (ms) => {
+      const direction = ms < 0 ? ' earlier' : ms > 0 ? ' later' : ''
+      assert.equal(await delay.inputValue(), String(ms))
+      assert.equal(await delay.getAttribute('aria-valuetext'), Math.abs(ms) + ' ms' + direction)
+      assert.equal(await delayText.innerText(), (ms > 0 ? '+' : '') + ms + ' ms')
     }
     assert.ok(await delayLabel.isVisible())
     assert.equal(await delayLabel.innerText(), 'Lyric delay')
     assert.ok(await delayText.isVisible())
     assert.equal(await reset.innerText(), '')
     await checkDelay(0)
+    await delay.press('ArrowRight')
+    await checkDelay(10)
     await delay.press('Home')
-    await checkDelay(-1.5)
+    await checkDelay(-1500)
     await delay.press('End')
-    await checkDelay(1.5)
+    await checkDelay(1500)
     await delay.scrollIntoViewIfNeeded()
     const track = await delay.boundingBox()
     for (const fraction of [0.25, 0.75]) {
       const position = { x: track.width * fraction, y: track.height / 2 }
       if (mobile) await delay.tap({ position })
       else await delay.click({ position })
-      const seconds = Number(await delay.inputValue())
-      assert.ok(fraction < 0.5 ? seconds < 0 : seconds > 0)
-      await checkDelay(seconds)
+      const ms = Number(await delay.inputValue())
+      assert.ok(fraction < 0.5 ? ms < 0 : ms > 0)
+      assert.equal(Math.abs(ms) % 10, 0)
+      await checkDelay(ms)
     }
-    await delay.fill('-1.2')
+    await delay.fill('-30')
+    assert.equal(await page.evaluate(() => localStorage.getItem('pjevo.latency.mix')), '-0.03')
     await page.reload()
     await ready()
     assert.deepEqual(await levels(), saved)
-    await checkDelay(-1.2)
+    await checkDelay(-30)
     // Older versions saved offsets of up to 20 seconds per song.
-    for (const seconds of [-20, 20]) {
+    for (const [seconds, ms] of [[-1.2, -1200], [-20, -1500], [20, 1500]]) {
       await page.evaluate((s) => localStorage.setItem('pjevo.latency.mix', String(s)), seconds)
       await page.reload()
       await ready()
-      await checkDelay(Math.sign(seconds) * 1.5)
+      await checkDelay(ms)
     }
     await reset.click()
     await checkDelay(0)

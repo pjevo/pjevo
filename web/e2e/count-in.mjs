@@ -323,9 +323,11 @@ async function run(engine) {
     await check(9, 10, 'Vocals in 9s', preview)
     const delay = timing.getByRole('slider', { name: 'Lyric delay' })
     await delay.press('ArrowRight')
-    assert.equal(Number(await delay.inputValue()), 0.1)
+    assert.equal(await delay.inputValue(), '10')
+    await check(9, 9.9, 'Vocals in 10s', preview)
+    await delay.fill('100')
     await check(9, 9, 'Vocals in 10s', preview)
-    await delay.fill('-0.1')
+    await delay.fill('-100')
     await check(9, 11, 'Vocals in 9s', preview)
 
     // A direct link selects a new recording and starts at the beginning.

@@ -66,7 +66,6 @@ export default {
   'Draft lyrics · Check timing and words': 'Nacrt teksta · Provjeri vrijeme prikaza i riječi',
   'Lyric delay': 'Pomak teksta',
   'Reset delay': 'Poništi pomak',
-  '{value}s': '{value} s',
   'Add timed lyrics': 'Dodaj sinkronizirani tekst',
   'Edit lyrics': 'Uredi tekst',
   'Close lyrics editor': 'Zatvori uređivač teksta',

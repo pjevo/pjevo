@@ -618,17 +618,22 @@ try {
   await tv.waitForFunction(() => window.handoffs.at(-1)?.value === 0.62)
   // Check that the TV actually receives the edits while its controls are
   // unmounted. The sliders on the phone can move before the TV responds.
-  const stageTiming = async (p, seconds, ms) => {
-    for (const [label, value] of [['Stage lyric delay', seconds], ['Stage sound timing', ms]])
+  const stageTiming = async (p, lyricsMs, soundMs) => {
+    for (const [label, value] of [['Stage lyric delay', lyricsMs], ['Stage sound timing', soundMs]])
       await fader(p, label).and(p.locator('input[value="' + value + '"]')).waitFor()
   }
   const beforeTiming = await cuts(tv)
-  await fader(mobile, 'Stage lyric delay').fill('0.6')
+  const stageDelay = fader(mobile, 'Stage lyric delay')
+  assert.deepEqual(await stageDelay.evaluate((el) => [el.min, el.max, el.step]), ['-1500', '1500', '10'])
+  await stageDelay.fill('610')
   await fader(mobile, 'Stage sound timing').fill('30')
   await tv.waitForFunction((id) =>
-    localStorage.getItem('pjevo.stageLyrics.' + id) === '600' &&
+    localStorage.getItem('pjevo.stageLyrics.' + id) === '610' &&
     localStorage.getItem('pjevo.partyAdvance') === '-30', ids[0])
-  await stageTiming(mobile, 0.6, 30)
+  await stageTiming(mobile, 610, 30)
+  assert.equal(await stageDelay.getAttribute('aria-valuetext'), '610 ms later')
+  const delayText = mobile.locator('.cp-fader').filter({ has: stageDelay }).locator('.cp-fader-text b').first()
+  assert.equal(await delayText.innerText(), '+610 ms')
   assert.equal(await cuts(tv), beforeTiming, 'timing must not restart TV audio')
   assert.equal(await tv.evaluate(() => !!document.fullscreenElement), true)
   await lyricsOnly()
@@ -650,7 +655,7 @@ try {
   assert.equal(refreshed.room.main, joined.self)
   assert.equal(refreshed.room.isHost, false)
   assert.equal(refreshed.room.devices.length, 2)
-  assert.deepEqual(refreshed.room.stageTiming, { lyricsMs: 600, soundMs: 30 })
+  assert.deepEqual(refreshed.room.stageTiming, { lyricsMs: 610, soundMs: 30 })
   assert.deepEqual(refreshed.room.track, stage.room.track, 'calibration must not move the playhead')
   await tv.waitForFunction(() => window.starts.length || document.querySelector('.party-tv-sound'))
   if (!await tv.evaluate(() => window.starts.length)) await button(tv, 'Enable TV sound').click()
@@ -689,7 +694,7 @@ try {
   await mobile.waitForFunction(() => window.starts.length && window.ctx.state === 'running')
   await resume(mobile, () => mobile.reload(), ids[0], false)
   await button(mobile, 'Main stage').click()
-  await stageTiming(mobile, 0.6, 30)
+  await stageTiming(mobile, 610, 30)
   assert.equal(await cuts(tv), beforeReload, 'host reload must not restart TV audio')
   await mobile.close()
   // Keep a second control page alive but suspend its audio and long poll,
@@ -813,11 +818,11 @@ try {
     assert.equal((await account(p)).balance.reserved, 0)
   }
   // The same song on the same TV remembers its calibration in a new party.
-  // Freeze just past the first line's end (7 s). At +600 ms it should still
+  // Freeze just past the first line's end (7 s). At +610 ms it should still
   // be active on the TV alone. Resetting should advance only the lyric.
   if (!(await button(newPhone, 'Close mixer').isVisible())) await button(newPhone, 'Vocal mixer').click()
   await button(newPhone, 'Main stage').click()
-  await stageTiming(newPhone, 0.6, 30)
+  await stageTiming(newPhone, 610, 30)
   await seek(newPhone, 7.3)
   await newPhone.locator('.cp-current', { hasText: 'Two' }).waitFor()
   await tvStage.locator('.cp-current', { hasText: 'One' }).waitFor()

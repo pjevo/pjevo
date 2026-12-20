@@ -29,8 +29,15 @@ export type Room = {
   volume: number
 }
 
-export const maxPartyAdvanceMs = 1500
-export const maxLyricDelay = 1.5
+export const maxTimingMs = 1500
+export const timingStepMs = 10
+
+// Per-song latency preferences are stored in seconds, including on older clients.
+export function lyricDelayMs(seconds: number) {
+  if (!Number.isFinite(seconds)) return 0
+  const ms = Math.round(seconds * 1000 / timingStepMs) * timingStepMs
+  return Math.min(maxTimingMs, Math.max(-maxTimingMs, ms))
+}
 
 // Ignore wall clock changes and prefer the least congested round trip. Never
 // feed a long poll into this estimate, since its server wait is asymmetric.
