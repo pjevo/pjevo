@@ -1550,6 +1550,7 @@ test("Chunked upload, lease isolation, commit, media ranges, credits and repair"
 
 test("One catalog job and one reservation per requester through progress, retries and completion", async (t) => {
   const secret = "q".repeat(40)
+  const source = [Buffer.alloc(8388608, 63), Buffer.from("tail")]
   const calls = []
   const services = {
     ...env,
@@ -1579,9 +1580,10 @@ test("One catalog job and one reservation per requester through progress, retrie
       assert.equal(p.externalId, "abc")
       if (op === "lyrics")
         return Response.json({ lyrics: [{ start: 0, end: 1, text: "Line" }], credit: "Example" })
-      return new Response(
-        '{"progress":40}\n{"externalId":"abc","meta":{"vcodec":"none","ext":"wav"},"size":4}\n1234',
-      )
+      return new Response(Buffer.concat([
+        Buffer.from('{"progress":40}\n{"externalId":"abc","meta":{"vcodec":"none","ext":"wav"},"size":8388612}\n'),
+        ...source,
+      ]))
     },
   })
   const a = await browser(mf)
@@ -1598,7 +1600,7 @@ test("One catalog job and one reservation per requester through progress, retrie
   assert.equal((await guest.send("account/balance")).reserved, 0)
   const job = await claim(mf)
   assert.equal(job.sheet.lyrics[0].text, "Line")
-  assert.equal(job.inputs.source, 4)
+  assert.equal(job.inputs.source, 8388612)
   await json(processor(mf, job.id + "/" + job.attempt + "/progress", { stage: "Separating", progress: 42 }))
   const b = await browser(mf)
   await register(b)
@@ -1632,6 +1634,13 @@ test("One catalog job and one reservation per requester through progress, retrie
   }
   assert.equal((await guest.send("requests", { ...s, acquire: true })).id, first.id)
   assert.equal((await guest.send("account/balance")).available, 5)
+  const pack = opusBase(await claim(mf, capable))
+  await json(processor(mf, pack + "finish", await putPacks(mf, pack)))
+  const work = await claim(mf, { compact: 1 })
+  const proof = await json(processor(mf, "compact/" + opusBase(work) + "prove", {
+    source: source.map(b => sha(b).toString("hex")), files: {},
+  }))
+  assert.equal(Object.keys(proof.keep).length, 4)
 })
 
 test("Catalog credits survive search, suggestions, link imports and alternate selection", async (t) => {

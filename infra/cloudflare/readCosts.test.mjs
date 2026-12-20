@@ -107,6 +107,34 @@ async function meter(t, initialize) {
   return { poll, restart: async () => mf.setOptions(await options()) }
 }
 
+test("Compaction counts each version once even with a secondary queue index", async t => {
+  const { poll } = await meter(t, db => {
+    for (let i = 0; i < 3; i++) {
+      db.put("version", key(i), { id: key(i), songId: key(i + 10), files: {} })
+      if (i !== 2) db.put("opusFiles", key(i), { files: {} })
+    }
+  })
+  const seed = () => poll("/processor/v2/compact/seed", 0, { compact: 1 })
+  assert.equal((await seed()).data.added, 2)
+  assert.equal((await seed()).data.added, 0)
+})
+
+test("A repair with no verified lossless inputs cannot strand the foreground queue", async t => {
+  const { poll } = await meter(t, db => {
+    const songId = key(1), original = key(2)
+    db.put("song", songId, { id: songId, version: original, status: "ready", duration: 180 })
+    db.put("version", original, { id: original, songId, files: {}, compact: { original: {} } })
+    db.put("repair", key(3), { id: key(3), songId, original, status: "queued" })
+    db.put("jobs", key(3), { id: key(3), songId, repair: true, phase: "ready", readyAt: 0, attempts: 0 })
+    db.put("song", key(4), { id: key(4), status: "processing" })
+    db.put("source", key(4), { size: 12 })
+    db.put("jobs", key(5), { id: key(5), songId: key(4), phase: "ready", readyAt: 0 })
+  })
+  const result = await poll("/processor/v2/claim", 0, { compact: 1 })
+  assert.equal(result.data.id, key(5))
+  assert.deepEqual(result.data.inputs, { source: 12 })
+})
+
 test("Warm queue and processor requests have bounded SQLite reads", async (t) => {
   const { poll } = await meter(t, seed)
   async function cycle() {

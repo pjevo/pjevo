@@ -17,6 +17,11 @@ type Work = {
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 function digests(file: Asset) {
+  if (file.sourceHashes) {
+    check(file.sourceHashes.length === Math.ceil(file.size / BLOCK) &&
+      file.sourceHashes.every(h => /^[a-f0-9]{64}$/.test(h)), "Invalid source checksums", 422)
+    return file.sourceHashes
+  }
   check(file.parts.length && file.parts.every((p, i) =>
     /^[a-f0-9]{64}$/.test(p.digest) && (i === file.parts.length - 1 || p.size === BLOCK)
   ), "Missing checksum", 422)
@@ -31,14 +36,15 @@ function busy(db: DB, songId: string) {
 // The processor can only request existing versions with both Opus packs.
 // Enqueue the old library explicitly once. New pack publication enqueues itself.
 export function seedCompact(db: DB) {
-  const result = db.sql.exec(
+  db.sql.exec(
     "INSERT OR IGNORE INTO records(scope,key,value) " +
     "SELECT 'compactQueue',v.key,json_object('songId',json_extract(v.value,'$.songId')," +
     "'version',v.key,'attempts',0,'expires',0) FROM records v " +
     "JOIN records p ON p.scope='opusFiles' AND p.key=v.key " +
     "WHERE v.scope='version' AND json_type(v.value,'$.compact') IS NULL"
   )
-  return ok({ added: result.rowsWritten })
+  // rowsWritten includes the secondary index as well as each new version.
+  return ok({ added: db.sql.exec("SELECT changes() AS added").one().added })
 }
 
 export function compactStatus(db: DB) {
@@ -68,7 +74,7 @@ export function claimCompact(db: DB, worker: string, now: number, leaseTime: num
     const v = db.get<Version>("version", j.version)
     const source = db.get<Asset>("source", j.songId)
     if (!v || v.songId !== j.songId || !source || !missing(v).length ||
-        !source.parts.length || source.parts.some(p => !/^[a-f0-9]{64}$/.test(p.digest))) {
+        !source.parts.length || (!source.sourceHashes && source.parts.some(p => !/^[a-f0-9]{64}$/.test(p.digest)))) {
       db.del("compactQueue", j.version)
       continue
     }

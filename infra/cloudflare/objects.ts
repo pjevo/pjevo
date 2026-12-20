@@ -1,7 +1,7 @@
-import { DB, check, hash, id, ok, Problem } from "./state.ts"
+import { DB, check, hash, hex, id, ok, Problem } from "./state.ts"
 
 export type Chunk = { key: string; size: number; digest: string }
-export type Asset = { parts: Chunk[]; size: number; type: string }
+export type Asset = { parts: Chunk[]; size: number; type: string; sourceHashes?: string[] }
 export type Files = Record<string, Asset>
 export const MB = 1024 ** 2,
   BLOCK = 8 * MB,
@@ -49,15 +49,47 @@ export function collect(db: DB, group: string, name: string, type: string, size:
   check(parts?.length && parts.reduce((sum, c) => sum + c.size, 0) === size, "Incomplete file", 422)
   return { parts, size, type }
 }
-// Single object when a provider supplied the exact length. Never buffer audio.
+// One R2 object for a direct provider stream. Compute the same 8 MiB
+// checksums as a processor upload without buffering or rereading the file.
 export async function store(db: DB, stream: ReadableStream<Uint8Array>, size: number, type: string) {
   check(Number.isSafeInteger(size) && size > 0 && size <= MAX)
   const key = "audio/" + id()
   db.retire([key], Date.now() + 86400000)
   const fixed = new FixedLengthStream(size)
-  const [obj] = await Promise.all([db.env.LIBRARY.put(key, fixed.readable), stream.pipeTo(fixed.writable)])
+  const hashes: string[] = []
+  let digest = new crypto.DigestStream("SHA-256")
+  let writer = digest.getWriter(), remaining = BLOCK
+  const reader = stream.getReader()
+  const checked = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { value, done } = await reader.read()
+      if (done) {
+        await writer.close()
+        if (remaining < BLOCK) hashes.push(hex(await digest.digest))
+        controller.close()
+        return
+      }
+      for (let i = 0; i < value.length;) {
+        const n = Math.min(value.length - i, remaining)
+        await writer.write(value.subarray(i, i + n))
+        i += n
+        remaining -= n
+        if (!remaining) {
+          await writer.close()
+          hashes.push(hex(await digest.digest))
+          digest = new crypto.DigestStream("SHA-256")
+          writer = digest.getWriter()
+          remaining = BLOCK
+        }
+      }
+      controller.enqueue(value)
+    },
+    cancel(reason) { return reader.cancel(reason) },
+  })
+  const [obj] = await Promise.all([db.env.LIBRARY.put(key, fixed.readable), checked.pipeTo(fixed.writable)])
   check(obj && obj.size === size, "Incomplete provider audio", 502)
-  return { size, type, parts: [{ key, size, digest: "" }] }
+  check(hashes.length === Math.ceil(size / BLOCK))
+  return { size, type, parts: [{ key, size, digest: hashes.length === 1 ? hashes[0] : "" }], sourceHashes: hashes }
 }
 // Called only after checking the session and song visibility. R2 keys are
 // immutable, including on migrated covers without a per-part digest.

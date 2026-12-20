@@ -283,16 +283,33 @@ export class Scheduler {
       db.all("opusJob").some((j) => j.worker === worker && !j.background && j.expires > now) ||
       db.all("instrumentalScan").some((j) => j.worker === worker && j.expires > now)
     ) return ok({ idle: true })
-    const j = jobs.find(
-      (j) =>
-        j.phase === "ready" &&
-        (compact || !j.repair || !db.get<Version>("version", db.get("repair", j.id)?.original ?? "")?.recovery) &&
-        j.readyAt <= now &&
-        (!j.acquire ||
-          (providers.includes(j.acquire.provider) &&
-            (db.get<number>("cooldown", "plugin:" + j.acquire.provider + ":audio") ?? 0) <= now)) &&
-        !jobs.some((other) => other.songId === j.songId && other.phase === "leased"),
-    )
+    let restored: ReturnType<typeof repairInput> | undefined
+    let v: Version | undefined
+    let r: Doc | undefined
+    const j = jobs.find(j => {
+      if (j.phase !== "ready" || j.readyAt > now ||
+        (j.acquire && (!providers.includes(j.acquire.provider) ||
+          (db.get<number>("cooldown", "plugin:" + j.acquire.provider + ":audio") ?? 0) > now)) ||
+        jobs.some(other => other.songId === j.songId && other.phase === "leased")) return false
+      if (!j.repair) return true
+      const report = db.get("repair", j.id)
+      check(report, "Missing repair", 409)
+      try {
+        const original = version(db, song(db, j.songId), report.original)
+        const inputs = repairInput(db, original)
+        if (!compact && inputs.recovery) return false
+        restored = inputs
+        v = original
+        r = report
+        return true
+      } catch (e) {
+        // A missing archive is specific to one repair. Without a lease, a
+        // failed claim would keep that job first in line on every poll.
+        if (!(e instanceof Problem) || ![404, 409, 422].includes(e.status)) throw e
+        retry(db, j, undefined, "ready", "Lossless repair inputs unavailable.")
+        return false
+      }
+    })
     if (!j) {
       const scan = checkInstrumental && !jobs.length && claimScan(db, worker, now, leaseTime)
       const pack = !scan && opus && claimOpus(db, worker, now, leaseTime)
@@ -301,9 +318,6 @@ export class Scheduler {
     }
     const s = song(db, j.songId),
       sheet = db.get("sheet", s.id)
-    const r = j.repair ? db.get("repair", j.id) : undefined
-    const v = r ? version(db, s, r.original) : undefined
-    const restored = v && repairInput(db, v)
     const inputs: Files = restored
       ? restored.files
       : j.acquire
