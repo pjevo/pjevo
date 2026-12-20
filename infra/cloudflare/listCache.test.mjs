@@ -15,7 +15,11 @@ function fixture(t) {
   const sqlite = new DatabaseSync(":memory:")
   t.after(() => sqlite.close())
   const reads = []
+  const alarms = []
   const storage = {
+    setAlarm(at) {
+      alarms.push(at)
+    },
     sql: {
       exec(query, ...args) {
         if (/^SELECT\b/i.test(query)) reads.push(args[0])
@@ -35,8 +39,29 @@ function fixture(t) {
       }
     },
   }
-  return { db: new DB(storage, {}), reads }
+  return { db: new DB(storage, {}), reads, alarms }
 }
+
+test("A missed alarm is rearmed when the processor reports an expired lease", (t) => {
+  const { db, alarms } = fixture(t)
+  let now = 1000
+  t.mock.method(Date, "now", () => now)
+  db.wake(2000)
+  db.wake(3000)
+  db.wake(1800)
+  now = 1802
+  db.wake(1800)
+  assert.deepEqual(alarms, [2000, 1800])
+  // The object was unavailable when the alarm should have cleared the marker.
+  now = 5000
+  db.wake(2000)
+  db.wake(2000)
+  assert.deepEqual(alarms, [2000, 1800, 5001])
+  assert.equal(db.get("clock", "alarm"), 5001)
+  now = 8000
+  db.wake(20000)
+  assert.equal(alarms.at(-1), 8001)
+})
 
 test("Repeated library polls reuse lists and isolate nested data from callers", (t) => {
   const { db, reads } = fixture(t)

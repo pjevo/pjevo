@@ -186,10 +186,16 @@ export class DB {
   }
   wake(when = Date.now() + 1) {
     const old = this.get<number>("clock", "alarm")
-    if (!old || when < old) {
-      this.put("clock", "alarm", when)
-      void this.storage.setAlarm(when)
-    }
+    // A prolonged outage can exhaust platform alarm retries while leaving
+    // the SQLite marker behind. Rearm overdue work on the next processor
+    // poll, even if it reports the very same expired lease.
+    const now = Date.now()
+    // Let an alarm that has just fallen due run without rescheduling it.
+    if (old && old <= now && now - old < 1000) return
+    const next = Math.max(now + 1, Math.min(when, old ?? Infinity))
+    if (old === next) return
+    this.put("clock", "alarm", next)
+    void this.storage.setAlarm(next)
   }
   retire(keys: string[], expires = Date.now() + 3600000) {
     for (const key of keys) this.sql.exec("INSERT OR REPLACE INTO garbage VALUES(?,?)", key, expires)
