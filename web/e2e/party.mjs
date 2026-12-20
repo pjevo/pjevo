@@ -107,7 +107,7 @@ try {
       AudioBufferSourceNode.prototype.start = function (when, offset, duration) {
         window.ctx = this.context
         window.starts.push({
-          when, offset, duration, now: this.context.currentTime,
+          when, offset, duration, now: this.context.currentTime, path: location.pathname,
           at: performance.timeOrigin + performance.now() +
             (when - this.context.currentTime + this.context.baseLatency +
               (this.context.outputLatency || 0) + (window.monitor?.value || 0)) * 1000,
@@ -145,6 +145,32 @@ try {
   // Give the TV its own anonymous cookie and exhaust its allowance before
   // opening the link. A zero balance must not prevent joining or advancing.
   const tv = await devices({ width: 1280, height: 800 })
+  // Headless engines differ on native fullscreen. Exercise both an initial
+  // denial (the TV needs a remote gesture) and successful automatic entry.
+  await tv.addInitScript(() => {
+    let active = null
+    window.fullscreenRequests = 0
+    Object.defineProperty(document, 'fullscreenEnabled', { value: true })
+    Object.defineProperty(document, 'fullscreenElement', { get: () => active })
+    Element.prototype.requestFullscreen = async function () {
+      window.fullscreenRequests++
+      if (!window.allowFullscreen) throw new DOMException('Gesture required', 'NotAllowedError')
+      active = this
+      document.dispatchEvent(new Event('fullscreenchange'))
+    }
+    document.exitFullscreen = async () => {
+      active = null
+      document.dispatchEvent(new Event('fullscreenchange'))
+    }
+  })
+  const tvStage = tv.locator('.cp-stage[data-tv-stage]')
+  const lyricsOnly = async () => {
+    await tvStage.locator('.cp-lyric.cp-current').waitFor()
+    assert.deepEqual(await tvStage.boundingBox(), { x: 0, y: 0, ...tv.viewportSize() })
+    assert.equal(await tvStage.locator('.cp-top, .cp-bottom, .cp-attribution, aside, input, button').count(), 0)
+    assert.equal(await tv.locator('dialog[open]').count(), 0)
+    await tv.waitForFunction(() => window.fullscreenRequests > 0)
+  }
   const visitor = await (await tv.request.post(base + '/api/account/session')).json()
   assert.equal(visitor.registered, false)
   for (let i = 0; i < visitor.balance.available; i++) {
@@ -216,16 +242,27 @@ try {
   }
   await unchangedGuests()
   assert.equal((await account(phone)).ledger.filter((e) => e.reason === 'play reserved').length, 1)
+  assert.equal(await tv.evaluate(() => window.fullscreenRequests), 0)
+  await button(tv, 'Minimize player').click()
+  await tv.locator('.cp-mini').waitFor()
   await menu(phone)
   await button(phone, 'Make TV the main stage').click()
   await button(phone, 'Done').click()
-  await tv.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+  await lyricsOnly()
+  assert.equal(await tv.evaluate(() => document.fullscreenElement), null)
+  await tv.evaluate(() => { window.allowFullscreen = true })
+  await tv.keyboard.press('Enter')
+  await tv.waitForFunction(() => !!document.fullscreenElement)
+  await lyricsOnly()
   await phone.getByRole('switch', { name: 'Personal sound', checked: false }).waitFor()
   const handoffs = await Promise.all([phone, tv].map((page) => page.evaluate(() => window.handoffs.at(-1))))
   assert.equal(handoffs[0]?.value, 0)
   assert.ok(handoffs[1]?.value > 0)
   assert.ok(Math.abs(handoffs[0].at - handoffs[1].at) < 70)
   console.log('Scheduled stage handoff spread in ms:', Math.abs(handoffs[0].at - handoffs[1].at).toFixed(1))
+  await tv.keyboard.press('Escape')
+  await tv.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+  if (!await button(tv, 'Close mixer').isVisible()) await button(tv, 'Vocal mixer').click()
   await button(phone, 'Solo lead vocals').click()
   await phone.getByRole('switch', { name: 'Personal sound', checked: true }).waitFor()
   const fader = (page, channel) => page.getByRole('slider', { name: channel, exact: true })
@@ -382,7 +419,7 @@ try {
   await mirror.locator('.party-trigger[data-active]').waitFor()
   await menu(mirror)
   assert.equal(await soundTiming(mirror).inputValue(), '1500')
-  await button(mirror, /^Reset/).click()
+  await button(mirror.locator('.party-panel'), /^Reset/).click()
   await button(mirror, 'Done').click()
   await menu(phone)
   await tab(phone, 'Join').click()
@@ -405,9 +442,12 @@ try {
   // cannot use the phone's balance to play, even from the phone's controls.
   const phoneBefore = await account(phone)
   await menu(tv)
+  await tv.getByLabel('Device name').fill('Living room TV')
   await button(tv, 'Start a party').click()
   const emptyCode = await tv.locator('strong.party-code').innerText()
+  assert.equal(await tvStage.count(), 0, 'a TV host can share the invite before going fullscreen')
   await button(tv, 'Done').click()
+  await lyricsOnly()
   await menu(phone)
   await tab(phone, 'Join').click()
   await phone.getByLabel('Invite code').fill(emptyCode)
@@ -415,6 +455,13 @@ try {
   await button(phone, 'Play').click()
   await phone.locator('.cp-feedback-receipt').filter({ hasText: 'The party host is out of credits.' }).waitFor()
   assert.deepEqual((await account(phone)).ledger, phoneBefore.ledger)
+  await tv.mouse.click(120, 80)
+  await tv.evaluate(() => { window.allowFullscreen = true })
+  await button(tv, 'Fullscreen').click()
+  await lyricsOnly()
+  await tv.waitForFunction(() => !!document.fullscreenElement)
+  await tv.keyboard.press('Escape')
+  await tv.waitForFunction(() => !document.fullscreenElement)
   await leave(tv)
   await disconnected(phone)
   await mirror.context().close()
@@ -443,6 +490,10 @@ try {
   assert.equal(await qr.textContent(), 'Scan to pair this TV')
   await Promise.all([reply(tv, 'tvCancel'), button(tv, 'Close dialog').click()])
   await tv.locator('.party-tv-code').waitFor({ state: 'detached' })
+  await Promise.all([reply(tv, 'tvStart'), tv.goto(base + '/tv')])
+  await Promise.all([reply(tv, 'tvCancel'), button(tv, 'Enter invite code instead').click()])
+  assert.equal(await tv.getByLabel('Device name').inputValue(), 'TV')
+  await button(tv, 'Close dialog').click()
 
   // Reverse pairing starts with the TV. The phone's scanner opens a new
   // tab, which can approve the TV without taking over the original player.
@@ -460,7 +511,22 @@ try {
   const [pairing] = await Promise.all([reply(tv, 'tvStart'), tv.goto(base + '/tv')])
   assert.ok(pairing.pairId && pairing.receiver && pairing.pairId !== cancelled.pairId)
   assert.equal(await qr.textContent(), 'Scan to pair this TV')
-  await tv.keyboard.press('ArrowRight')
+  // The phone approved the TV, but this TV browser still needs a local
+  // gesture for audio. One press must also keep fullscreen across the
+  // network round trip to claim the stage.
+  await tv.evaluate(() => {
+    let blocked = true
+    window.addEventListener('keydown', () => { blocked = false }, { once: true, capture: true })
+    window.AudioContext = class extends AudioContext {
+      constructor(...args) {
+        super(...args)
+        if (blocked) void this.suspend()
+      }
+      resume() {
+        return blocked ? new Promise(() => {}) : super.resume()
+      }
+    }
+  })
   const scanUrl = base + '/#tv=' + pairing.pairId
   const stranger = await devices({ width: 390, height: 844 })
   const strangerCalls = partyRequests(stranger)
@@ -480,17 +546,24 @@ try {
   // the stage. A network response alone does not mean sound is ready.
   await tv.evaluate(() => {
     const send = window.fetch
-    window.fetch = function (url, options) {
+    window.fetch = async function (url, options) {
       if (url === '/api/party' && JSON.parse(options.body).action === 'main') {
         window.readyAtTransfer = window.starts.length > 0 && window.ctx.state === 'running'
         window.fetch = send
+        await new Promise((resolve) => setTimeout(resolve, 200))
       }
       return send.call(this, url, options)
     }
   })
-  const [joined, stage] = await Promise.all([
-    reply(tv, 'join'), reply(tv, 'main'), reply(scanner, 'tvPair'), approve.click(),
+  const [joined] = await Promise.all([
+    reply(tv, 'join'), reply(scanner, 'tvPair'), approve.click(),
   ])
+  await tv.bringToFront()
+  await button(tv, 'Enable TV sound').waitFor()
+  assert.equal(await tv.evaluate(() => window.starts.length), 0)
+  assert.equal(tvCalls.some((c) => c.action === 'main'), false)
+  await tv.evaluate(() => { window.allowFullscreen = true })
+  const [stage] = await Promise.all([reply(tv, 'main'), tv.keyboard.press('Enter')])
   assert.ok(tvCalls.some((c) => c.action === 'tvStatus' &&
     c.pairId === pairing.pairId && c.receiver === pairing.receiver))
   assert.equal(await tv.evaluate(() => window.readyAtTransfer), true)
@@ -504,11 +577,14 @@ try {
   assert.equal(claim.pairId, pairing.pairId)
   assert.ok(claim.code === created.room.code && claim.token === created.token)
   await scanner.close()
+  await lyricsOnly()
+  assert.equal(await tv.evaluate(() => !!document.fullscreenElement), true)
+  assert.equal(await tv.evaluate(() => window.fullscreenRequests), 1)
+  await tv.mouse.move(160, 80)
+  await lyricsOnly()
   await mobile.bringToFront()
-  for (const p of [mobile, tv]) {
-    await p.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
-    await button(p, 'Pause').waitFor()
-  }
+  await mobile.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+  await button(mobile, 'Pause').waitFor()
   assert.equal(await cuts(mobile), beforeScan, 'scanning must not stop the original phone player')
   const owner = await account(mobile)
   assert.equal(owner.ledger.filter((e) => e.reason === 'play reserved').length, 1)
@@ -519,7 +595,8 @@ try {
   assert.ok([404, 409].includes(replay.status()), 'an approved pairing link is single use')
   await button(mobile, 'Main stage').click()
   await fader(mobile, 'Stage volume').fill('62')
-  await tv.locator('#cp-fader-stage[value="62"]').waitFor()
+  await tv.waitForFunction(() => window.handoffs.at(-1)?.value === 0.62)
+  await lyricsOnly()
   await button(mobile, 'This device').click()
   await button(mobile, 'Solo lead vocals').click()
   await mobile.getByRole('switch', { name: 'Personal sound', checked: true }).waitFor()
@@ -534,11 +611,12 @@ try {
   assert.equal(refreshed.room.main, joined.self)
   assert.equal(refreshed.room.isHost, false)
   assert.equal(refreshed.room.devices.length, 2)
-  await tv.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
-  await tv.waitForFunction(() => window.starts.length ||
-    document.body.innerText.includes('Press play to start audio.'))
-  if (!await tv.evaluate(() => window.starts.length)) await button(tv, 'Play').click()
-  await button(tv, 'Pause').waitFor()
+  await tv.waitForFunction(() => window.starts.length || document.querySelector('.party-tv-sound'))
+  if (!await tv.evaluate(() => window.starts.length)) await button(tv, 'Enable TV sound').click()
+  await tv.waitForFunction(() => window.starts.length && window.ctx.state === 'running')
+  await button(tv, 'Enable TV sound').waitFor({ state: 'hidden' })
+  await lyricsOnly()
+  const fullscreenRequests = await tv.evaluate(() => window.fullscreenRequests)
   const resume = async (page, navigate, song, inactive) => {
     const [result] = await Promise.all([reply(page, 'resume'), navigate()])
     assert.equal(result.self, created.self)
@@ -590,7 +668,19 @@ try {
   const absent = await account(context)
   assert.equal(absent.ledger.filter((e) => e.reason === 'play reserved').length, 1)
   assert.equal(absent.ledger.filter((e) => e.reason === 'play spent').length, 1)
-  await tv.locator('.party-trigger[aria-label*="1 device"]').waitFor()
+  // The TV shows no device list or seek slider. Use its existing session
+  // to check the roster and later advance near the end without opening UI.
+  const tvCommand = async (command) => {
+    const result = await tv.request.post(base + '/api/party', {
+      headers: { 'X-Pjevo-Account': tvBefore.id },
+      data: { code: created.room.code, token: joined.token, ...command },
+    })
+    assert.equal(result.status(), 200)
+    return (await result.json()).room
+  }
+  const solo = await tvCommand({ action: 'watch', revision: 0 })
+  assert.deepEqual(solo.devices.map((d) => d.id), [joined.self])
+  await lyricsOnly()
   // The server received the first wake request, but the client never got
   // its reply. A retry should detect the expired ticket independently.
   const firstWake = await guest.request.post(base + '/api/party', {
@@ -615,16 +705,23 @@ try {
   await tv.bringToFront()
   assert.equal(await cuts(tv), beforeReload, 'waking a suspended follower must not restart TV audio')
   await tv.mouse.move(150, 100)
-  const [sought] = await Promise.all([reply(tv, 'transport'), seek(tv, duration - 1.5)])
-  assert.equal(sought.room.track.playing, true)
-  assert.equal(sought.room.track.position, duration - 1.5)
+  await lyricsOnly()
+  assert.equal(woken.room.track.playing, true)
+  const sought = await tvCommand({
+    action: 'transport', trackRevision: woken.room.track.revision, playing: true, position: duration - 1.5,
+  })
+  assert.equal(sought.track.playing, true)
+  assert.equal(sought.track.position, duration - 1.5)
   await tv.waitForURL((url) => ids.slice(1).some((id) => url.pathname === '/sing/' + id))
-  await button(tv, 'Pause').waitFor()
+  await tv.waitForFunction(() => window.starts.some((s) => s.path === location.pathname) && window.ctx.state === 'running')
+  await lyricsOnly()
+  assert.equal(await tv.evaluate(() => window.fullscreenRequests), fullscreenRequests)
   const nextId = new URL(tv.url()).pathname.split('/').at(-1)
   const beforeReopen = await cuts(tv)
   const reopened = await openTab(context)
   await resume(reopened, () => reopened.goto(base), nextId, true)
   assert.equal(await cuts(tv), beforeReopen, 'returning host must not interrupt the next song')
+  await lyricsOnly()
   assert.equal((await account(context)).ledger.filter((e) => e.reason === 'play reserved').length, 2)
   assert.deepEqual((await account(tv)).ledger, tvBefore.ledger)
   await menu(reopened)
@@ -640,10 +737,12 @@ try {
   await reopened.goto(base + '/sing/' + ids[0])
   await button(reopened, 'Play').waitFor()
   await menu(reopened)
+  await reopened.getByLabel('Device name').fill('Host')
   const [paused] = await Promise.all([reply(reopened, 'create'), button(reopened, 'Start a party').click()])
   await button(reopened, 'Done').click()
   const [idleTv] = await Promise.all([reply(tv, 'tvStart'), tv.goto(base + '/tv')])
   assert.equal(await qr.textContent(), 'Scan to pair this TV')
+  await tv.evaluate(() => { window.allowFullscreen = true })
   await tv.keyboard.press('ArrowRight')
   const newPhone = await devices({ width: 390, height: 844 })
   const commands = partyRequests(newPhone)
@@ -661,17 +760,30 @@ try {
   assert.equal(idleStage.room.track.playing, false)
   assert.equal(idleStage.room.devices.length, 3)
   await button(newPhone, 'Open party controls').click()
+  await lyricsOnly()
+  await tv.waitForFunction(() => !!document.fullscreenElement)
   for (const p of [reopened, newPhone, tv]) {
-    await p.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
+    if (p !== tv) await p.locator('.party-trigger[aria-label*="Main stage · TV"]').waitFor()
     assert.equal(await p.evaluate(() => window.starts.length), 0)
     assert.equal((await account(p)).balance.reserved, 0)
   }
   await button(newPhone, 'Play').click()
-  for (const p of [reopened, newPhone, tv]) await button(p, 'Pause').waitFor()
-  assert.ok(await tv.evaluate(() => window.starts.length && window.ctx.state === 'running'))
+  for (const p of [reopened, newPhone]) await button(p, 'Pause').waitFor()
+  await tv.waitForFunction(() => window.starts.length && window.ctx.state === 'running')
+  await lyricsOnly()
+  assert.equal(await tv.evaluate(() => window.fullscreenRequests), 1)
   assert.equal((await account(reopened)).balance.reserved, 1)
   assert.deepEqual((await account(newPhone)).ledger, phoneLedger)
   assert.deepEqual((await account(tv)).ledger, tvBefore.ledger)
+  const beforeTransfer = await cuts(tv)
+  await menu(newPhone)
+  await button(newPhone, 'Make Host the main stage').click()
+  await button(newPhone, 'Done').click()
+  await tv.locator('.party-trigger[aria-label*="Main stage · Host"]').waitFor()
+  await tv.waitForFunction(() => !document.fullscreenElement)
+  await button(tv, 'Pause').waitFor()
+  await button(reopened, 'Pause').waitFor()
+  assert.equal(await cuts(tv), beforeTransfer, 'returning control to mobile must not restart TV audio')
   await leave(tv)
   await disconnected(tv)
   await leave(reopened)

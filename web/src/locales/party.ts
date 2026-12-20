@@ -32,6 +32,9 @@ export default {
   'New QR code': 'Novi QR kod',
   'Enter invite code instead': 'Unesi pozivni kod',
   'Enable TV sound': 'Uključi zvuk na TV-u',
+  'Waiting for a song': 'Čeka se odabir pjesme',
+  'If the browser bar is still visible on the TV, press OK on the remote for fullscreen.':
+    'Ako se na TV-u još vidi traka preglednika, pritisni OK na daljinskom za prikaz preko cijelog zaslona.',
   'Join your party on this phone first.': 'Prvo se pridruži zabavi na ovom mobitelu.',
   'Make TV the main stage': 'Postavi TV kao glavnu pozornicu',
   'This TV will join your party and play the main mix. The host still covers playback.':

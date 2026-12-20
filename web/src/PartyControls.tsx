@@ -23,9 +23,9 @@ import { plural, t, useLanguage } from './i18n.ts'
 import { maxPartyAdvanceMs } from './party'
 import type { Party } from './useParty'
 import { TvCode } from './TvPairing'
+import { smartTv, tvName } from './useTvStage'
 import './PartyControls.css'
 
-const smartTv = /smart[- ]?tv|tizen|webos|web0s|hbbtv|android tv|appletv|googletv/i.test(navigator.userAgent)
 let tvLaunch = smartTv && location.pathname === '/' && !location.hash
 
 function defaultName() {
@@ -37,7 +37,7 @@ function defaultName() {
 }
 
 function deviceIcon(name: string) {
-  if (/\btv\b|television|televizor/i.test(name)) return Tv
+  if (tvName(name)) return Tv
   if (/tablet|ipad/i.test(name)) return Tablet
   if (/phone|mobitel|android|pixel|galaxy/i.test(name)) return Smartphone
   return Monitor
@@ -49,8 +49,8 @@ function inviteCode(value: string) {
 
 const entryTabs = ['Start', 'Join'] as const
 
-function Entry({ party, invite }: { party: Party; invite?: string }) {
-  const [name, setName] = useState(defaultName)
+function Entry({ party, invite, fromTv }: { party: Party; invite?: string; fromTv: boolean }) {
+  const [name, setName] = useState(() => fromTv ? t('TV') : defaultName())
   const [code, setCode] = useState(invite ?? '')
   const direct = invite !== undefined
   const [mode, setMode] = useState<typeof entryTabs[number]>(direct ? 'Join' : 'Start')
@@ -219,7 +219,8 @@ function PartyControls({ party }: { party: Party }) {
   useLanguage()
   const { room, self, offline, error, connecting, restoring } = party
   const [invite, setInvite] = useState<string>()
-  const [tv, setTv] = useState(false)
+  const [tvMode, setTvMode] = useState<'pair' | 'manual'>()
+  const tv = tvMode === 'pair'
   const [open, setOpen] = useState(false)
   const [ending, setEnding] = useState(false)
   const confirming = ending && room?.isHost
@@ -246,7 +247,7 @@ function PartyControls({ party }: { party: Party }) {
       return
     }
     if (/^\/tv\/?$/.test(location.pathname) || (launch && !restoring && !party.pairing)) {
-      setTv(true)
+      setTvMode('pair')
       setOpen(true)
     }
     // Keep the code in the URL fragment until the form takes over. The
@@ -257,7 +258,7 @@ function PartyControls({ party }: { party: Party }) {
       if (!join && !link) return
       const code = link ? inviteCode(location.hash) : ''
       history.replaceState(history.state, '', join ? '/' : location.pathname + location.search)
-      setTv(false)
+      setTvMode(undefined)
       setInvite(code)
       setOpen(true)
     }
@@ -278,10 +279,11 @@ function PartyControls({ party }: { party: Party }) {
 
   function close() {
     if (tv && /^\/tv\/?$/.test(location.pathname)) history.replaceState(history.state, '', '/')
+    party.dismissInvite()
     if (!room) party.clearError()
     setOpen(false)
     setInvite(undefined)
-    setTv(false)
+    setTvMode(undefined)
     setEnding(false)
   }
 
@@ -385,17 +387,17 @@ function PartyControls({ party }: { party: Party }) {
               <TvCode party={party} manual={() => {
                 party.clearError()
                 if (/^\/tv\/?$/.test(location.pathname)) history.replaceState(history.state, '', '/')
-                setTv(false)
+                setTvMode('manual')
                 setInvite('')
               }} />
             ) : (
               <>
-                <Entry key={invite} party={party} invite={invite} />
+                <Entry key={invite} party={party} invite={invite} fromTv={tvMode === 'manual'} />
                 {!invite && (
                   <button type="button" className="btn full party-tv-launch" disabled={connecting}
                     onClick={() => {
                       party.clearError()
-                      setTv(true)
+                      setTvMode('pair')
                     }}
                   >
                     <Tv aria-hidden="true" /> {t('Pair this TV')}

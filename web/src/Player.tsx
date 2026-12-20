@@ -1027,7 +1027,7 @@ const LyricRow = memo(function LyricRow({
   afterBreak: boolean
   active: boolean
   elapsed: number
-  onSeek: (t: number) => void
+  onSeek?: (t: number) => void
   cue?: LyricPart
   singing?: number
   players?: string[]
@@ -1039,21 +1039,22 @@ const LyricRow = memo(function LyricRow({
   // The visible vocals badge already announces this handoff.
   if (cue?.next && cue.next.start === vocalStart) cue = { singer: cue.singer }
   const singer = cue?.singer
+  const Row = onSeek ? 'button' : 'div'
   const label =
     singer &&
     (players?.[singer - 1] ??
       (countIn && singer === singing ? t('Your turn') : t('Part {number}', { number: singer })))
   return (
-    <button
-      type="button"
+    <Row
+      type={onSeek ? 'button' : undefined}
       className={'cp-lyric' + (active ? ' cp-current' : '')}
       data-part={singer}
       data-after-break={afterBreak || undefined}
       style={singer ? ({ '--part': partColor(singer) } as CSSProperties) : undefined}
       aria-current={active ? 'true' : undefined}
       aria-label={!active && !countIn && label ? label + ' · ' + line.text : undefined}
-      tabIndex={active ? 0 : -1}
-      onClick={() => onSeek(line.start)}
+      tabIndex={onSeek ? (active ? 0 : -1) : undefined}
+      onClick={onSeek && (() => onSeek(line.start))}
     >
       {countIn ? (
         <Countdown
@@ -1080,7 +1081,7 @@ const LyricRow = memo(function LyricRow({
             )
           })
         : line.text}
-    </button>
+    </Row>
   )
 })
 
@@ -1139,7 +1140,7 @@ function Lyrics({
   intro?: ReactNode
   time: number
   delay: number
-  onSeek: (t: number) => void
+  onSeek?: (t: number) => void
   cues?: LyricPart[]
   index: number
   singing?: number
@@ -1175,7 +1176,7 @@ function Lyrics({
       : undefined
   const seekRef = useRef(onSeek)
   seekRef.current = onSeek
-  const [seek] = useState(() => (t: number) => seekRef.current(t))
+  const [seek] = useState(() => (t: number) => seekRef.current?.(t))
   useLayoutEffect(() => {
     const track = list.current!
     const active = track.children[index] as HTMLElement
@@ -1223,7 +1224,7 @@ function Lyrics({
             vocalStart={i === index ? countIn?.start : undefined}
             active={i === index}
             elapsed={i === index || i === countIn?.i ? time : 0}
-            onSeek={seek}
+            onSeek={onSeek && seek}
           />
         ))}
         {index === 0 && intro}
@@ -1256,7 +1257,8 @@ export default function Player(props: PlayerProps) {
   const [retry, setRetry] = useState(0)
   const [catalogPreview, setCatalogPreview] = useState(false)
   const [time, setTime] = useState(0)
-  const { room } = party
+  const { room, tvStage } = party
+  const presenting = tvStage.presenting && !props.layout
   const track = room?.track
   const main = !!room && room.main === party.self
   const [remote, setRemote] = useState(false)
@@ -1315,8 +1317,8 @@ export default function Player(props: PlayerProps) {
   )
   const [fullscreen, setFullscreen] = useState(false)
   const area = useRef<HTMLDivElement>(null)
-  const idle = useIdleControls(area, expanded && playing && !!id)
-  const screen = useScreenWakeLock(expanded && !!id && !props.layout)
+  const idle = useIdleControls(area, expanded && playing && !!id && !presenting)
+  const screen = useScreenWakeLock(expanded && (!!id || presenting) && !props.layout)
   const lastPlayToken = useRef(0)
   const lastRetry = useRef(0)
   const propsRef = useRef(props)
@@ -2137,7 +2139,7 @@ export default function Player(props: PlayerProps) {
   }, [playing, expanded, engine])
   useEffect(() => {
     if (props.layout) return
-    if (!expanded || !id) {
+    if (!expanded || (!id && !presenting)) {
       setFeedbackReceipt('')
       setIntroSong(undefined)
       return
@@ -2148,7 +2150,7 @@ export default function Player(props: PlayerProps) {
     return () => {
       document.body.style.overflow = before
     }
-  }, [expanded, id, props.layout])
+  }, [expanded, id, props.layout, presenting])
   useMediaControls({
     song: song ?? null,
     hasNext,
@@ -2185,7 +2187,7 @@ export default function Player(props: PlayerProps) {
     },
   })
   useEffect(() => {
-    if (!id) return
+    if (!id && !presenting) return
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
       const el = e.target instanceof Element ? e.target : document.body
@@ -2193,6 +2195,16 @@ export default function Player(props: PlayerProps) {
         '[aria-modal=true]:not(.cp-stage):not(.cp-editor),dialog[open]',
       )
       if (dialog) return
+      if (presenting) {
+        if (e.key === 'Escape' || e.key === 'BrowserBack') {
+          e.preventDefault()
+          tvStage.showControls()
+        } else if (e.key === 'Enter' && !el.closest('button') && !e.repeat) {
+          e.preventDefault()
+          void tvStage.fullscreen()
+        }
+        return
+      }
       if (e.key === 'Escape' && expanded) {
         if (active) closeDock()
         else if (!document.fullscreenElement) shrink()
@@ -2271,7 +2283,42 @@ export default function Player(props: PlayerProps) {
     [sheet],
   )
   const cues = useMemo(() => lines && lyricParts(lines, parts, owners), [lines, parts, owners])
-  if (!song) return null
+  const enableSound = track?.playing && !playing && warning === 'Press play to start audio.' &&
+    (party.takingStage || tvStage.main) && (
+      <button type="button" className="btn primary party-tv-sound" autoFocus onClick={() => {
+        tvStage.present()
+        toggle()
+      }}>
+        <Play fill="currentColor" /> {t('Enable TV sound')}
+      </button>
+    )
+  function tvView(content: ReactNode) {
+    return (
+      <div
+        className="cp-root cp-stage"
+        data-tv-stage
+        style={palette}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        aria-label={t('Karaoke player')}
+        ref={area}
+        onClick={(event) => {
+          if (!(event.target as Element).closest('button')) tvStage.showControls()
+        }}
+      >
+        <AmbientCover src={props.theme.background} />
+        {enableSound}
+        <div className="cp-body">{content}</div>
+      </div>
+    )
+  }
+  if (!song) return presenting ? tvView(
+    <div className="cp-empty">
+      <Music2 size={48} aria-hidden="true" />
+      <h3>{t('Waiting for a song')}</h3>
+    </div>,
+  ) : null
   const lyrics = lines ?? []
   const index = lyricIndex(lyrics, time - delay, cues)
   const duration = engine.duration || song.duration || 0
@@ -2761,19 +2808,19 @@ export default function Player(props: PlayerProps) {
       index={index}
       singing={!players && part?.mode === 'sing' ? part.singer : undefined}
       players={players}
-      onSeek={(t) => seek(Math.max(0, t + delay - 0.65))}
+      onSeek={presenting ? undefined : (t) => seek(Math.max(0, t + delay - 0.65))}
     />
   ) : (
     <div className="cp-empty">
       {artwork}
       <h3>{song.title}</h3>
-      <p><LibraryCredits song={song} /></p>
+      <p>{presenting ? song.artist : <LibraryCredits song={song} />}</p>
       {details.instrumental || song.instrumental ? (
         <span className="cp-instrumental">
           <Music2 size={15} aria-hidden="true" />
           {t('Instrumental')}
         </span>
-      ) : active !== 'feedback' && active !== 'editor' && editLyrics}
+      ) : !presenting && active !== 'feedback' && active !== 'editor' && editLyrics}
     </div>
   )
   const panels = (
@@ -2921,6 +2968,7 @@ export default function Player(props: PlayerProps) {
         })}
       </div>
     )
+  if (presenting) return tvView(lyricView)
   return (
     <div
       className="cp-root cp-stage"
@@ -2933,12 +2981,7 @@ export default function Player(props: PlayerProps) {
       ref={area}
     >
       <AmbientCover src={props.theme.background} />
-      {track?.playing && !playing && warning === 'Press play to start audio.' &&
-        (party.takingStage || (main && room.devices.some((d) => d.id === party.self && d.name === t('TV')))) && (
-        <button type="button" className="btn primary party-tv-sound" autoFocus onClick={toggle}>
-          <Play fill="currentColor" /> {t('Enable TV sound')}
-        </button>
-      )}
+      {enableSound}
       <div className="cp-top">
         <div className="cp-track">
           <button
@@ -2993,12 +3036,12 @@ export default function Player(props: PlayerProps) {
             {feedbackReceipt === 'Report sent' ? <Check /> : <ThumbsDown />}
           </button>
           {devices}
-          {document.fullscreenEnabled && (
+          {(document.fullscreenEnabled || tvStage.main) && (
             <button
               className="cp-icon cp-fs"
               aria-label={t('Fullscreen')}
               title={t('Fullscreen')}
-              onClick={() =>
+              onClick={tvStage.main ? tvStage.present : () =>
                 void (
                   fullscreen
                     ? document.exitFullscreen()

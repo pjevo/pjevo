@@ -323,7 +323,7 @@ function App({layout}: {layout?: LibraryLayout}) {
     notice.current = window.setTimeout(() => setNotification(undefined), 3600)
   }
   const party = useParty(localQueue.snapshot, (song) => showSong(song, true), notify)
-  const { room } = party
+  const { room, tvStage } = party
   const sponsored = room?.isHost === false && !!account()
   const queue = room?.queue ?? localQueue.queue
   const snapshot = () => room?.queue ?? localQueue.snapshot()
@@ -399,16 +399,19 @@ function App({layout}: {layout?: LibraryLayout}) {
   const active = party.restoring ? null : room
     ? ready.find((s) => s.id === room.track.song) ?? null
     : linked ?? ready.find((s) => s.id === current) ?? ready[0] ?? null
-  const expanded = !!route.sing && !!active && (!!room || !!linked)
+  const presenting = tvStage.presenting && !layout
+  const expanded = presenting || (!!route.sing && !!active && (!!room || !!linked))
   useEffect(() => {
     if (!room) return
     if ((room.track.song && !active) || queue.some((id) => !songs.some((s) => s.id === id)))
       void refresh()
   }, [room?.code, room?.track.generation, room?.queueRevision])
   useEffect(() => {
-    if (room && active && route.sing && route.sing !== active.id)
+    if (presenting && active && (route.sing !== active.id || route.dialog || route.queue))
+      navigate({ ...route, sing: active.id, dialog: undefined, queue: undefined }, 'replace')
+    else if (room && active && route.sing && route.sing !== active.id)
       navigate({ ...route, sing: active.id }, 'replace')
-  }, [room?.code, route.sing, active?.id, navigate])
+  }, [room?.code, route, active?.id, presenting, navigate])
   const panel = route.panel ?? (window.innerWidth > 875 ? 'mixer' : 'closed')
   const dock =
     !route.queue && panel !== 'closed' && (expanded || route.panel === 'devices') ? panel : null
@@ -1730,10 +1733,10 @@ function App({layout}: {layout?: LibraryLayout}) {
   )
   const app = (
     <div className={'app ' + (active ? 'hasPlayer' : '')} style={theme.style}>
-      {drawer && (
+      {drawer && !presenting && (
         <button className="shade" aria-label={t('Close menu')} onClick={() => setDrawer(false)} />
       )}
-      <aside className={drawer ? 'sidebar drawer' : 'sidebar'}>
+      <aside className={drawer && !presenting ? 'sidebar drawer' : 'sidebar'} inert={presenting}>
         <button className="brand" onClick={() => go('Home')}>
           <img src={pjevoLogo} width="112" height="35" alt="Pjevo" />
         </button>
@@ -1798,7 +1801,7 @@ function App({layout}: {layout?: LibraryLayout}) {
           </button>
         </div>
       </aside>
-      <div className="page">
+      <div className="page" inert={presenting}>
         <div className="top">
           <button className="icon burger" aria-label={t('Open menu')} onClick={() => setDrawer(true)}>
             <Menu />
@@ -1819,7 +1822,7 @@ function App({layout}: {layout?: LibraryLayout}) {
           )}
         </main>
       </div>
-      {!active && loaded && (
+      {!active && loaded && !presenting && (
         <button
           className="icon queueBtn"
           aria-label={t('Play queue')}
@@ -1832,7 +1835,7 @@ function App({layout}: {layout?: LibraryLayout}) {
       )}
       {player()}
       {party.pairing && <TvApproval key={party.pairing.pairId} party={party} />}
-      {loaded && !dockQueue && dialog}
+      {loaded && !presenting && !dockQueue && dialog}
       {toast && !expanded && modal?.type !== 'queue' && (
         <div role="status" className="toast">
           {toast}

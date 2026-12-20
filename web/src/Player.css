@@ -1377,6 +1377,22 @@
   min-height: 0;
   container-type: size;
 }
+/* The TV has one uninterrupted lyric viewport, including while paused. */
+.cp-stage[data-tv-stage] {
+  grid-template-rows: minmax(0, 1fr);
+  cursor: none;
+  animation: none;
+}
+.cp-stage[data-tv-stage] .cp-body {
+  padding: 0;
+}
+.cp-stage[data-tv-stage] .cp-lines {
+  width: min(94%, 145cqh);
+  pointer-events: none;
+}
+.cp-stage[data-tv-stage] .cp-lyric {
+  font-size: clamp(30px, min(5.5cqw, 8.5cqh), 180px);
+}
 .cp-stage .cp-body:has(.cp-mix) .cp-lyric {
   font-size: clamp(20px, min(7.5cqw, 10cqh), 72px);
 }

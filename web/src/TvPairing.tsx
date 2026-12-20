@@ -186,6 +186,7 @@ export function TvApproval({ party }: { party: Party }) {
         {done ? (
           <>
             <p role="status">{t('The TV will take over when its sound is ready. You can return to your original party tab.')}</p>
+            <p>{t('If the browser bar is still visible on the TV, press OK on the remote for fullscreen.')}</p>
             <button type="button" className="btn primary full" onClick={() => close(true)}>
               {t('Open party controls')}
             </button>

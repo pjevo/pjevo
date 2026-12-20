@@ -6,6 +6,7 @@ import { t, type MessageKey } from './i18n'
 import { maxPartyAdvanceMs, PartyClock, queueEdit, type Mix, type Room } from './party'
 import { forgetParty, partyKey, rememberParty, savedParty, type Monitor, type SavedParty } from './partySession'
 import { partyRequest } from './partyRequest'
+import { smartTv, tvName, useTvStage } from './useTvStage'
 import type { Action } from './useUpNext'
 
 type Player = {
@@ -30,6 +31,7 @@ type Session = {
   resuming?: boolean
   leaving?: boolean
   takeStageFrom?: string
+  claiming?: boolean
   clock: PartyClock
   stop: AbortController
   tail: Promise<void>
@@ -79,6 +81,7 @@ export function useParty(
   const [room, setRoom] = useState<Room>()
   const [past, setPast] = useState<string[]>([])
   const [connecting, setConnecting] = useState(false)
+  const [inviting, setInviting] = useState(false)
   const [advance, setAdvance] = useState(() => {
     const ms = getStore('partyAdvance', 0)
     return Number.isInteger(ms) && Math.abs(ms) <= maxPartyAdvanceMs ? ms : 0
@@ -119,6 +122,7 @@ export function useParty(
     // The old ticket is no longer valid. Don't flush stale progress.
     void finishTurn(false)
     setRoom(undefined)
+    setInviting(false)
     setPast([])
     setOffline(false)
     reload((n) => n + 1)
@@ -266,7 +270,11 @@ export function useParty(
         void finishTurn(false)
         reload((n) => n + 1)
         if (s.room.track.song) onJoin(s.room.track.song)
-      } else adoptPartyTurn(playId, grant(s))
+      } else {
+        // A TV hosting its own party must first be able to share the invite.
+        setInviting(true)
+        adoptPartyTurn(playId, grant(s))
+      }
     } catch (e) {
       setError(e === 404 && code
         ? 'Check the invite code. The party may have ended.'
@@ -419,8 +427,12 @@ export function useParty(
   }
   const session = current.current
   const membership = session?.saved ?? pending
+  const tvMain = !!room && room.main === session?.self &&
+    (smartTv || room.devices.some((device) => device.id === room.main && tvName(device.name)))
+  const tvStage = useTvStage(tvMain && !inviting, !!session?.takeStageFrom)
   return {
     player, room, past, self: session?.self, performanceId, connecting, offline, advance,
+    tvStage, dismissInvite: () => setInviting(false),
     adjust(ms: number) {
       setAdvance(ms)
       saveStore('partyAdvance', ms)
@@ -443,10 +455,18 @@ export function useParty(
     },
     takingStage: !!session?.takeStageFrom,
     stageReady() {
-      if (!session?.takeStageFrom || session !== current.current) return
+      if (!session?.takeStageFrom || session.claiming || session !== current.current) return
       const from = session.takeStageFrom
-      session.takeStageFrom = undefined
-      send((next) => next.main === from ? { action: 'main', device: session.self } : undefined)
+      // Keep fullscreen granted by the sound button while the server is
+      // acknowledging the handoff. A render in between must not exit it.
+      session.claiming = true
+      send(
+        (next) => next.main === from ? { action: 'main', device: session.self } : undefined,
+        () => {
+          session.takeStageFrom = undefined
+          session.claiming = false
+        },
+      )
     },
     transfer: (device: string) => send(() => ({ action: 'main', device })),
     restoring: !!pending, cancelRestore,
