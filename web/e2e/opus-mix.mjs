@@ -170,11 +170,16 @@ async function run(engine, force, legacy = false) {
         end = Math.min(file.length, +to + 1)
       const tier = p.slice(1).split('.')[0]
       if (p.endsWith('.opus')) {
-        const [slot] = Object.entries(opus[tier]).find(
+        const [slot, part] = Object.entries(opus[tier]).find(
           ([, part]) =>
             start >= part.offset && end <= part.offset + part.sizes.reduce((a, b) => a + b),
         )
-        requests.push({ tier, slot, size: end - start })
+        let offset = part.offset,
+          section = 0
+        while (offset < start) offset += part.sizes[section++]
+        assert.equal(start, offset)
+        assert.equal(end - start, part.sizes[section])
+        requests.push({ tier, slot, section, size: end - start })
         if (broken && (legacy || tier === 'high')) return route.fulfill({ status: 503 })
       } else requests.push({ slot: p, size: end - start })
       return route.fulfill({
@@ -238,17 +243,68 @@ async function run(engine, force, legacy = false) {
     await button('Original').click()
     await page.waitForFunction(() => window.cancelled > 0)
     await listen([1, 1, 1, 1])
+    const slots = (from = 0) => new Set(requests.slice(from).map((r) => r.slot))
+    assert.deepEqual(slots(), new Set(['karaoke', 'original']))
     await button('Guide').click()
     await listen([1, 1, 1, 0.25])
+    assert.deepEqual(slots(), new Set(['karaoke', 'original', 'guide']))
+    const set = (i, value) => page.locator('#cp-fader-' + i).fill(String(value))
+
+    // Karaoke already contains both backing tones. Lead changes should only
+    // adjust its isolated fader, even when playback refills across a boundary.
+    const start = await page.evaluate(() => window.samples.length)
+    await set(0, 55)
+    await listen([1, 1, 1, 0.55])
+    assert.deepEqual(slots(), new Set(['karaoke', 'original', 'guide', 'lead']))
+    const key = (r) => r.slot + ':' + r.section
+    const seen = new Set(requests.map(key))
+    const moving = requests.length
+    await set(0, 90)
+    await listen([1, 1, 1, 0.9])
+    for (const r of requests.slice(moving)) {
+      assert.ok(['karaoke', 'lead'].includes(r.slot))
+      assert.ok(!seen.has(key(r)), 'refetched ' + key(r))
+    }
+    const individual = requests.length
+    // Cover both an immediate change and a keyboard user focusing the
+    // fader first. Focus may prime adjacent sections but can't change gains.
+    const split = ['harmony', 'doubles', 'instrumental']
+    if (!force) {
+      await page.locator('#cp-fader-1').focus()
+      await page.waitForTimeout(140)
+      await listen([1, 1, 1, 0.9])
+      for (const slot of split) {
+        const prepared = requests.slice(individual).filter((r) => r.slot === slot)
+        assert.ok(prepared.length > 0 && prepared.length <= 2)
+      }
+    }
+    await set(1, 50)
+    await listen([1, 0.5, 1, 0.9])
+    for (const slot of split) {
+      const read = requests.slice(individual).filter((r) => r.slot === slot).map(key)
+      assert.ok(read.length > 0)
+      assert.equal(read.length, new Set(read).size, 'duplicate ' + slot + ' request')
+    }
+    await set(1, 100)
+    await listen([1, 1, 1, 0.9])
+    const doubles = await page.evaluate(
+      (n) => window.samples.slice(n).map((row) => row[2]),
+      start,
+    )
+    assert.ok(
+      doubles.length > 3 && Math.min(...doubles) > 0.035 && Math.max(...doubles) < 0.095,
+      'continuity of doubled vocals ' +
+        JSON.stringify([Math.min(...doubles), Math.max(...doubles)]),
+    )
+
     await button('Instrumental').click()
     await listen([1, 0, 0, 0])
-    assert.ok(
-      requests.every((x) => ['guide', 'instrumental', 'original', 'karaoke'].includes(x.slot)),
-    )
-    const set = (i, value) => page.locator('#cp-fader-' + i).fill(String(value))
+    const muted = requests.length
     await set(0, 45)
     await listen([1, 0, 0, 0.45])
-    assert.ok(!requests.some((x) => ['harmony', 'backing', 'doubles'].includes(x.slot)))
+    assert.ok(
+      !requests.slice(muted).some((x) => ['harmony', 'backing', 'doubles'].includes(x.slot)),
+    )
     await set(1, 70)
     await listen([1, 0.7, 0, 0.45])
     await set(3, 30)
@@ -264,6 +320,22 @@ async function run(engine, force, legacy = false) {
         JSON.stringify([gain.length, Math.min(...gain), Math.max(...gain)]),
     )
     assert.ok(requests.every((x) => x.tier))
+    await button('Pause').click()
+    // Seek outside the opening buffer to prove a cold custom mix actually
+    // reads just two streams, including one complete Karaoke render.
+    await set(0, 55)
+    const cold = requests.length
+    await seek.fill('13.5')
+    await button('Play').click()
+    await listen([1, 1, 1, 0.55])
+    assert.deepEqual(
+      requests
+        .slice(cold)
+        .filter((r) => r.section === 4)
+        .map((r) => r.slot)
+        .sort(),
+      ['karaoke', 'lead'],
+    )
     await button('Pause').click()
     await button('Original').click()
     await seek.fill('20')

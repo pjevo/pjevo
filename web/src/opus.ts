@@ -68,7 +68,7 @@ function pack(path: string, index: Index, count: number) {
   function bytes(slots: Slot[]) {
     return slots.reduce((sum, slot) => sum + (bounds(slot)[count] - bounds(slot)[0]), 0)
   }
-  return { url, total, range, bytes }
+  return { url, total, range, bytes, has: (slot: Slot) => offsets.has(slot) }
 }
 
 // An access denial or rate limit applies to both renditions.
@@ -82,6 +82,11 @@ export class OpusDecodeError extends Error {
 type Pack = ReturnType<typeof pack>
 type Parts = Partial<Record<Slot, AudioBuffer>>
 type SectionRequest = { slot: Slot; i: number }
+
+export function saveData() {
+  return (globalThis.navigator as Navigator & { connection?: { saveData?: boolean } })
+    ?.connection?.saveData
+}
 
 export class OpusStream {
   readonly duration: number
@@ -133,14 +138,18 @@ export class OpusStream {
     // Keep both sides of a reviewer comparison at the same quality.
     if (this.ticket instanceof Headers) return 'high'
     const { low, high } = this.packs
-    const connection = (
-      globalThis.navigator as Navigator & { connection?: { saveData?: boolean } }
-    )?.connection
     // Prefer a complete play below 5 MB when a tier change can achieve it.
     const budget = 5_000_000
+    // Keep the custom mix's original quality policy when two stems are
+    // carried by Karaoke. Estimate the deadline from actual uncached bytes.
+    const budgetSlots: Slot[] =
+      slots.length === 2 && slots.includes('karaoke') && slots.includes('lead') &&
+        [low, high].every((pack) => pack.has('backing') && pack.has('instrumental'))
+        ? ['lead', 'backing', 'instrumental']
+        : slots
     if (
-      connection?.saveData ||
-      (high.bytes(slots) > budget && (slots.length === 1 || low.bytes(slots) <= budget))
+      saveData() ||
+      (high.bytes(budgetSlots) > budget && (slots.length === 1 || low.bytes(budgetSlots) <= budget))
     )
       return 'low'
 

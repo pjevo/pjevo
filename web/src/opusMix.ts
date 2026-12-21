@@ -16,20 +16,19 @@ export type Layout = {
   slots: (Slot | undefined)[]
 }
 
-// Presets always have unity instrumental gain. Reuse that fader for the
-// complete render so pitch estimation never mistakes a mix for a vocal.
+// Put renders on the unity instrumental fader so pitch estimation only
+// sees isolated vocals. Karaoke already includes backing and doubles.
 export function layout(count: number, levels: number[], route: PartRoute | null): Layout {
   const [lead, backing, band, doubles] = levels
   const slots: Layout['slots'] = Array(count).fill(undefined)
   if (count === 1) slots[0] = 'original'
-  else if (
-    !route &&
-    band === 100 &&
-    backing === 100 &&
-    (count === 3 || doubles === 100) &&
-    [0, 25, 100].includes(lead)
-  ) {
-    slots[2] = lead === 0 ? 'karaoke' : lead === 25 ? 'guide' : 'original'
+  else if (!route && band === 100 && backing === 100 && (count === 3 || doubles === 100)) {
+    if (lead === 100) slots[2] = 'original'
+    else if (lead === 25) slots[2] = 'guide'
+    else {
+      slots[2] = 'karaoke'
+      if (lead > 0) slots[0] = 'lead'
+    }
   } else {
     const combined = count === 3 || backing === doubles
     const names: Slot[] = ['lead', combined ? 'backing' : 'harmony', 'instrumental', 'doubles']
@@ -43,6 +42,10 @@ export function layout(count: number, levels: number[], route: PartRoute | null)
 
 export function sameLayout(a: Layout, b: Layout) {
   return a.route === b.route && a.slots.every((name, i) => name === b.slots[i])
+}
+
+export function karaokeWithLead({ slots }: Layout) {
+  return slots[0] === 'lead' && slots[2] === 'karaoke'
 }
 
 // A seek may land anywhere inside a section. Finish that section first so
@@ -59,6 +62,7 @@ export class OpusPlayback {
   active: Layout
   private makeTracks: () => Stem[]
   private legacy: boolean
+  private hasKaraoke: boolean
 
   constructor(
     manifest: OpusManifest,
@@ -70,6 +74,7 @@ export class OpusPlayback {
   ) {
     this.stream = new OpusStream(manifest, ticket, ctx)
     this.legacy = paths.every(Boolean)
+    this.hasKaraoke = !!(manifest.low.karaoke && manifest.high.karaoke)
     this.makeTracks = () =>
       paths.map((path) => {
         const track = new Stem(path ?? '', ticket, ctx)
@@ -86,11 +91,16 @@ export class OpusPlayback {
     signal: AbortSignal,
     ahead: number,
     plan = this.active,
-    opening = false,
+    allowLegacy = () => true,
   ) {
     const needed = (i: number) =>
       plan.slots.length === 1 || needsChannel(plan.route, i, plan.levels[i], start, end)
     const slots = plan.slots.map((name, i) => (needed(i) ? name : undefined))
+    // Older stem-only manifests can still play this mix at either quality.
+    if (slots[2] === 'karaoke' && !this.hasKaraoke) {
+      slots[1] = 'backing'
+      slots[2] = 'instrumental'
+    }
     try {
       const clips = await this.stream.read(
         slots.filter((name): name is Slot => !!name),
@@ -109,9 +119,9 @@ export class OpusPlayback {
       }
     } catch (error) {
       signal.throwIfAborted()
-      // Let normal startup handle an unsupported codec, including its
-      // existing recovery for unavailable split vocals or missing stems.
-      if (opening || !this.legacy) throw error
+      // Startup handles its own recovery. A fader preparation can become
+      // a real mix change while the Opus requests are still in flight.
+      if (!this.legacy || !allowLegacy()) throw error
     }
     // A replacement may overlap refills of the old mix. Never cancel their
     // decoders until the entire replacement is ready for the audio clock.

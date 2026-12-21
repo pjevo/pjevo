@@ -4,8 +4,8 @@ import { AccountButton, AccountDock } from './AccountButton'
 import { account, accountFetch, librarian } from './account'
 import { invalidateSongDetails, songDetails } from './songDetails'
 import { audioProgress, type AudioDownload, type AudioProgress } from './audioDownload'
-import { OpusDecodeError } from './opus'
-import { layout, sameLayout, sectionEnd, opusChannels, OpusPlayback, type Layout } from './opusMix'
+import { OpusDecodeError, saveData } from './opus'
+import { karaokeWithLead, layout, sameLayout, sectionEnd, opusChannels, OpusPlayback, type Layout } from './opusMix'
 import {
   bufferSeconds,
   startSeconds,
@@ -183,11 +183,13 @@ function MixFader({
   id,
   label,
   level,
+  onPrepare,
   onChange,
 }: {
   id: string
   label: string
   level: number
+  onPrepare?: () => void
   onChange: (level: number) => void
 }) {
   return (
@@ -197,6 +199,7 @@ function MixFader({
       right={level + '%'}
       aria-valuetext={level + '%'}
       value={level}
+      onPrepare={onPrepare}
       onChange={onChange}
     />
   )
@@ -235,6 +238,8 @@ function write(key: string, value: number) {
   }
 }
 
+type MixChange = { plan: Layout; request: AbortController; preparing: boolean }
+
 // The gain graph and the clock span every section of a performance. A refill
 // schedules new sources on that same clock without restarting the mixer.
 class Transport {
@@ -247,7 +252,7 @@ class Transport {
   blocks: AudioBlock[] = []
   bufferedUntil = 0
   opus?: OpusPlayback
-  private transition?: { plan: Layout; request: AbortController }
+  private transition?: MixChange
   private output?: GainNode
   private monitor?: DelayNode
   private scheduledRevision?: number
@@ -405,6 +410,27 @@ class Transport {
     this.offset = this.duration = 0
     this.scheduledRevision = undefined
   }
+  prepareFader(i: number) {
+    const opus = this.opus
+    if (!opus || !this.running || !this.volume || this.transition || saveData()) return
+    if (!karaokeWithLead(opus.active)) return
+    // Predict the parts needed just off unity. Keep playing the current
+    // mix and fetch only the sections needed for an immediate handover.
+    const levels = [...this.mix]
+    levels[i] = 99
+    this.beginMix(opus, layout(this.tracks.length, levels, null), true)
+  }
+  private beginMix(opus: OpusPlayback, plan: Layout, preparing = false) {
+    const request = new AbortController()
+    const change = { plan, request, preparing }
+    this.transition = change
+    void this.replaceMix(opus, change).catch(() => {
+      if (request.signal.aborted) return
+      request.abort()
+      this.transition = undefined
+      if (!change.preparing) this.onPartError(true)
+    })
+  }
   setLevels(mix: Mix, volume: number, route: PartRoute | null, handoff = 0) {
     this.route = route
     this.volume = volume
@@ -419,18 +445,22 @@ class Transport {
     if (this.opus) {
       if (!this.running) return
       const plan = layout(this.tracks.length, mix, route)
-      if (this.transition && sameLayout(this.transition.plan, plan)) return
+      const active = this.opus.active
+      // On the way back to unity the separate parts can already play the
+      // requested levels, even if the Karaoke section is still in transit.
+      if (karaokeWithLead(plan) && !active.route && active.slots[0] === 'lead' &&
+          active.slots[2] === 'instrumental' &&
+          (active.slots[1] === 'backing' || (active.slots[1] && active.slots[3]))) {
+        this.setGains(t)
+      }
+      if (this.transition && sameLayout(this.transition.plan, plan)) {
+        this.transition.preparing = false
+        return
+      }
       this.transition?.request.abort()
       this.transition = undefined
       if (!sameLayout(this.opus.active, plan)) {
-        const request = new AbortController()
-        this.transition = { plan, request }
-        void this.replaceMix(this.opus, plan, request.signal).catch(() => {
-          if (request.signal.aborted) return
-          request.abort()
-          this.transition = undefined
-          this.onPartError(true)
-        })
+        this.beginMix(this.opus, plan)
         return
       }
       this.opus.active = plan
@@ -441,6 +471,11 @@ class Transport {
       if (!this.needs(i, 0, this.duration) && this.failed.delete(i))
         this.onPartError(this.failed.size > 0)
     })
+    this.setGains(t)
+    this.joinMissing()
+  }
+  private setGains(t: number) {
+    const { mix, route } = this
     this.faders.forEach((g, i) => {
       if (route && this.faders.length > 1 && routesPart(route, i)) {
         routeVocal(g.gain, route, Math.max(this.started, t), this.position(), mix[i])
@@ -449,7 +484,6 @@ class Transport {
         g.gain.setTargetAtTime(this.faders.length === 1 ? 1 : mix[i] / 100, t, 0.008)
       }
     })
-    this.joinMissing()
   }
   private needs(i: number, start: number, end: number) {
     return this.tracks.length === 1 || needsChannel(this.route, i, this.mix[i], start, end)
@@ -535,7 +569,9 @@ class Transport {
     })
     return output
   }
-  private async replaceMix(opus: OpusPlayback, plan: Layout, signal: AbortSignal) {
+  private async replaceMix(opus: OpusPlayback, change: MixChange) {
+    const { plan, request } = change
+    const { signal } = request
     // Let the old mix refill normally while we prepare the current section
     // and, close to a boundary, its successor. Don't wait for distant audio.
     const ready = new Map<AudioBlock, AudioBlock>()
@@ -545,17 +581,24 @@ class Transport {
       if (!needed.length) break
       await Promise.all(
         needed.map(async (block) => {
-          const next = await opus.read(block.start, block.end, signal, 0, plan)
+          const next = await opus.read(block.start, block.end, signal, 0, plan, () => !change.preparing)
           ready.set(block, next)
         }),
       )
       signal.throwIfAborted()
+      if (change.preparing) break
     }
     this.transition = undefined
+    // A hover or focus alone must never change playback or start refilling
+    // individual stems. The decoder cache retains the prepared sections.
+    if (change.preparing) return
     this.pending?.abort()
     this.pending = undefined
     clearTimeout(this.timer)
     this.onPartError(false)
+    const faderChange = !plan.route && !opus.active.route &&
+      plan.slots[0] === 'lead' && opus.active.slots[0] === 'lead' &&
+      (karaokeWithLead(plan) || karaokeWithLead(opus.active))
     opus.active = { ...plan, levels: this.mix }
     // Refill the rest on the new layout. Already decoded parts are cached.
     while (!ready.has(this.blocks.at(-1)!)) {
@@ -569,8 +612,11 @@ class Transport {
     this.bufferedUntil = this.blocks.at(-1)!.end
     // Both graphs share the transport clock and master volume. Linear
     // weights preserve the level of material common to both mixes.
-    const when = Math.max(this.context().currentTime + 0.015, this.started, this.fadeEnd)
-    this.fadeEnd = when + 0.03
+    // Match the fader response when switching between a custom vocal
+    // level and individual parts. Keep the longer fade for presets.
+    const leadTime = faderChange ? 0.006 : 0.015
+    const when = Math.max(this.context().currentTime + leadTime, this.started, this.fadeEnd)
+    this.fadeEnd = when + (faderChange ? 0.012 : 0.03)
     const old = this.output!
     const output = this.connectMix(when, this.offset + when - this.started)
     output.gain.setValueAtTime(0, when)
@@ -1943,7 +1989,7 @@ export default function Player(props: PlayerProps) {
             signal,
             0,
             player.active,
-            true,
+            () => false,
           )
           opus = player
           loaded = { tracks: player.tracks, duration, block }
@@ -2645,6 +2691,7 @@ export default function Player(props: PlayerProps) {
               id={'cp-fader-' + i}
               label={t(name)}
               level={displayLevel(i)}
+              onPrepare={i !== 0 && !stage ? () => engine.prepareFader(i) : undefined}
               onChange={(value) => setLevel(i, value)}
             />
           </div>

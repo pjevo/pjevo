@@ -1,4 +1,4 @@
-import type { AriaAttributes, CSSProperties, PointerEvent } from 'react'
+import { useEffect, useRef, type AriaAttributes, type CSSProperties, type PointerEvent } from 'react'
 import { RotateCcwClock } from 'lucide-react'
 import { t } from './i18n'
 import { maxTimingMs, timingStepMs } from './party'
@@ -12,6 +12,7 @@ type Props = Pick<AriaAttributes, 'aria-label' | 'aria-valuetext'> & {
   max?: number
   step?: number
   value: number
+  onPrepare?: () => void
   onChange: (value: number) => void
 }
 
@@ -66,9 +67,17 @@ export default function Fader({
   max = 100,
   step = 1,
   value,
+  onPrepare,
   onChange,
   ...input
 }: Props) {
+  const hover = useRef<number | undefined>(undefined)
+  const cancelHover = () => window.clearTimeout(hover.current)
+  useEffect(() => cancelHover, [])
+  function prepare() {
+    cancelHover()
+    onPrepare?.()
+  }
   const caption = (
     <>
       {left && <span>{left}</span>}
@@ -97,7 +106,16 @@ export default function Fader({
         step={step}
         value={value}
         onChange={(e) => onChange(e.target.valueAsNumber)}
-        onPointerDown={hold}
+        onPointerEnter={(event) => {
+          if (onPrepare && event.pointerType === 'mouse' && !event.buttons)
+            hover.current = window.setTimeout(prepare, 100)
+        }}
+        onPointerLeave={cancelHover}
+        onFocus={prepare}
+        onPointerDown={(event) => {
+          prepare()
+          hold(event)
+        }}
       />
     </div>
   )

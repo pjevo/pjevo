@@ -6,7 +6,11 @@ Pjevo keeps the source recording and any lossless parts that the processor canno
 
 The player requests just the first 1.5 seconds, then up to four seconds per refill within its ten-second window. Each range contains an independently decodable Ogg stream. The encoder reuses packets from a continuous encode and the player blends a 20 ms overlap after up to 80 ms of decoder history. A seek can start directly in the target section. All parts use a shared clock, including on 44.1 kHz output devices.
 
-The player uses actual pack sizes to favor a preset under 5 MB and respects Save-Data. A slow refill lowers the quality for the audible mix together. An upgrade requires three timely refills and enough headroom. The player reuses decoded sections when possible. A failed section can retry once at the other quality. Access denials and rate limits do not trigger this retry.
+With all other parts at 100%, lead levels of 0%, 25% and 100% use the single Karaoke, Guide and Original renders respectively. Other lead levels use Karaoke plus the isolated Lead stream. Karaoke already includes backing vocals, doubles and instruments. Moving between custom lead levels only changes gain. Independent adjustments and singer cues use separate parts on the same timeline.
+
+While playing a custom lead mix, focusing, pressing or dwelling over another fader can prepare its current section and, near a boundary, the next one. Save-Data disables this preparation. The old mix keeps playing until the new parts are ready, then the player crossfades on the same clock. A direct tap on an uncached part may take a network round trip to become audible.
+
+The player uses actual pack sizes to favor a preset under 5 MB and respects Save-Data. Custom lead levels keep the same initial quality choice as the three independent streams so the bandwidth saving comes from fewer streams. The network estimate counts only the bytes still needed. A slow refill lowers the quality for the audible mix together. An upgrade requires three timely refills and enough headroom. The player reuses decoded sections when possible. A failed section can retry once at the other quality. Access denials and rate limits do not trigger this retry.
 
 ## Lossless recovery and browser fallback
 

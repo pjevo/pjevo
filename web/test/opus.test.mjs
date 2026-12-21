@@ -1,17 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { OpusStream } from '../src/opus.ts'
+import { OpusPlayback, layout } from '../src/opusMix.ts'
 
 function buffer(numberOfChannels, length, sampleRate) {
   const channels = Array.from({ length: numberOfChannels }, () => new Float32Array(length))
   return { numberOfChannels, length, sampleRate, getChannelData: (i) => channels[i] }
 }
 
-function fixture(t, { duration = 21.51, high = 100, low = 60 } = {}) {
+function fixture(t, { duration = 21.51, high = 100, low = 60, tracks = ['instrumental', 'lead'] } = {}) {
   globalThis.location = new URL('https://pjevo.test/')
   t.after(() => delete globalThis.location)
   const count = 1 + Math.max(0, Math.ceil((duration - 1.5) / 4))
-  const tracks = ['instrumental', 'lead']
   const pack = (size) =>
     Object.fromEntries(
       tracks.map((slot, i) => [
@@ -63,7 +63,7 @@ function fixture(t, { duration = 21.51, high = 100, low = 60 } = {}) {
     now += network.delay
     return new Response(body, {
       status: 206,
-      headers: { 'Content-Range': `bytes ${a}-${b}/${2 * count * size}` },
+      headers: { 'Content-Range': `bytes ${a}-${b}/${tracks.length * count * size}` },
     })
   })
   const stream = new OpusStream(manifest, 'grant', ctx)
@@ -161,8 +161,82 @@ test('chooses low when it fits the 5 MB target', async (t) => {
   assert.equal(calls[0][0], 'low')
 })
 
+const mixTracks = ['instrumental', 'backing', 'lead', 'karaoke', 'guide', 'original']
+
+test('a saved custom lead starts with two ranges, reuses both and seeks only the requested section', async (t) => {
+  const { manifest, ctx, controller, calls } = fixture(t, { tracks: mixTracks })
+  const player = new OpusPlayback(manifest, Array(3).fill(undefined), 'grant', ctx, [45, 100, 100], null)
+  const read = (start, end, lead) =>
+    player.read(start, end, controller.signal, 0, layout(3, [lead, 100, 100], null))
+  const block = await player.read(0, 1.5, controller.signal, 0, player.active, () => false)
+  assert.equal(block.completeMix, true)
+  assert.deepEqual(block.channels.map((parts) => parts.length), [1, 0, 1])
+  await read(0, 1.5, 65)
+  await read(0, 1.5, 0)
+  await read(0, 1.5, 25)
+  await read(0, 1.5, 26)
+  await read(10, 13.5, 26)
+  assert.deepEqual(calls, [
+    ['high', 'lead', 0], ['high', 'karaoke', 0], ['high', 'guide', 0],
+    ['high', 'lead', 3], ['high', 'karaoke', 3],
+  ])
+})
+
+test('a stem-only version still serves a custom lead using the independent tracks', async (t) => {
+  const { manifest, ctx, controller, calls } = fixture(t, { tracks: mixTracks.slice(0, 3) })
+  const player = new OpusPlayback(manifest, Array(3).fill(undefined), 'grant', ctx, [45, 100, 100], null)
+  await player.read(0, 1.5, controller.signal, 0)
+  assert.deepEqual(calls.map(([, slot]) => slot), ['lead', 'backing', 'instrumental'])
+})
+
+test('a stream with only Karaoke and Lead can estimate its own budget', async (t) => {
+  const { read, calls } = fixture(t, { tracks: ['lead', 'karaoke'] })
+  await read(0, 1.5, ['lead', 'karaoke'])
+  assert.deepEqual(calls, [['high', 'lead', 0], ['high', 'karaoke', 0]])
+})
+
+test('only a committed fader change may recover from a failed preparation with legacy parts', async (t) => {
+  const { manifest, ctx, controller } = fixture(t, { tracks: mixTracks })
+  const paths = ['/lead.wav', '/backing.wav', '/band.wav']
+  const player = new OpusPlayback(manifest, paths, 'grant', ctx, [45, 100, 100], null)
+  const plan = layout(3, [45, 75, 100], null)
+  let committed = false
+  const legacy = []
+  globalThis.fetch.mock.mockImplementation(async (url) => {
+    if (!paths.includes(url.pathname)) return new Response(null, { status: 503 })
+    legacy.push(url.pathname)
+    return new Response(new Uint8Array(8))
+  })
+  const read = () => player.read(0, 1.5, controller.signal, 0, plan, () => committed)
+  await assert.rejects(read(), /Audio unavailable/)
+  assert.deepEqual(legacy, [])
+  const pending = read()
+  committed = true
+  await pending
+  assert.deepEqual(legacy, paths)
+})
+
+for (const [duration, expected] of [[201.5, 'low'], [281.5, 'high']]) {
+  test(`custom lead keeps the ${expected} stem tier across the 5 MB boundary`, async (t) => {
+    const { read, calls } = fixture(t, { tracks: mixTracks, duration, high: 36000, low: 27000 })
+    await read(0, 1.5, ['lead', 'karaoke'])
+    assert.deepEqual(calls, [[expected, 'lead', 0], [expected, 'karaoke', 0]])
+  })
+}
+
+test('raising lead from Karaoke estimates only the missing vocal range', async (t) => {
+  const { read, calls, network } = fixture(t, { tracks: mixTracks })
+  network.delay = 420
+  await read(0, 1.5, ['karaoke'])
+  await read(0, 1.5, ['lead', 'karaoke'], 0.8)
+  await read(1.5, 5.5, ['lead', 'karaoke'], 0.8)
+  assert.deepEqual(calls, [
+    ['high', 'karaoke', 0], ['high', 'lead', 0], ['low', 'lead', 1], ['low', 'karaoke', 1],
+  ])
+})
+
 test('respects Save-Data on the first request', async (t) => {
-  const { calls, read } = fixture(t)
+  const { calls, read } = fixture(t, { tracks: mixTracks })
   Object.defineProperty(navigator, 'connection', {
     configurable: true,
     value: { saveData: true },
@@ -170,6 +244,8 @@ test('respects Save-Data on the first request', async (t) => {
   t.after(() => delete navigator.connection)
   await read(0, 1.5)
   assert.equal(calls[0][0], 'low')
+  await read(1.5, 5.5, ['lead', 'karaoke'])
+  assert.deepEqual(calls.slice(1), [['low', 'lead', 1], ['low', 'karaoke', 1]])
 })
 
 test('a transient pack outage retries once at the other quality', async (t) => {

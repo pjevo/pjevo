@@ -92,6 +92,23 @@ test('custom faders reuse audible parts and separate doubles only for unequal le
   assert.ok(!sameLayout(first, layout(4, [15, 35, 57, 35], null)))
 })
 
+test('a custom lead rides over Karaoke at unity without duplicating any backing vocals', () => {
+  for (const count of [3, 4]) {
+    const mix = (lead) => layout(count, [lead, 100, 100, count === 3 ? 0 : 100], null)
+    for (const level of [1, 24, 26, 50, 99]) {
+      // The positions matter for both fader gain and voice matching.
+      assert.deepEqual(mix(level).slots, ['lead', undefined, 'karaoke', undefined].slice(0, count))
+      assert.ok(sameLayout(mix(level), mix(45)))
+      for (const preset of [0, 25, 100]) assert.ok(!sameLayout(mix(level), mix(preset)))
+    }
+  }
+  assert.deepEqual(slots([45, 99, 100, 99]), ['lead', 'backing', 'instrumental'])
+  assert.deepEqual(slots([45, 100, 99, 100]), ['lead', 'backing', 'instrumental'])
+  assert.deepEqual(slots([45, 100, 100, 99]), ['lead', 'harmony', 'instrumental', 'doubles'])
+  assert.deepEqual(slots([45, 99, 100, 100]), ['lead', 'harmony', 'instrumental', 'doubles'])
+  assert.deepEqual(slots([45, 100, 100], 1), ['original'])
+})
+
 test('solo and guide cues retain their vocal channel even with a zero fader', () => {
   const segments = [
     { start: 1, end: 3, singer: 1 },
@@ -101,6 +118,10 @@ test('solo and guide cues retain their vocal channel even with a zero fader', ()
   const lead = layout(4, [0, 100, 100, 100], route(1, 'sing'))
   const ensemble = layout(4, [0, 0, 0, 0], route(2, 'solo'))
   assert.deepEqual(lead.slots.filter(Boolean), ['lead', 'backing', 'instrumental'])
+  for (const singer of [1, 2]) {
+    const custom = layout(4, [45, 100, 100, 100], route(singer, 'sing'))
+    assert.deepEqual(custom.slots.filter(Boolean), ['lead', 'backing', 'instrumental'])
+  }
   assert.deepEqual(ensemble.slots.filter(Boolean), ['backing'])
   assert.ok(!sameLayout(lead, layout(4, [0, 100, 100, 100], null)))
 })
