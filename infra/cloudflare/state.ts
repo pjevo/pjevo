@@ -86,10 +86,30 @@ export class DB {
   // Built only for a review recording sweep. Keep just the recording chunk
   // keys. A reference anywhere else vetoes deletion, even across songs.
   private reviewOwners?: Map<string, string>
-  private excludeShared(data: string) {
+  // Only built for explicit repacking. A change can veto a candidate until
+  // the next cold start, never grant ownership to a different version.
+  private packOwners?: Map<string, string>
+  ownsPacks(version: string, chunks: string[]) {
+    if (!this.packOwners) {
+      const owners = new Map<string, string>()
+      for (const row of this.sql.exec("SELECT key,value FROM records WHERE scope='opusFiles'")) {
+        for (const file of Object.values(JSON.parse(String(row.value)).files ?? {}) as Doc[])
+          for (const part of file?.parts ?? []) owners.set(part.key, owners.has(part.key) ? "" : String(row.key))
+      }
+      const scopes = [...audioOwners.filter(s => s !== "opusFiles"), "recording"]
+      for (const row of this.sql.exec(
+        "SELECT CASE WHEN scope='version' THEN json_extract(value,'$.files','$.compact') ELSE value END AS files " +
+        "FROM records WHERE scope IN (" + scopes.map(() => "?").join(",") +
+        ") OR scope GLOB 'parts:*' OR scope GLOB 'import:*'", ...scopes,
+      )) this.excludeShared(String(row.files), owners)
+      this.packOwners = owners
+    }
+    return !!chunks.length && chunks.every(k => this.packOwners!.get(k) === version)
+  }
+  private excludeShared(data: string, owners = this.reviewOwners!) {
     // Chunks are canonical JSON produced by put(), including during imports.
     for (const match of data.matchAll(/"key":("(?:[^"\\]|\\.)*")/g))
-      this.reviewOwners!.delete(JSON.parse(match[1]))
+      owners.delete(JSON.parse(match[1]))
   }
   ownsRecording(songId: string, chunks: string[]) {
     if (!this.reviewOwners) {
@@ -221,6 +241,7 @@ export class DB {
       this.mediaCache.clear()
       this.mediaBytes = 0
       this.reviewOwners = undefined
+      this.packOwners = undefined
       this.onLibraryChange?.("reset")
       throw e
     }
@@ -275,7 +296,9 @@ export class DB {
         this.get(scope, key)?.requestedByMe === (v as Doc).requestedByMe)
     this.sql.exec("INSERT OR REPLACE INTO records VALUES (?,?,?)", scope, key, data)
     if (scope === "recording") this.reviewOwners = undefined
-    else if (this.reviewOwners && (audioOwners.includes(scope) || scope.startsWith("parts:") || scope.startsWith("import:")))
+    if (this.packOwners && (scope === "recording" || audioOwners.includes(scope) ||
+      scope.startsWith("parts:") || scope.startsWith("import:"))) this.excludeShared(data, this.packOwners)
+    if (this.reviewOwners && (audioOwners.includes(scope) || scope.startsWith("parts:") || scope.startsWith("import:")))
       this.excludeShared(data)
     this.invalidateMedia(scope, key)
     if (!keepRequesters) this.changed(scope)

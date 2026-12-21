@@ -1,5 +1,7 @@
-// 20 ms stereo silence at 48 kHz. Keep both audio pages so the software
-// decoder can distinguish encoder delay from end padding on the final page.
+import type { Section } from './opusSection.ts'
+
+// 20 ms stereo silence at 48 kHz. Two audio pages exercise normal decoding
+// without needing the single-page padding correction during startup.
 const probe =
   'T2dnUwACAAAAAAAAAAAxI9fTAAAAAHzWfe8BE09wdXNIZWFkAQI4AYC7AAAAAABPZ2dTAAAAAAAAAAAAADEj19MBAAAAr3n2mgE/T3B1c1RhZ3MNAAAATGF2ZjU4Ljc2LjEwMAEAAAAeAAAAZW5jb2Rlcj1MYXZjNTguMTM0LjEwMCBsaWJvcHVzT2dnUwAAwAMAAAAAAAAxI9fTAgAAAPIiL1YBA/z//k9nZ1MABPgEAAAAAAAAMSPX0wMAAABel3bSAQP8//4='
 let native: boolean | undefined
@@ -12,7 +14,7 @@ function supported(buffer: AudioBuffer, frames: number) {
   )
 }
 
-function decodeFile(active: Worker, bytes: ArrayBuffer) {
+function decodeFile(active: Worker, bytes: ArrayBuffer, frames: number) {
   return new Promise<Float32Array[] | null>((resolve, reject) => {
     const fail = () => {
       clearTimeout(timer)
@@ -32,7 +34,7 @@ function decodeFile(active: Worker, bytes: ArrayBuffer) {
       resolve(data)
     }
     try {
-      active.postMessage(bytes, [bytes])
+      active.postMessage({ bytes, frames } satisfies Section, [bytes])
     } catch {
       fail()
     }
@@ -44,7 +46,7 @@ const probeBytes = () => Uint8Array.from(atob(probe), (c) => c.charCodeAt(0)).bu
 // Test with a known-good file before transferring any song data. Some TVs
 // support workers but cannot load a module or compile the bundled WebAssembly.
 async function verify(active: Worker) {
-  const samples = await decodeFile(active, probeBytes())
+  const samples = await decodeFile(active, probeBytes(), 960)
   if (samples?.length === 2 && samples.every((c) => c.length === 960)) return active
   active.terminate()
   throw new Error('Opus decoder unavailable')
@@ -71,12 +73,12 @@ function decoder() {
 
 // An in-flight decode is short and cannot be interrupted. Skip queued work
 // on navigation and check the signal again before publishing any samples.
-function software(bytes: ArrayBuffer, signal: AbortSignal) {
+function software(bytes: ArrayBuffer, frames: number, signal: AbortSignal) {
   const decode = queue.then(async () => {
     signal.throwIfAborted()
     const active = await decoder()
     signal.throwIfAborted()
-    return decodeFile(active, bytes).catch((error) => {
+    return decodeFile(active, bytes, frames).catch((error) => {
       // Only a terminated worker needs replacement. A damaged section
       // returns null and can still be retried from the other rendition.
       worker = undefined
@@ -121,7 +123,7 @@ export async function decodeOpus(
       if (!canRetry) throw error
     }
   }
-  const channels = await software(bytes, signal)
+  const channels = await software(bytes, frames, signal)
   signal.throwIfAborted()
   if (channels?.length !== 2 || channels.some((c) => c.length !== frames))
     throw new Error('Invalid Opus audio')

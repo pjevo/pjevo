@@ -223,7 +223,7 @@ class Attempt:
             uploads = {tier: work.create_task(asyncio.to_thread(
                 self.client.write, self.base + "output/" + tier, folder / tier)) for tier in opus.TIERS}
         files = {tier: task.result() for tier, task in uploads.items()}
-        await self.client.post(self.base + "finish", files=files, opus=manifest, **fields)
+        await self.client.post(self.base + "finish", files=files, opus=manifest, packed=1, **fields)
         return True
 
     async def verified_upload(self, name, path):

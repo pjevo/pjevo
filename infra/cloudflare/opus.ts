@@ -7,8 +7,8 @@ const stems = ["lead", "backing", "instrumental"]
 const split = ["harmony", "doubles"]
 const maxAttempts = 3
 type Layout = Record<string, { offset: number; sizes: number[] }>
-type Index = { generation: string; v: 1; frames: number; low: Layout; high: Layout }
-type Job = {
+export type Index = { generation: string; v: 1; frames: number; low: Layout; high: Layout }
+export type Job = {
   songId: string
   version: string
   inputs: string[]
@@ -20,6 +20,7 @@ type Job = {
   historical?: boolean
   manual?: boolean
   previous?: string
+  repack?: { current: string; peer?: string }
   recovery?: Version["recovery"]
 }
 
@@ -33,8 +34,9 @@ export function opusDetails(db: DB, songId: string, version: string) {
   return { ...manifest, urls: { low: url + "low.opus", high: url + "high.opus" } }
 }
 
-type Packs = {
+export type Packs = {
   generation: string
+  packed?: 1
   // When metadata-only repairs share all chunks, each URL still has its own generation.
   sharedFrom?: string
   files: Files
@@ -42,7 +44,7 @@ type Packs = {
 }
 type Size = { low: number; high: number; karaoke?: Packs["karaoke"] }
 type Target = { id: string; version: string; completedAt?: number }
-type LibraryDB = DB & { opusSizes?: Map<string, Size>; opusVersions?: Target[] }
+export type LibraryDB = DB & { opusSizes?: Map<string, Size>; opusVersions?: Target[] }
 
 function pair(packs: Packs | undefined, index: Index) {
   return packs && valid(index.generation) && index.generation === packs.generation &&
@@ -97,11 +99,7 @@ export function reuseOpus(db: LibraryDB, fromVersion: string, toVersion: string)
   if (!from || !to || from.songId !== to.songId ||
       JSON.stringify(from.recovery) !== JSON.stringify(to.recovery) ||
       !identical(from.files, to.files) || !identical(from.compact, to.compact)) return false
-  const generation = id()
-  const sharedFrom = packs.sharedFrom ?? packs.generation
-  db.put("opusOwners", sharedFrom, (db.get<number>("opusOwners", sharedFrom) ?? 1) + 1)
-  db.put<Packs>("opusFiles", toVersion, { ...packs, generation, sharedFrom })
-  db.put<Index>("opusIndex", toVersion, { ...index, generation })
+  sharePacks(db, toVersion, packs, index)
   const slot = from.files.lead || from.compact?.lead ? "lead" : "original"
   if (!to.opusOnly) {
     // A lyric edit during migration needs its own queue entry, including
@@ -114,6 +112,21 @@ export function reuseOpus(db: LibraryDB, fromVersion: string, toVersion: string)
   }
   db.opusSizes = undefined
   return true
+}
+
+export function sharePacks(db: DB, toVersion: string, packs: Packs, index: Index) {
+  const generation = id()
+  const sharedFrom = packs.sharedFrom ?? packs.generation
+  db.put("opusOwners", sharedFrom, (db.get<number>("opusOwners", sharedFrom) ?? 1) + 1)
+  db.put<Packs>("opusFiles", toVersion, { ...packs, generation, sharedFrom })
+  db.put<Index>("opusIndex", toVersion, { ...index, generation })
+}
+
+export function retirePacks(db: DB, version: string, previous: Packs) {
+  const expires = Date.now() + 3600000
+  if (valid(previous.generation))
+    db.put("retiringOpus", previous.generation, { version, files: previous.files, expires })
+  releasePacks(db, previous, expires)
 }
 
 function releasePacks(db: DB, packs: Packs, expires?: number) {
@@ -139,7 +152,7 @@ export function removeOpus(db: LibraryDB, version: string) {
   db.del("opusIndex", version)
 }
 
-function dropLease(db: DB, key: string) {
+export function dropLease(db: DB, key: string) {
   const job = db.get<Job>("opusJob", key)
   if (!job) return
   // Unpublished chunks are already in the normal R2 garbage queue.
@@ -261,7 +274,7 @@ function encodingInputs(db: DB, v: Version, allowRecovery: boolean) {
   return { inputs, sizes: { ...sizes, source: source.size }, recovery }
 }
 
-function busy(db: DB, v: Version, now: number) {
+export function busy(db: DB, v: Version, now: number) {
   return db.all("jobs").some(j => j.songId === v.songId) ||
     db.get("instrumentalScan", v.songId)?.expires > now ||
     db.get("compactQueue", v.id)?.expires > now
@@ -321,7 +334,9 @@ export function claimOpus(
   })
   // An explicit backfill on the same machine can coexist with a foreground
   // model job. Bound the total number of concurrent encodes per processor.
-  const active = leases.filter((j) => j.worker === worker && j.expires > now)
+  // Lossless repacking uses no models. Keep a foreground slot for newly
+  // published songs even while the operator is migrating old versions.
+  const active = leases.filter((j) => j.worker === worker && j.expires > now && (background || !j.repack))
   if (active.length >= (background ? 2 : 1)) return
   const jobs = new Map(leases.filter((j) => !!j.historical === historical)
     .map((j) => [historical ? j.version : j.songId, j]))
@@ -472,13 +487,10 @@ export async function processOpus(
       high: manifest.high.karaoke.sizes.reduce((a, b) => a + b, 0),
       flac: bytes("instrumental") + bytes("backing"),
     }
-    if (previous) {
-      const expires = Date.now() + 3600000
-      if (valid(previous.generation))
-        db.put("retiringOpus", previous.generation, { version: j.version, files: previous.files, expires })
-      releasePacks(db, previous, expires)
-    }
-    db.put<Packs>("opusFiles", j.version, { generation: manifest.generation, files, karaoke })
+    if (previous) retirePacks(db, j.version, previous)
+    db.put<Packs>("opusFiles", j.version, {
+      generation: manifest.generation, files, karaoke, packed: p.packed === 1 ? 1 : undefined,
+    })
     db.put("opusIndex", j.version, manifest)
     if (!source.opusOnly && !db.get("compactQueue", j.version))
       db.put("compactQueue", j.version, { songId: j.songId, version: j.version, attempts: 0, expires: 0 })

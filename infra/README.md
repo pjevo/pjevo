@@ -132,6 +132,14 @@ A first pending report schedules one separate job per song. The agent calls `POS
 - For libraries that previously stored a reference for every song, check pending coverage and recovery before submitting `{"recording":1,"retire":"unused"}` to `POST /processor/v2/recording/retire`. Each page checks up to eight songs. Pass the returned `after` value in the next request until `done` is true. Investigate unsafe or busy entries separately. Repeating a sweep preserves files that are in use or already scheduled.
 - New reviews need no sweep. The last decision schedules release after one hour. Reopening cancels it. The scheduler rechecks the pending reports and the generation at expiry. Verify the resulting R2 inventory, the source and master checksums, and the remaining pending references.
 
+### Lossless Opus pack migration
+
+Deploy the Worker and player first. Install the matching `workers/opus.py`, `workers/native.py` and `workers/repack.py` in the standalone processor. New encodes use the compact Ogg layout. Existing packs remain playable and require an explicit migration.
+
+Run `nice -n 10 python -B -m workers.repack --limit 1` in the configured processor environment. Verify both qualities, an authorized old range and a new range, then use `nice -n 10 python -B -m workers.repack --jobs 2` to finish. Reruns skip completed generations. Review busy or skipped counts and rerun after competing work finishes. A failed transfer or comparison leaves the published generation intact. Temporary uploads expire automatically.
+
+The processor compares encoded packets and sample timing, then reads each new upload back and verifies the hashes. Historical versions can share a current pack only when the same song's recovery records, retained inputs and both tiers agree. A transaction checks the lease, ownership, active version and generation again. Each version retains its own URL. Superseded URLs retain the usual access checks for one hour, after which the garbage queue can remove the old objects. Output byte savings count only published replacements and exclude temporary storage during this grace period.
+
 ### Hardware acceleration for a background Mac processor
 
 On Apple silicon, keep the LaunchAgent's `ProcessType` set to `Background` and set `PJEVO_ACCELERATOR`, `PJEVO_SINGER_DEVICE` and `PJEVO_WHISPER_DEVICE` to `auto`. This lets the separator and singer models use Core ML and Whisper use Metal, with CPU fallback. The explicit CPU settings in the integration tests are for those tests only.

@@ -6,6 +6,7 @@ import { type Version, version, publishVersion, decision, sharedRequest, summary
 import { settleRequest } from "./wallet.ts"
 import { claimScan, eligibleForDetection, scanInputs } from "./instrumentals.ts"
 import { claimOpus, opusStatus, processOpus, requestOpusRebuild, reuseOpus } from "./opus.ts"
+import { requestRepack, processRepack } from "./repack.ts"
 import { claimCompact, compactRequest, repairInput } from "./compact.ts"
 import { claimRecording, expireRecordings, recordingRequest } from "./recordings.ts"
 
@@ -392,6 +393,7 @@ export class Scheduler {
     }
     if (path.startsWith("compact/")) return compactRequest(db, req, path.slice(8), worker, leaseTime)
     if (path === "opus/rebuild" && req.method === "POST") return requestOpusRebuild(db, req, worker, leaseTime)
+    if (path === "opus/repack" && req.method === "POST") return requestRepack(db, req, worker, leaseTime)
     if (path === "opus/status" && req.method === "GET") return opusStatus(db, req.headers.get("X-Pjevo-Since"))
     if (path === "opus/claim" && req.method === "POST") {
       const p = await body(req, 4096)
@@ -422,8 +424,12 @@ export class Scheduler {
     }
     const [key, attempt, op, file, index, ...extra] = path.split("/")
     check(valid(key) && valid(attempt) && !extra.length, "Unknown job", 404)
-    if (db.get("opusJob", key)?.attempt === attempt)
+    const pack = db.get("opusJob", key)
+    if (pack?.attempt === attempt) {
+      if (pack.repack && op !== "progress" && op !== "fail")
+        return processRepack(db, req, worker, key, attempt, op, file, index)
       return processOpus(db, req, worker, leaseTime, key, attempt, op, file, index)
+    }
     const leased = () => {
       const j = db.get("jobs", key) ?? db.get("instrumentalScan", key)
       check(

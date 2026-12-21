@@ -296,6 +296,7 @@ test("A single-track historical version with an incomplete tier pair recovers in
     ["opusIndex", older, { generation, v: 1, frames: 48000 }],
   )
   const claim = flags => post("opus/claim", { historical: true, ...flags })
+  await post("opus/repack", { repack: 1, version: older }, 409)
   assert.deepEqual(await claim({ opus: 1 }), { idle: true })
   const historical = await claim(capabilities)
   assert.equal(historical.id, older)
@@ -307,4 +308,122 @@ test("A single-track historical version with an incomplete tier pair recovers in
   assert.equal((await status()).ready, 0)
   assert.ok((await state()).garbage.includes("survivor"))
   assert.deepEqual((await state()).queue, [])
+})
+
+const receipt = ({ index, files }) => ({
+  generation: index.generation, frames: index.frames, verified: 1,
+  inputs: { low: files.low.hashes, high: files.high.hashes },
+})
+const repack = (post, target = version, status) => post("opus/repack", { repack: 1, version: target }, status)
+
+test("Verified repack swaps both tiers, preserves old grants, rejects missing proofs and removes only old packs", async t => {
+  const { mf, post, state, details, bucket, range, status } = await fixture(t)
+  const initial = await post("opus/claim", capabilities)
+  await post(base(initial) + "finish", await upload(mf, initial))
+  const old = (await details()).opus.urls
+  const listing = { repack: 1, list: true }
+  assert.equal((await processor(mf, "opus/repack", listing, auth)).status, 401)
+  assert.deepEqual((await post("opus/repack", listing)).versions, [{ version, historical: false }])
+  const job = await repack(post)
+  const path = base(job)
+  const previous = (await state()).packs
+  assert.deepEqual(await repack(post), { skipped: "busy" })
+  const next = id(44), nextVersion = id(45)
+  await state(["song", next, { id: next, status: "ready", duration: 1, version: nextVersion }],
+    ["version", nextVersion, { id: nextVersion, songId: next, files: { original: flac } }])
+  const foreground = await post("claim", capabilities)
+  assert.equal(foreground.id, next)
+  await post(base(foreground) + "fail")
+  const read = (op, k) => mf.dispatchFetch(origin + "/processor/v2/" + path + op + "/" + k, { headers: worker })
+  assert.equal((await read("input", "source")).status, 400)
+  assert.equal((await read("peer", "low")).status, 404)
+  const { files, opus } = await upload(mf, { ...initial, ...job }, 54)
+  const proof = { ...receipt(job.before), files, index: opus, readback: {} }
+  for (const tier of ["low", "high"]) {
+    assert.equal(hash(Buffer.from(await (await read("input", tier)).arrayBuffer())), proof.inputs[tier][0])
+    proof.readback[tier] = [hash(Buffer.from(await (await read("verify", tier)).arrayBuffer()))]
+  }
+  const finish = (changes, code) => post(path + "finish", { ...proof, ...changes }, code)
+  await finish({ frames: 48001 }, 400)
+  await finish({ inputs: {} }, 422)
+  await finish({ readback: { high: proof.readback.high } }, 422)
+  await finish({ share: true }, 400)
+  await finish({ index: { ...opus, low: { ...opus.low, guide: opus.low.original } } }, 400)
+  assert.deepEqual((await details()).opus.urls, old)
+  const saved = await finish({})
+  assert.deepEqual(saved, { saved: 160, shared: false })
+  const active = (await details()).opus.urls
+  assert.notEqual(active.low, old.low)
+  assert.equal((await status()).karaoke.lowBytes, 54)
+  assert.deepEqual(await repack(post), { skipped: "packed" })
+  assert.deepEqual((await post("opus/repack", listing)).versions, [])
+  assert.equal((await range(old.low, id(99))).status, 403)
+  for (const url of [old.low, old.high, active.low, active.high]) {
+    const res = await range(url)
+    assert.equal(res.status, 206)
+    assert.equal(new Uint8Array(await res.arrayBuffer())[4], Object.values(old).includes(url) ? 64 : 54)
+  }
+  const { garbage, packs } = await state()
+  const keys = p => Object.values(p.files).flatMap(f => f.parts.map(c => c.key)).sort()
+  assert.deepEqual(garbage.sort(), keys(previous))
+  const later = Date.now() + 3700000
+  await json(processor(mf, "fixture", [], { ...worker, "X-Alarm-Time": String(later) }))
+  await state(["active", owner, { id: id(6), session: id(5), song: songId, at: later }])
+  for (const key of keys(previous)) assert.equal(await bucket.head(key), null)
+  for (const key of ["source", "kept", ...keys(packs)]) assert.ok(await bucket.head(key))
+  assert.equal((await range(old.low)).status, 404)
+})
+
+test("Only a verified same-song historical pack can share a current generation", async t => {
+  const { mf, post, state, details, rebuild } = await fixture(t)
+  const current = await post("claim", capabilities)
+  await post(base(current) + "finish", { ...await upload(mf, current), packed: 1 })
+  const active = (await details()).opus
+  const prior = id(7)
+  await state(["version", prior, { ...compacted, id: prior }])
+  const original = await rebuild(prior)
+  await post(base(original) + "finish", await upload(mf, original, 72))
+  const job = await repack(post, prior)
+  assert.equal(job.id, prior)
+  const proof = { ...receipt(job.before), share: true, peer: job.peer.index.generation, readback: receipt(job.peer).inputs }
+  const finish = (changes, code) => post(base(job) + "finish", { ...proof, ...changes }, code)
+  await finish({ peer: id(77) }, 400)
+  await finish({ readback: proof.inputs }, 422)
+  await state(["version", prior, { ...compacted, id: prior, protectedAudio: true }])
+  await finish({}, 409)
+  assert.deepEqual((await state()).garbage, [])
+  await state(["version", prior, { ...compacted, id: prior }])
+  assert.deepEqual(await finish({}), { shared: true, saved: 1152 })
+  assert.deepEqual((await state()).owners, [2])
+  assert.deepEqual((await details()).opus, active)
+  const key = (await state()).packs.files.low.parts[0].key
+  const replaced = await rebuild(version)
+  await post(base(replaced) + "finish", await upload(mf, replaced, 92))
+  assert.ok(!(await state()).garbage.includes(key))
+  const last = await rebuild(prior)
+  await post(base(last) + "finish", await upload(mf, last, 80))
+  assert.ok((await state()).garbage.includes(key))
+})
+
+test("Shared chunks, source changes and concurrent edits protect existing audio during repacking", async t => {
+  const { mf, post, state, edit, details } = await fixture(t)
+  const initial = await post("claim", capabilities)
+  await post(base(initial) + "finish", await upload(mf, initial))
+  const { packs } = await state()
+  await state(["source", songId, flac])
+  await repack(post, version, 409)
+  await state(["source", songId, source])
+  const j = await repack(post)
+  await state(["cover", songId, packs.files.low])
+  const { files, opus } = await upload(mf, { ...initial, ...j }, 54)
+  const data = await mf.dispatchFetch(origin + "/processor/v2/" + base(j) + "verify/low", { headers: worker })
+  const digests = [hash(Buffer.from(await data.arrayBuffer()))]
+  const proof = { ...receipt(j.before), files, index: opus, readback: { low: digests, high: digests } }
+  await post(base(j) + "finish", proof, 409)
+  await state(["cover", songId])
+  await edit()
+  await post(base(j) + "finish", proof, 409)
+  assert.deepEqual(await repack(post), { skipped: "shared" })
+  assert.deepEqual((await details()).opus.high, j.before.index.high)
+  assert.ok(!(await state()).garbage.includes(packs.files.low.parts[0].key))
 })

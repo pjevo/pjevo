@@ -21,18 +21,38 @@ try {
       `
 import asyncio,json,sys
 from pathlib import Path
+from mutagen.ogg import OggPage
 import numpy as np
 import soundfile as sf
 from workers import opus,native
 root = Path(sys.argv[1])
-t = np.arange(32 * 44100) * (2 * np.pi / 44100)
+t = np.arange(30 * 44100) * (2 * np.pi / 44100)
 def tone(hz):
     return .08 * np.column_stack((np.sin(t * hz), np.cos(t * hz)))
 parts = dict(lead=tone(900), instrumental=tone(300), harmony=tone(500), doubles=tone(700))
 parts['backing'] = parts['harmony'] + parts['doubles']
 for name, data in parts.items():
     sf.write(root / (name + '.flac'), data, 44100, subtype='PCM_24')
-print(json.dumps(asyncio.run(opus.encode(root, parts, native.codec))))
+manifest = asyncio.run(opus.encode(root, parts, native.codec))
+# Preserve an old pack's single audio page at the end of one stream. New
+# encodes may separate pre-skip and the end granule onto two audio pages.
+for tier in ('low', 'high'):
+    slot = manifest[tier]['doubles']
+    start = slot['offset'] + sum(slot['sizes'][:-1])
+    with (root/tier).open('r+b') as stream:
+        stream.seek(start)
+        head, tags = OggPage(stream), OggPage(stream)
+        pages = [OggPage(stream)]
+        while not pages[-1].last:
+            pages.append(OggPage(stream))
+        assert not stream.read(1)
+        page = pages[-1]
+        page.packets = OggPage.to_packets(pages, strict=True)
+        page.sequence = 2
+        stream.seek(start)
+        slot['sizes'][-1] = stream.write(head.write() + tags.write() + page.write())
+        stream.truncate()
+print(json.dumps(manifest))
 `,
       work,
     ]),
@@ -51,7 +71,7 @@ const song = {
   artist: 'Fixture',
   status: 'ready',
   stage: 'Ready',
-  duration: 32,
+  duration: 30,
   hasStems: true,
   hasLyrics: false,
   cover: null,
@@ -257,6 +277,34 @@ async function run(engine, force, legacy = false) {
     else {
       assert.ok(requests.every((r) => r.tier))
       assert.ok(requests.some((r) => r.slot === 'instrumental' && r.tier === 'low'))
+      await button('Pause').click()
+      broken = false
+      await button('Solo doubled vocals').click()
+      await seek.fill('29.5')
+      const before = requests.length
+      await page.evaluate(() => {
+        const start = AudioBufferSourceNode.prototype.start
+        AudioBufferSourceNode.prototype.start = function (...args) {
+          const b = this.buffer
+          if (b?.numberOfChannels === 2 && b.length > 100) {
+            const left = b.getChannelData(0)
+            let error = 0
+            // The final half second starts at a whole cycle of the 700 Hz tone.
+            for (let i = 100; i < left.length - 100; i++)
+              error += (left[i] - 0.08 * Math.sin((2 * Math.PI * 700 * i) / 48000)) ** 2
+            window.tail = { frames: left.length, error: Math.sqrt(error / left.length) }
+          }
+          return start.apply(this, args)
+        }
+      })
+      await button('Play').click()
+      const tail = await (await page.waitForFunction(() => window.tail)).jsonValue()
+      assert.equal(tail.frames, 24000)
+      assert.ok(tail.error < 0.01, 'single-page tail alignment ' + tail.error)
+      assert.deepEqual(
+        requests.slice(before).map((r) => r.slot),
+        ['doubles'],
+      )
     }
     await verify()
     assert.deepEqual(errors, [])
