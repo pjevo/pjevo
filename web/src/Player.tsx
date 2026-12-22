@@ -572,12 +572,19 @@ class Transport {
   private async replaceMix(opus: OpusPlayback, change: MixChange) {
     const { plan, request } = change
     const { signal } = request
+    const splittingKaraoke = karaokeWithLead(opus.active) && !plan.route && plan.slots[0] === 'lead'
     // Let the old mix refill normally while we prepare the current section
     // and, close to a boundary, its successor. Don't wait for distant audio.
     const ready = new Map<AudioBlock, AudioBlock>()
     for (;;) {
-      const until = this.position() + startSeconds
-      const needed = this.blocks.filter((block) => block.start < until && !ready.has(block))
+      const position = this.position()
+      // Prioritize the section under the finger. Recheck both the playhead
+      // and the measured link after decoding before releasing the old mix.
+      const needed = this.blocks.filter((block) => {
+        const remaining = block.start - position
+        if (remaining >= startSeconds || ready.has(block)) return false
+        return !splittingKaraoke || !opus.stream.canDeferSection(plan.slots, block.start, remaining)
+      })
       if (!needed.length) break
       await Promise.all(
         needed.map(async (block) => {

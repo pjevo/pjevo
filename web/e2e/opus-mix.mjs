@@ -89,14 +89,21 @@ const details = {
   vocalSplit: { backing: '/harmony.flac', doubles: '/doubles.flac' },
 }
 
-async function run(engine, force, legacy = false) {
+async function run(engine, force, { legacy = false, touch = false } = {}) {
   const browser = await engine.launch({ headless: true })
   try {
-    const page = await browser.newPage({ serviceWorkers: 'block', reducedMotion: 'reduce' })
+    const page = await browser.newPage({
+      serviceWorkers: 'block',
+      reducedMotion: 'reduce',
+      ...(touch && { isMobile: true, hasTouch: true, viewport: { width: 390, height: 820 } }),
+    })
     page.setDefaultTimeout(7500)
     const errors = []
     const requests = []
     let broken = false
+    let releaseNext
+    const nextSection = new Promise((resolve) => (releaseNext = resolve))
+    if (touch) await page.addInitScript(() => localStorage.setItem('pjevo.level.0', '55'))
     page.on('pageerror', (e) => errors.push(e.message))
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'mediaSession', { value: undefined })
@@ -142,7 +149,7 @@ async function run(engine, force, legacy = false) {
         return connect.call(this, probe)
       }
     })
-    await page.route('**/*', (route) => {
+    await page.route('**/*', async (route) => {
       const req = route.request()
       const url = new URL(req.url())
       const p = url.pathname
@@ -180,6 +187,7 @@ async function run(engine, force, legacy = false) {
         assert.equal(start, offset)
         assert.equal(end - start, part.sizes[section])
         requests.push({ tier, slot, section, size: end - start })
+        if (touch && section === 1 && slot === 'instrumental') await nextSection
         if (broken && (legacy || tier === 'high')) return route.fulfill({ status: 503 })
       } else requests.push({ slot: p, size: end - start })
       return route.fulfill({
@@ -218,6 +226,34 @@ async function run(engine, force, legacy = false) {
     const verify = await checkDecoder(page, root, force)
     await page.goto(origin + '/sing/first?panel=mixer')
     await button('Play').waitFor()
+    if (touch) {
+      await button('Play').tap()
+      await listen([1, 1, 1, 0.55])
+      assert.deepEqual(new Set(requests.map((r) => r.slot)), new Set(['karaoke', 'lead']))
+      // No hover or keyboard focus. Hold back the following instrumental
+      // section until the current audio has responded to a finger tap.
+      try {
+        await page.locator('#cp-fader-1').tap()
+        await listen([1, 0.5, 1, 0.55])
+        assert.ok(requests.some((r) => r.section === 1 && r.slot === 'instrumental'))
+      } finally {
+        releaseNext()
+      }
+      await page.waitForFunction(() => +document.querySelector('.cp-stage .cp-seek').value > 1.8)
+      await listen([1, 0.5, 1, 0.55])
+      const gain = await page.evaluate(() => window.samples.map((row) => row[0]))
+      const playing = gain.slice(gain.findIndex((v) => v > 0.04) + 1)
+      assert.ok(playing.length > 15 && playing.every((v) => v > 0.035 && v < 0.095))
+      assert.ok(requests.every((r) => r.tier === 'high'))
+      for (const section of [0, 1]) {
+        const parts = requests.filter((r) => r.section === section).map((r) => r.slot).sort()
+        assert.deepEqual(parts, ['doubles', 'harmony', 'instrumental', 'karaoke', 'lead'])
+      }
+      await verify()
+      assert.deepEqual(errors, [])
+      console.log(engine.name(), 'passed cold touch change and uninterrupted refill')
+      return
+    }
     assert.equal(requests.length, 1)
     assert.equal(requests[0].slot, 'karaoke')
     assert.ok(requests[0].size < 30000)
@@ -395,4 +431,6 @@ for (const engine of [chromium, webkit, firefox]) {
 }
 await run(chromium, 'first')
 await run(chromium, 'tv')
-await run(chromium, false, true)
+await run(chromium, false, { legacy: true })
+await run(chromium, false, { touch: true })
+await run(webkit, true, { touch: true })

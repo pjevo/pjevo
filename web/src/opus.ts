@@ -134,6 +134,20 @@ export class OpusStream {
     }
   }
 
+  // A fader change may leave the following section to the regular refill
+  // only with ample time to fetch and decode it, even at the high bitrate.
+  canDeferSection(slots: (Slot | undefined)[], start: number, remaining: number) {
+    if (remaining < 0.5 || !this.secondsPerByte) return false
+    const i = section(Math.round(start * rate))
+    const cached = this.cache.get(i)
+    let bytes = 0
+    for (const slot of slots) {
+      if (!slot || cached?.[slot]) continue
+      bytes += this.packs.high.range(slot, i).size
+    }
+    return remaining > 2 * this.secondsPerByte * bytes
+  }
+
   private quality(slots: Slot[], needed: SectionRequest[], deadline: number): Tier {
     // Keep both sides of a reviewer comparison at the same quality.
     if (this.ticket instanceof Headers) return 'high'

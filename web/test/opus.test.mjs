@@ -163,6 +163,23 @@ test('chooses low when it fits the 5 MB target', async (t) => {
 
 const mixTracks = ['instrumental', 'backing', 'lead', 'karaoke', 'guide', 'original']
 
+test('a cold fader change leaves the next section to refill only with enough headroom', async (t) => {
+  const { stream, read, network } = fixture(t, { tracks: mixTracks })
+  const parts = ['lead', 'backing', 'instrumental', undefined]
+  const defer = (remaining) => stream.canDeferSection(parts, 1.5, remaining)
+  assert.equal(defer(1), false, 'unknown throughput')
+  network.delay = 100
+  await read(0, 1.5, ['lead', 'karaoke'])
+  assert.equal(defer(1), true)
+  assert.equal(defer(0.55), false, 'insufficient time for three uncached parts')
+  await read(1.5, 5.5, ['lead', 'karaoke'])
+  assert.equal(defer(0.55), true, 'the next Lead section is already decoded')
+  assert.equal(defer(0.4), false, 'keep both sections ready near a boundary')
+  network.delay = 450
+  await read(0, 1.5, ['backing', 'instrumental'])
+  assert.equal(defer(1), false, 'the first section revealed a slowdown')
+})
+
 test('a saved custom lead starts with two ranges, reuses both and seeks only the requested section', async (t) => {
   const { manifest, ctx, controller, calls } = fixture(t, { tracks: mixTracks })
   const player = new OpusPlayback(manifest, Array(3).fill(undefined), 'grant', ctx, [45, 100, 100], null)
