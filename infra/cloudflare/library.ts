@@ -1,4 +1,5 @@
 import { clearMusic, withMusic } from "./musicbrainz.ts"
+import { languageFromNote, lyricLanguage } from "../../web/src/lyricLanguage.ts"
 import { type Doc, type Actor, DB, admin, check, id, valid, lines, ok, text, song } from "./state.ts"
 import type { Parties } from "./party.ts"
 import { allowsPlayback, settle, reserveRequest, settleRequest, reward } from "./wallet.ts"
@@ -287,7 +288,11 @@ export async function suggestions(db: DB, a: Actor, catalog: Catalog, q: URLSear
         b.createdAt - a.createdAt,
     )
     .map((s) => ({ ...summary(s), source: counts.has(s.id) ? "local" : "library", count: counts.get(s.id) }))
-  const remote = seed ? await catalog.search("", false, seed).catch(() => []) : []
+  let catalogUnavailable = false
+  const remote = seed ? await catalog.search("", false, seed).catch(() => {
+    catalogUnavailable = true
+    return []
+  }) : []
   const all = [
     ...local.filter((s) => s.count),
     ...remote.map((s) => {
@@ -307,6 +312,7 @@ export async function suggestions(db: DB, a: Actor, catalog: Catalog, q: URLSear
   const start = Math.max(0, Number(q.get("cursor")) || 0),
     limit = Math.min(50, Math.max(1, Number(q.get("limit")) || 8))
   return ok({
+    catalogUnavailable: catalogUnavailable || undefined,
     items: items.slice(start, start + limit),
     nextCursor: items.length > start + limit ? String(start + limit) : null,
   })
@@ -569,6 +575,34 @@ export function visibleRepairs(db: DB, a: Actor, songId?: string) {
   }
   return [...latest.values()]
 }
+function enqueueRepair(db: DB, r: Doc) {
+  db.put("repair", r.id, r)
+  if (!db.get("jobs", r.id))
+    db.put("jobs", r.id, {
+      id: r.id, songId: r.songId, repair: true, createdAt: Date.now(),
+      phase: "prepare", readyAt: 0, attempts: 0,
+    })
+}
+
+// An operator can replay one unresolved pre-picker report. Never accept a
+// replacement language, song or text from the caller, or create a new vote.
+export function retryLanguage(db: DB, job: string) {
+  const r = db.get("repair", job)
+  check(r && r.status === "unchanged" && !r.targetLanguage && !r.fixed &&
+    r.reasons.length === 1 && r.reasons[0] === "wrong_words", "Repair unavailable", 409)
+  const targetLanguage = languageFromNote(r.note)
+  const s = song(db, r.songId)
+  const current = version(db, s)
+  check(targetLanguage && current.id === r.original && current.lyricsDraft && !current.lyricsEdited &&
+    !db.all("jobs").some(j => j.songId === s.id) &&
+    db.all("reports").some(i => i.job === job && i.songId === s.id && i.status === "pending" &&
+      i.reason === "wrong_words" && i.note === r.note), "Report unavailable", 409)
+  enqueueRepair(db, {
+    ...r, targetLanguage, status: "queued", stage: "Queued", summary: "", progress: 0,
+    completedAt: undefined, repairStep: undefined, stepProgress: undefined, retry: undefined,
+  })
+}
+
 export function feedback(db: DB, a: Actor, s: Doc, method: string, action: string, p: Doc) {
   const personal = a.user.id + ":" + s.id
   const latest = () =>
@@ -604,6 +638,7 @@ export function feedback(db: DB, a: Actor, s: Doc, method: string, action: strin
               "late",
               "drift",
               "wrong_words",
+              "wrong_language",
               "missing_lyrics",
               "wrong_part",
               "lead_bleed",
@@ -621,9 +656,14 @@ export function feedback(db: DB, a: Actor, s: Doc, method: string, action: strin
       )
       const now = Date.now(),
         note = text(p.note, 600)
+      const explicit = reasons.includes("wrong_language")
+      check(explicit ? lyricLanguage(p.targetLanguage) : p.targetLanguage === undefined)
+      const targetLanguage = explicit ? p.targetLanguage :
+        reasons.some(reason => ["wrong_words", "missing_lyrics", "other"].includes(reason))
+          ? languageFromNote(note) : undefined
       const old = latest()
       const r: Doc =
-        old?.status === "queued" && old.original === s.version
+        old?.status === "queued" && old.original === s.version && old.targetLanguage === targetLanguage
           ? old
           : {
               id: id(),
@@ -635,6 +675,7 @@ export function feedback(db: DB, a: Actor, s: Doc, method: string, action: strin
               progress: 0,
               summary: "",
               reasons: [],
+              targetLanguage,
               partPositions: [],
               position,
               note,
@@ -642,8 +683,14 @@ export function feedback(db: DB, a: Actor, s: Doc, method: string, action: strin
               previewLyrics: false,
             }
       let added = false
-      for (const reason of reasons) {
-        const fingerprint = [s.id, s.version, reason, Math.floor((position ?? 0) / 10)].join(":")
+      // Collapse overlapping lyric reasons into a single language report.
+      // Keep any separately marked mix, part or timing issue.
+      const submitted = explicit ? reasons.filter(reason => !["wrong_words", "missing_lyrics"].includes(reason)) : reasons
+      for (const reason of submitted) {
+        const language = (explicit ? reason === "wrong_language" : ["wrong_words", "missing_lyrics", "other"].includes(reason))
+          ? targetLanguage : undefined
+        const fingerprint = language ? [s.id, s.version, "wrong_language", language].join(":")
+          : [s.id, s.version, reason, Math.floor((position ?? 0) / 10)].join(":")
         const prior = db.all("reports").filter((i) => i.fingerprint === fingerprint)
         if (prior.some((i) => i.status === "approved" || (i.user === a.user.id && i.status === "pending")))
           continue
@@ -654,8 +701,9 @@ export function feedback(db: DB, a: Actor, s: Doc, method: string, action: strin
           songId: s.id,
           title: s.title,
           reason,
+          targetLanguage: language,
           note,
-          position,
+          position: reason === "wrong_language" ? null : position,
           job: r.id,
           fingerprint,
           at: now,
@@ -666,18 +714,9 @@ export function feedback(db: DB, a: Actor, s: Doc, method: string, action: strin
         added = true
       }
       if (added) {
+        if (explicit && !r.reasons.includes("wrong_language")) delete r.targetLanguage
         enqueueRecording(db, s.id, s.version)
-        db.put("repair", r.id, r)
-        if (!db.get("jobs", r.id))
-          db.put("jobs", r.id, {
-            id: r.id,
-            songId: s.id,
-            repair: true,
-            createdAt: now,
-            phase: "prepare",
-            readyAt: 0,
-            attempts: 0,
-          })
+        enqueueRepair(db, r)
       }
     }
   } else check(method === "GET")

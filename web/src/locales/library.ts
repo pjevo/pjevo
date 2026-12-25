@@ -33,6 +33,8 @@ export default {
   'After {title}': 'Nakon pjesme „{title}”',
   'Refresh suggestions after {title}': 'Osvježi prijedloge nakon pjesme „{title}”',
   'Refresh suggestions': 'Osvježi prijedloge',
+  'Online suggestions are unavailable. Showing library songs only.':
+    'Mrežni prijedlozi nisu dostupni. Prikazane su samo pjesme iz zbirke.',
   Refresh: 'Osvježi',
   'Couldn’t load new suggestions. Try again.':
     'Učitavanje novih prijedloga nije uspjelo. Pokušaj ponovno.',

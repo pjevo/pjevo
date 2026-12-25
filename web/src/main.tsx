@@ -1404,7 +1404,8 @@ function App({layout}: {layout?: LibraryLayout}) {
           {!searchLibrary && (
             <>
               <h2 className="sectionTitle">
-                {videoSearch ? t('Video audio') : t('Music catalog')}
+                {videoSearch || (results.length > 0 && results.every(r => r.catalogSource === 'video'))
+                  ? t('Video audio') : t('Music catalog')}
               </h2>
               {resultsList(searchOrder(results, route.order, ready))}
             </>

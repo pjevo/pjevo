@@ -18,6 +18,7 @@ import {
 } from './reviewAudio'
 import { DeviceAudio } from './DeviceAudio'
 import { reasonLabels, repairTitles } from './Feedback'
+import { lyricLanguages } from './lyricLanguage.ts'
 import { partColor } from './lyricParts'
 import type { Details } from './types'
 
@@ -25,6 +26,7 @@ export type Issue = {
   id: string
   title: string
   reason: string
+  targetLanguage?: keyof typeof lyricLanguages
   position: number | null
   note: string
   status: string
@@ -439,7 +441,9 @@ export function ReviewReports({
         <article className="ac-issue" key={i.id}>
           <strong>{i.title || t('Song unavailable')}</strong>
           <small>
-            {reasonLabels[i.reason] ? t(reasonLabels[i.reason]) : i.reason} · {timeLabel(i.position ?? 0)}
+            {reasonLabels[i.reason] ? t(reasonLabels[i.reason]) : i.reason}
+            {i.targetLanguage && ' · ' + lyricLanguages[i.targetLanguage]}
+            {i.position != null && ' · ' + timeLabel(i.position)}
           </small>
           {i.note && <p>{i.note}</p>}
           {player?.issue.id === i.id ? (

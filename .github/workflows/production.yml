@@ -46,6 +46,7 @@ jobs:
         env:
           PJEVO_PROVIDER_SERVICES: ${{ secrets.PROVIDER_SERVICES }}
           PJEVO_MUSICBRAINZ: ${{ vars.PJEVO_MUSICBRAINZ }}
+          PJEVO_SEARCH_PROCESSOR: mac
           PJEVO_REVIEWER_ID: ${{ secrets.PJEVO_REVIEWER_ID }}
           PJEVO_PUBLIC_ORIGIN: https://pjevo.com
         run: |

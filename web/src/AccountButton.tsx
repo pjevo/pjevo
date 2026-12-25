@@ -28,6 +28,7 @@ import { ReviewReports, type Issue, timeLabel } from './ReviewReports'
 import { preparing } from './reviewAudio'
 import { api } from './api'
 import { reasonLabels } from './Feedback'
+import { lyricLanguages } from './lyricLanguage.ts'
 import { getLanguage, t, tIfKnown } from './i18n.ts'
 import './account.css'
 
@@ -564,6 +565,7 @@ function Settings({ me, close }: { me: Account; close: () => void }) {
                   {reasonLabels[i.reason]
                     ? t(reasonLabels[i.reason])
                     : i.reason.replaceAll('_', ' ')}{' '}
+                  {i.targetLanguage && ' · ' + lyricLanguages[i.targetLanguage]}
                   {i.position != null ? ' · ' + timeLabel(i.position) : ''} ·{' '}
                   {i.status === 'approved' ? t('+2 earned') : tIfKnown(i.status)}
                 </small>

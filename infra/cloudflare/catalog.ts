@@ -1,5 +1,6 @@
 import { DB, type Doc, bounded, check, lines, Problem, text } from "./state.ts"
 import { provider, relay } from "./relay.ts"
+import { ProcessorSearch } from "./processorSearch.ts"
 import { store, MAX } from "./objects.ts"
 
 type Plugin = {
@@ -98,8 +99,10 @@ export class Catalog {
   private images = new Results<{ type: string; bytes: Uint8Array<ArrayBuffer> }>(
     6 * 1024 ** 2, (value) => value.bytes.byteLength,
   )
-  constructor(public db: DB) {
+  readonly processor: ProcessorSearch
+  constructor(public db: DB, ctx: DurableObjectState) {
     this.config = provider(db.env)
+    this.processor = new ProcessorSearch(ctx)
   }
   async plugins(): Promise<Plugin[]> {
     if (this.cache && this.cache.until > Date.now()) return this.cache.list
@@ -234,6 +237,7 @@ export class Catalog {
   }
   private async send(p: Plugin, op: string, args: Doc) {
     const url = "http://provider.internal/" + (p.id ? p.id + "/" : "") + "v1/" + op
+    const started = Date.now()
     const res = await relay(
       this.db.env,
       new Request(url, {
@@ -243,6 +247,14 @@ export class Catalog {
         body: JSON.stringify({ ...args, protocolVersion: 1 }),
       }),
     )
+    if (op === "search" || op === "suggestions" || op === "lyrics") {
+      // Service bindings are private. Never log queries, identifiers, upstream
+      // messages, or a provider-controlled string without checking it first.
+      const code = res.headers.get("X-Pjevo-Catalog-Outcome") ?? ""
+      const outcome = /^(partial|(timeout|network|server)-(retry|video|failed))$/.test(code)
+        ? code : res.ok ? "ok" : "error"
+      console.info({ event: "catalog", op, outcome, status: res.status, elapsedMs: Date.now() - started })
+    }
     if ([429, 503].includes(res.status)) throw this.cooldown(p.id, op, res.headers.get("Retry-After"))
     check(res.ok, "Catalog failed", 502)
     return res
@@ -273,6 +285,8 @@ export class Catalog {
       : await this.eligible(q === "__pjevo_global_top__" ? "charts" : op, {
           catalogSource: video ? "video" : "music",
         })
+    if (!plugins.length && !link && this.config.plugins.some(p => p.enabled) && !(await this.plugins()).length)
+      throw new Problem(502, "Catalog unavailable")
     const batches = await Promise.allSettled(
       plugins.map(async (p) => {
         const args = seed
@@ -286,6 +300,28 @@ export class Catalog {
             : { q, surface: video ? "video" : "music" }
         this.checkCooldown(p, op)
         const load = async () => {
+          if (op === "search" && p.audioDelivery === "processor") {
+            const started = Date.now()
+            const lookup = this.processor.lookup(p.id, q, video)
+            if (lookup) {
+              const reply = await lookup
+              const log = (status: number) => console.info({
+                event: "catalog", op, via: "processor", status, elapsedMs: Date.now() - started,
+              })
+              if (Number.isSafeInteger(reply?.retryAfter)) {
+                log(429)
+                throw this.cooldown(p.id, op, reply!.retryAfter)
+              }
+              if (Array.isArray(reply?.items) && reply.items.length <= 18) {
+                try {
+                  const rows = (reply.items as Doc[]).map(r => this.row(p, r, video))
+                  log(200)
+                  return rows
+                } catch { /* Invalid metadata falls back to the service. */ }
+              }
+              log(reply ? 502 : 504)
+            }
+          }
           const data = await json(await this.send(p, op, args))
           check(Array.isArray(data) && (!link || data.length === 1))
           return data.slice(0, 150).map((r) => this.row(p, r, video))

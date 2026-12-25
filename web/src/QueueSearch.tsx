@@ -38,7 +38,7 @@ export default function QueueSearch({
   const links = supportsCatalog('resolve')
   const valid = !link || acceptsLink(term)
   const videoSearch = !supportsCatalog('search', 'music') && supportsCatalog('search', 'video')
-  const video = link ? results[0]?.catalogSource === 'video' : videoSearch
+  const video = videoSearch || (!!results.length && results.every(r => r.catalogSource === 'video'))
   const local = offline || localOnly
   // Keep the result order stable as requests become library items.
   const [initial, setInitial] = useState(() => new Set(library.map((s) => s.id)))

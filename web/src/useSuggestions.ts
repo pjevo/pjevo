@@ -15,7 +15,7 @@ export type Suggestion = Popularity & {
   count?: number
 }
 type Batch = { query: string; title: string }
-type Page = { items: Suggestion[]; nextCursor?: string | null }
+type Page = { items: Suggestion[]; nextCursor?: string | null; catalogUnavailable?: boolean }
 type Feed = Page & { batch: Batch }
 type Load = { batch: Batch; previous?: Feed; exclude?: string }
 
@@ -57,10 +57,11 @@ function appendPage({ batch, previous }: Load, page: Page): Feed {
   } else if (nextCursor === previous?.nextCursor) {
     nextCursor = null
   }
-  return { batch, items, nextCursor }
+  return { batch, items, nextCursor, catalogUnavailable: page.catalogUnavailable }
 }
 
-// Both queue tabs share this feed. Only an explicit refresh changes its seed.
+// Both queue tabs share a stable feed while the singer adds songs. A degraded
+// feed gets a new first page on a changed seed instead of paging stale results.
 export function useSuggestions(
   query: string,
   title: string | undefined,
@@ -83,7 +84,9 @@ export function useSuggestions(
     setLoad({ batch: results.batch, previous: results, exclude })
   }
   useEffect(() => {
-    if (!load && !results && !error && title != null) setLoad({ batch: { query, title } })
+    if (load || error || title == null) return
+    if (!results || (results.catalogUnavailable && results.batch.query !== query))
+      setLoad({ batch: { query, title } })
   }, [load, results, error, query, title])
 
   useEffect(() => {
@@ -93,10 +96,17 @@ export function useSuggestions(
     const timer = setTimeout(
       async () => {
         try {
-          const page = await api<Page>(pageQuery(load), { signal })
+          let page = await api<Page>(pageQuery(load), { signal })
+          let previous = load.previous
+          // Local-only and combined lists have different offsets. Never append
+          // a page from the other ordering, even if the outage is brief.
+          if (previous && !!previous.catalogUnavailable !== !!page.catalogUnavailable) {
+            previous = undefined
+            page = await api<Page>(pageQuery({ batch: load.batch }), { signal })
+          }
           if (!signal.aborted) {
             rememberPopularity(page.items)
-            setResults(appendPage(load, page))
+            setResults(appendPage({ ...load, previous }, page))
           }
         } catch (e) {
           if (!signal.aborted) {

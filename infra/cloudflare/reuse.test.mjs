@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
-import { origin, preview, json } from "./runtime.mjs"
+import { origin, preview, json, processorEnv, worker } from "./runtime.mjs"
 
 async function guest(mf) {
   const headers = { Origin: origin, "Content-Type": "application/json" }
@@ -39,6 +39,56 @@ test("Account sync returns only current preferences, playlists and balance for t
   await a.send("account/sync", undefined, 401)
 })
 
+test("Only opted-in text searches go to the selected processor and respect cooldowns", async (t) => {
+  const calls = [], dispatched = []
+  const mf = await preview(t, undefined, undefined, {
+    ...processorEnv, PJEVO_SEARCH_PROCESSOR: "mac",
+    PJEVO_PROVIDER_SERVICES: JSON.stringify({ studio: { worker: "music-service" } }),
+    PJEVO_PROVIDER_TOKENS_JSON: JSON.stringify({ studio: "z".repeat(40) }),
+  }, undefined, {
+    CATALOG_0: async req => {
+      if (req.url.endsWith("/manifest")) return Response.json({
+        protocolVersion: 1, transport: "private-post", id: "studio", name: "Studio",
+        capabilities: ["search", "resolve", "charts"], domains: ["music.example.org"], audioDelivery: "processor",
+      })
+      const { q, url } = await req.json()
+      calls.push(q ?? url)
+      return Response.json([{ externalId: "regular", title: "Service" }])
+    },
+  })
+  const a = await guest(mf)
+  const path = "search?q="
+  assert.equal((await a.send(path + "offline"))[0].title, "Service")
+  const res = await mf.dispatchFetch(origin + "/processor/v2/events", {
+    headers: { ...worker, Upgrade: "websocket", "X-Pjevo-Search": "studio" },
+  })
+  const ws = res.webSocket
+  ws.accept()
+  t.after(() => ws.close())
+  ws.addEventListener("message", ev => {
+    if (ev.data === "work") return
+    const frame = JSON.parse(ev.data)
+    assert.deepEqual(Object.keys(frame).sort(), ["id", "provider", "q", "surface"])
+    const { id, provider, surface, q } = frame
+    assert.equal(provider, "studio")
+    dispatched.push(q)
+    const reply = q === "busy" ? { retryAfter: 30 } : q === "bad" ? { items: [{}] } :
+      { items: [{ externalId: "ok", title: surface, secret: "discard" }] }
+    ws.send(JSON.stringify({ id, ...reply }))
+  })
+  const [hit] = await a.send(path + "live")
+  assert.equal(hit.externalId, "studio~ok")
+  assert.equal(hit.title, "music")
+  assert.equal(hit.secret, undefined)
+  assert.deepEqual(await a.send(path + "live"), [hit])
+  assert.equal((await a.send(path + "live&source=video"))[0].catalogSource, "video")
+  for (const q of ["bad", "__pjevo_global_top__", "https://music.example.org/private"])
+    assert.equal((await a.send(path + q))[0].title, "Service")
+  for (const q of ["busy", "blocked"]) await a.send(path + q, undefined, 429)
+  assert.deepEqual(dispatched, ["live", "live", "bad", "busy"])
+  assert.deepEqual(calls, ["offline", "bad", "__pjevo_global_top__", "https://music.example.org/private"])
+})
+
 test("Catalog shares validated provider results only, with expiry, cooldown and per-viewer suggestions", async (t) => {
   const calls = []
   const services = {
@@ -57,6 +107,9 @@ test("Catalog shares validated provider results only, with expiry, cooldown and 
         })
       const args = await req.json()
       calls.push([op, args.q ?? args.externalId])
+      if (op === "suggestions" && args.externalId === "next" &&
+        calls.filter(([action, key]) => action === op && key === "next").length === 1)
+        return new Response(null, { status: 502, headers: { "X-Pjevo-Catalog-Outcome": "private text" } })
       if (args.q === "limited") return new Response(null, { status: 429, headers: { "Retry-After": "5" } })
       if (args.q === "invalid") return Response.json([{ title: "No ID" }])
       if (op === "artwork") {
@@ -97,6 +150,10 @@ test("Catalog shares validated provider results only, with expiry, cooldown and 
   assert.equal((await b.send(suggestions)).items[0].id, undefined)
   assert.deepEqual((await b.send(suggestions + "&exclude=studio~next")).items, [])
   assert.equal(hits("suggestions", "seed"), 1)
+  const retry = "suggestions?after=" + next.id
+  assert.equal((await a.send(retry)).catalogUnavailable, true)
+  assert.equal((await a.send(retry)).catalogUnavailable, undefined)
+  assert.equal(hits("suggestions", "next"), 2)
 
   for (let i = 0; i < 2; i++) {
     await a.send("search?q=invalid", undefined, 400)

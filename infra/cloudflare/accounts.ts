@@ -359,10 +359,11 @@ export async function account(db: DB, req: Request, a: Actor, path: string, p: D
     .all("reports")
     .sort((x, y) => y.at - x.at)
     .map((r) => ({ ...r, repair: db.get("repair", r.job)?.status ?? null }))
-  const show = ({ id, title, reason, position, note, status, repair }: Doc) => ({
+  const show = ({ id, title, reason, targetLanguage, position, note, status, repair }: Doc) => ({
     id,
     title,
     reason,
+    targetLanguage,
     position,
     note,
     status,

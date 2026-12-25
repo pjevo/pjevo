@@ -40,13 +40,15 @@ export class Library extends DurableObject<Env> {
     const jobs = this.api.scheduler.alarm()
     await Promise.all([jobs, this.api.music.alarm()])
   }
-  webSocketMessage(socket: WebSocket) {
-    socket.close(1008, "Receive only")
+  webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
+    if (!this.api.catalog.processor.reply(socket, message)) socket.close(1008, "Unexpected response")
   }
   webSocketClose(socket: WebSocket, code: number) {
+    this.api.catalog.processor.disconnect(socket)
     socket.close(code === 1000 ? 1000 : 1001)
   }
   webSocketError(socket: WebSocket) {
+    this.api.catalog.processor.disconnect(socket)
     socket.close(1011)
   }
 }

@@ -130,6 +130,8 @@ async function run(browser, engine, width, height, embedded, tab) {
         if (generation === 1) return reply(result('local', 10, 8, cursor))
         if (generation === 2) return reply(result('catalog', 201, 8, 'stale'))
         if (generation === 3) return reply(result('library', 40, 8, 'expired'))
+        if (generation === 5) return reply({ ...result('library', 30, 4), catalogUnavailable: true })
+        if (generation === 6) return reply(result('catalog', 201, 4))
         return sparse
           ? reply(result('library', 30, 1, 'tiny'))
           : reply(result('library', 30, 4))
@@ -337,6 +339,14 @@ async function run(browser, engine, width, height, embedded, tab) {
       assert.ok(!(await button('Load more suggestions').isVisible()))
     }
     assert.equal(calls.length, sparse ? 10 : 9)
+    phase = 'catalog unavailable'
+    await refresh.click()
+    const notice = page.getByText('Online suggestions are unavailable. Showing library songs only.')
+    await notice.waitFor()
+    assert.equal(await rows.count(), 4)
+    await refresh.click()
+    await item(201).waitFor()
+    assert.ok(!(await notice.isVisible()))
     assert.deepEqual(errors, [])
     assert.deepEqual(unexpected, [])
     assert.equal(writes.filter((p) => p === '/api/requests').length, 1)

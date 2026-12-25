@@ -33,6 +33,39 @@ def fixture():
 
 
 class Repairs(unittest.TestCase):
+    def test_language_override_replaces_the_whole_draft_without_wrong_hints(self):
+        song, obs = fixture()
+        song["lyricsDraft"] = True
+        fresh = [line(i) for i in range(15)]
+        with (
+            TemporaryDirectory() as folder,
+            patch("repair.inspect_vocals", return_value=(fresh, obs, "Speech")) as speech,
+            patch("repair.for_repair") as catalog,
+            patch("repair.review_words") as review,
+        ):
+            body = dict(song=song, reasons=["wrong_language"], targetLanguage="hr",
+                        folder=folder, output=folder, position=27.26,
+                        lyricContext={"context": "stale", "credit": "old"})
+            result = repair(body)
+            self.assertEqual(result["lyrics"], fresh)
+            self.assertEqual(result["transcribedLanguage"], "hr")
+            speech.assert_called_once_with(song, Path(folder), "", None, target_language="hr")
+            catalog.assert_not_called()
+            review.assert_not_called()
+            desktop = {**body, "reasons": ["wrong_words"], "note": "[language=hr]"}
+            del desktop["targetLanguage"]
+            self.assertEqual(repair(desktop)["lyrics"], fresh)
+            speech.return_value = ([line(1)], obs, "Speech")
+            self.assertNotIn("lyrics", repair(body))
+            for draft, edited in [(False, False), (True, True)]:
+                speech.reset_mock()
+                song.update(lyricsDraft=draft, lyricsEdited=edited)
+                self.assertNotIn("lyrics", repair(body))
+                self.assertNotIn("lyrics", repair({**body, "reasons": ["wrong_language", "early"]}))
+                speech.assert_not_called()
+            with self.assertRaises(ValueError):
+                repair({**body, "targetLanguage": "invalid"})
+
     def test_instrumental_needs_explicit_lyric_feedback(self):
         with TemporaryDirectory() as folder, patch("repair.inspect_vocals") as speech:
             body = dict(song=dict(instrumental=True, lyrics=[], duration=30),

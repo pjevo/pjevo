@@ -105,7 +105,7 @@ async function run(engine, discovery) {
           audio++
           return r.fulfill({ contentType: 'audio/wav', body: clip })
         }
-        if (p === '/api/health') return reply({ offline: true })
+        if (p === '/api/health') return reply({ offline: true, languageReports: discovery })
         if (p === '/api/suggestions') return reply({ items: [], source: 'library' })
         if (p === '/api/repairs') return reply(job ? [job] : [])
         if (p === feedback) return status()
@@ -172,8 +172,8 @@ async function run(engine, discovery) {
     const opened = await time()
     const requests = audio
     const options = page.locator('.fb-options button')
-    assert.equal(await options.count(), 10)
-    assert.equal(await options.locator('svg').count(), 10)
+    assert.equal(await options.count(), 11)
+    assert.equal(await options.locator('svg').count(), 11)
     assert.ok(
       await options.evaluateAll((els) => els.every((el) => el.scrollWidth === el.clientWidth)),
     )
@@ -274,6 +274,18 @@ async function run(engine, discovery) {
     await submit.click()
     await page.getByRole('dialog', { name: 'Song details' }).waitFor({ state: 'hidden' })
     assert.equal(votes[2].position, 104)
+    await page.goto(origin + '/sing/group')
+    await open.click()
+    await button('Wrong language').click()
+    assert.ok(await submit.isDisabled())
+    assert.equal(await stamp.count(), 0)
+    await page.getByRole('combobox', { name: /Language of the recording/ }).selectOption('hr')
+    await submit.click()
+    await page.getByText('Report sent', { exact: true }).waitFor()
+    assert.deepEqual(votes[3].reasons, [discovery ? 'wrong_language' : 'wrong_words'])
+    assert.equal(votes[3].position, undefined)
+    assert.equal(votes[3].targetLanguage, discovery ? 'hr' : undefined)
+    assert.equal(votes[3].note, discovery ? '' : '[language=hr]')
     assert.deepEqual(errors, [])
     console.log(
       engine.name(),

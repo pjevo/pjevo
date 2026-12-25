@@ -168,6 +168,33 @@ Only install trusted commands. They run as the processor user with a temporary w
 
 Processors advertise installed IDs on claim. A matching processor downloads and decodes once, uploads the verified source to private R2 under its lease, then processes the local copy. Subsequent attempts can use the stored source on any processor. A missing processor leaves the job queued. The `denied` and `unavailable` errors release the hold without substituting a different recording. The `rate_limited` error defers acquisition for the provider. Other failures use the normal retry budget. Existing upload, repair and service-streamed jobs need no helper.
 
+### Text searches on a paired processor
+
+The hosted build selects a trusted processor ID with `PJEVO_SEARCH_PROCESSOR`.
+On that machine, `~/.config/pjevo/search.json` or `PJEVO_SEARCH_CONFIG`
+uses the owner-only file and fixed argument format above. Install a separate
+metadata command per provider. The processor advertises up to nine IDs on
+its existing outbound connection. Only registered processor-delivered catalogs
+can use it. It receives the query and surface without any account information.
+Links, suggestions and chart requests stay on the service.
+
+The command reads one JSON line with `protocolVersion` 1, `q` and `surface`.
+Return one JSON line up to 64 KiB with `items` (up to 18 recording objects)
+or `retryAfter` in seconds. Up to four commands run concurrently with a 4.5 second
+deadline. The service handles disconnected processors, invalid replies and
+timeouts. Rate limits pause both paths. Diagnostics omit queries and results.
+
+### Wrong-language reports
+
+Install the matching `workers/native.py`, `workers/acquisition.py` and
+`tools/repair.py` together. Only agents advertising `languageRepair: 1` claim
+language corrections. These re-transcribe the stored vocals in the requested
+language and keep the result marked as a draft. Verified and edited words
+are protected. To retry an unchanged legacy word report once, an authenticated
+processor may POST only its `job` ID to `/processor/v2/repair/retry-language`.
+The original report must still be pending against the current draft and
+explicitly name the intended language. The retry leaves review and credits alone.
+
 ## Storage and recovery
 
 - Source audio is limited to 150 MiB and recordings to 20 minutes. Browser uploads and agent outputs use checksummed chunks up to 8 MiB each. Catalog sources stream directly to R2. Private object names are opaque under `audio/`. The database tracks pending chunks for cleanup after a day. Active files are removed from that cleanup set during publication.

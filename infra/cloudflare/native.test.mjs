@@ -1286,6 +1286,47 @@ async function completeTrack(mf, client, title, result, lyrics, outputs) {
   return client.send("songs/" + song.id)
 }
 
+test("Language correction respects capability, original version, deduplication and protected text", async t => {
+  const mf = await preview(t, undefined, undefined, env)
+  const a = await browser(mf)
+  await register(a)
+  const original = [{ start: 1, end: 3, text: "Draft" }]
+  const s = await completeTrack(mf, a, "Example", { lyrics: original })
+  const path = "songs/" + s.id + "/feedback"
+  const report = { rating: "bad", reasons: ["wrong_language"], position: 11 }
+  for (const targetLanguage of [undefined, "auto", "constructor", ["hr"]])
+    await a.send(path, { ...report, targetLanguage }, 400)
+  const first = await a.send(path, { ...report, reasons: ["wrong_words", "wrong_language"], targetLanguage: "hr" })
+  const duplicate = await a.send(path, { ...report, position: 18, targetLanguage: "hr" })
+  assert.equal(duplicate.job.id, first.job.id)
+  await delay(120)
+  assert.ok((await json(processor(mf, "claim"))).idle)
+  const job = await claim(mf, { languageRepair: 1 })
+  assert.deepEqual(job.repair.reasons, ["wrong_language"])
+  assert.equal(job.repair.targetLanguage, "hr")
+  assert.equal(job.sheet, undefined)
+  const finish = opusBase(job) + "finish"
+  const lyrics = [{ start: 1, end: 4, text: "Primjer" }]
+  await json(processor(mf, finish, { lyrics, transcribedLanguage: "en" }), 400)
+  await json(processor(mf, finish, { lyrics, transcribedLanguage: "hr", catalogVerified: true }), 400)
+  await json(processor(mf, finish, { lyrics, transcribedLanguage: "hr" }))
+  const updated = await a.send("songs/" + s.id)
+  assert.equal(updated.lyricsDraft, true)
+  assert.equal(updated.lyrics[0].text, "Primjer")
+  const b = await browser(mf)
+  assert.equal((await b.send(path)).job, null)
+  await register(b)
+  const known = await completeTrack(mf, b, "Edited", {}, "[00:01.00]Original")
+  await b.send("songs/" + known.id + "/feedback", {
+    rating: "bad", reasons: ["wrong_words"], note: "lyrics in english, should be in Croatian", position: 13,
+  })
+  const protectedJob = await claim(mf, { languageRepair: 1 })
+  assert.equal(protectedJob.repair.targetLanguage, "hr")
+  await json(processor(mf, opusBase(protectedJob) + "finish", { lyrics, transcribedLanguage: "hr" }), 400)
+  await json(processor(mf, opusBase(protectedJob) + "finish", {}))
+  assert.equal((await b.send("songs/" + known.id)).lyrics[0].text, "Original")
+})
+
 test("Instrumental classification respects lyrics, explicit corrections and previous versions", async (t) => {
   const mf = await preview(t, undefined, undefined, env)
   const a = await browser(mf)

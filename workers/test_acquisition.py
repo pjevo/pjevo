@@ -39,6 +39,30 @@ class AcquisitionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 acquisition.commands()
 
+    async def test_metadata_only_search(self):
+        program = '''
+import json, sys, os
+assert not os.getenv("PJEVO_WORKER_TOKEN_FILE")
+assert os.path.samefile(os.environ["HOME"], os.getcwd())
+assert json.load(sys.stdin) == dict(protocolVersion=1, surface="music", q="Glazba")
+print('{"items":[{"externalId":"ok"}],"ignored":"private"}')
+'''
+        command = [sys.executable, "-I", "-B", "-c"]
+        config = {"studio": [*command, program]}
+        query = dict(q="Glazba", surface="music", provider="studio", command="ignored")
+        with patch.dict(os.environ, PJEVO_WORKER_TOKEN_FILE="private"):
+            result = await acquisition.search(config, query)
+            self.assertEqual(result, {"items": [{"externalId": "ok"}]})
+        for change in (dict(q="https://example.org"), dict(q="__pjevo_global_top__"),
+                       dict(q="a\nb"), dict(provider="elsewhere"), dict(surface="audio")):
+            with self.assertRaises(ValueError):
+                await acquisition.search(config, query | change)
+        config["studio"] = [*command, 'print(\'{"retryAfter":99}\')']
+        self.assertEqual(await acquisition.search(config, query), {"retryAfter": 99})
+        config["studio"] = [*command, 'print("x"*150000)']
+        with self.assertRaises(ValueError):
+            await acquisition.search(config, query)
+
     async def test_only_recording_fields_cross_boundary(self):
         self.request["command"] = "ignored"
         with patch.dict(os.environ, PJEVO_WORKER_TOKEN_FILE="private"):

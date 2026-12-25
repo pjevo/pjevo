@@ -229,6 +229,15 @@ export default {
   'Lyrics too late': 'Tekst kasni',
   'Timing drifts': 'Sinkronizacija se gubi',
   'Wrong words': 'Pogrešne riječi',
+  'Wrong language': 'Pogrešan jezik',
+  'Language of the recording': 'Jezik snimke',
+  'Choose a language': 'Odaberi jezik',
+  'Recheck the whole song. Verified and edited lyrics are preserved.':
+    'Ponovno ćemo provjeriti cijelu pjesmu. Potvrđeni i uređeni tekst ostaje sačuvan.',
+  'Re-transcribed the entire song in the requested language.':
+    'Ponovno smo prepisali cijelu pjesmu na traženom jeziku.',
+  'Too little clear singing to replace the entire draft.':
+    'Nema dovoljno jasnog pjevanja za zamjenu cijelog nacrta.',
   'Missing lyrics': 'Nedostaje tekst',
   'Wrong vocal part': 'Pogrešna vokalna dionica',
   'Lead still audible': 'Glavni vokal se još čuje',

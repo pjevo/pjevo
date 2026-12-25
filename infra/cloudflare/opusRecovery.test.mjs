@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
-import { json, origin, processor, processorEnv, worker } from "./runtime.mjs"
+import { claim, json, origin, processor, processorEnv, worker } from "./runtime.mjs"
 
 const id = n => String(n).padStart(32, "0")
 const hash = data => createHash("sha256").update(data).digest("hex")
@@ -83,6 +83,27 @@ async function fixture(t, v = compacted) {
     input: (job, k) => mf.dispatchFetch(origin + "/processor/v2/" + base(job) + "input/" + k, { headers: worker }),
   }
 }
+
+test("A pending legacy language report retries exactly once on its original machine draft", async t => {
+  const { mf, state, post } = await fixture(t, { ...compacted, lyricsDraft: true })
+  const job = id(44), issue = id(45), note = "lyrics in english, should be in Croatian"
+  const report = { id: issue, songId, job, note, reason: "wrong_words", status: "pending" }
+  const repair = { id: job, songId, note, reasons: ["wrong_words"], status: "unchanged", original: version }
+  const path = "repair/retry-language"
+  await state(["repair", job, repair], ["reports", issue, { ...report, status: "approved" }])
+  await post(path, { job }, 409)
+  await state(["reports", issue, report], ["repair", job, { ...repair, original: id(47) }])
+  await post(path, { job }, 409)
+  await state(["repair", job, repair])
+  await post(path, { job, targetLanguage: "en" }, 400)
+  await post(path, { job })
+  await post(path, { job }, 409)
+  const leased = await claim(mf, { compact: 3, cpuRecovery: 1, languageRepair: 1 })
+  assert.equal(leased.id, job)
+  assert.equal(leased.repair.targetLanguage, "hr")
+  await post(base(leased) + "finish", {})
+  await post(path, { job }, 409)
+})
 
 async function upload(mf, job, size = 64) {
   const names = new Set([...Object.keys(job.inputs), ...Object.keys(job.recovery?.files ?? {})])

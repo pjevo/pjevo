@@ -94,7 +94,7 @@ export async function relay(env: Env, req: Request) {
       return new Response(null, { status: 502 })
     }
     const headers = new Headers({ "Cache-Control": "no-store" })
-    for (const name of ["Content-Type", "Retry-After"]) {
+    for (const name of ["Content-Type", "Retry-After", "X-Pjevo-Catalog-Outcome"]) {
       const value = upstream.headers.get(name)
       if (value) headers.set(name, value)
     }

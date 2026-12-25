@@ -60,7 +60,7 @@ export class API {
     this.snapshots = new Snapshots(db)
     this.parties = new Parties(db)
     this.music = new MusicBrainz(db)
-    this.catalog = new Catalog(db)
+    this.catalog = new Catalog(db, ctx)
     this.scheduler = new Scheduler(db, this.catalog, ctx)
   }
   private async health() {
@@ -81,6 +81,7 @@ export class API {
       queuePriority: true,
       resumableUpdates: true,
       chunkedImports: true,
+      languageReports: true,
       transcribe: true,
       importLyrics: !!db.env.PJEVO_IMPORT_LYRICS,
       modelWorkers: {

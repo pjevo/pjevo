@@ -2,7 +2,7 @@ import { musicList, queueMusic } from "./musicbrainz.ts"
 import { type Doc, DB, check, id, valid, ok, body, song, lines, text, Problem } from "./state.ts"
 import { type Catalog, Retry, artistNames, musicText } from "./catalog.ts"
 import { type Asset, type Files, upload, collect, download, MAX, MB, publish, keys } from "./objects.ts"
-import { type Version, version, publishVersion, decision, sharedRequest, summary } from "./library.ts"
+import { type Version, version, publishVersion, decision, sharedRequest, summary, retryLanguage } from "./library.ts"
 import { settleRequest } from "./wallet.ts"
 import { claimScan, eligibleForDetection, scanInputs } from "./instrumentals.ts"
 import { claimOpus, opusStatus, processOpus, requestOpusRebuild, reuseOpus } from "./opus.ts"
@@ -256,10 +256,9 @@ export class Scheduler {
         })
       }
       const cached = db.get("sheet", s.id)
+      const report = j.repair && db.get("repair", j.id)
       const needsSheet = j.repair
-        ? db
-            .get("repair", j.id)
-            ?.reasons.some((r: string) =>
+        ? !report?.targetLanguage && report?.reasons.some((r: string) =>
               r === "missing_lyrics" || r === "wrong_words" || (r === "other" && !s.instrumental),
             )
         : !cached
@@ -289,7 +288,7 @@ export class Scheduler {
       if (current(db, j)) db.tx(() => retry(db, j, e instanceof Retry ? e : undefined))
     }
   }
-  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean, compact = 0, cpuRecovery = false, opusRecovery = false, recording = false) {
+  claim(worker: string, providers: string[], checkInstrumental: boolean, opus: boolean, compact = 0, cpuRecovery = false, opusRecovery = false, recording = false, languageRepair = false) {
     const db = this.db,
       now = Date.now()
     const jobs = sorted(db)
@@ -313,6 +312,7 @@ export class Scheduler {
       if (!j.repair) return true
       const report = db.get("repair", j.id)
       check(report, "Missing repair", 409)
+      if (report.targetLanguage && !languageRepair) return false
       try {
         const original = version(db, song(db, j.songId), report.original)
         const inputs = repairInput(db, original)
@@ -368,6 +368,7 @@ export class Scheduler {
             repairCredit: v.repairCredit,
           },
           reasons: r!.reasons,
+          targetLanguage: r!.targetLanguage,
           position: r!.position,
           partPositions: r!.partPositions,
           note: r!.note,
@@ -379,13 +380,20 @@ export class Scheduler {
       acquire: j.acquire,
       repair: info,
       recovery: restored?.recovery,
-      sheet,
+      sheet: r?.targetLanguage ? undefined : sheet,
       duration: s.duration,
       inputs: Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.size])),
     })
   }
   async processor(req: Request, worker: string, path: string) {
     const db = this.db
+    if (path === "repair/retry-language" && req.method === "POST") {
+      const p = await body(req, 4096)
+      check(valid(p.job) && Object.keys(p).length === 1)
+      db.tx(() => retryLanguage(db, p.job))
+      this.plan()
+      return ok()
+    }
     if (path.startsWith("recording/")) {
       const result = await recordingRequest(db, req, path.slice(10), worker, leaseTime)
       if (path !== "recording/status" && req.method === "POST") this.plan(path !== "recording/claim")
@@ -404,11 +412,18 @@ export class Scheduler {
     if (path === "events" && req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       const pair = new WebSocketPair()
       for (const old of this.ctx.getWebSockets(worker)) old.close(1000, "Reconnected")
-      this.ctx.acceptWebSocket(pair[1], [worker])
+      const tags = [worker]
+      if (worker === db.env.PJEVO_SEARCH_PROCESSOR) {
+        const ids = new Set(req.headers.get("X-Pjevo-Search")?.split(","))
+        for (const id of ids) {
+          if (tags.length < 10 && /^[a-z][a-z0-9-]{0,47}$/.test(id)) tags.push("search:" + id)
+        }
+      }
+      this.ctx.acceptWebSocket(pair[1], tags)
       return new Response(null, { status: 101, webSocket: pair[0] })
     }
     if (path === "claim" && req.method === "POST") {
-      const { acquisitionProviders = [], checkInstrumental, opus, compact, cpuRecovery, opusRecovery, recording } = await body(req, 4096)
+      const { acquisitionProviders = [], checkInstrumental, opus, compact, cpuRecovery, opusRecovery, recording, languageRepair } = await body(req, 4096)
       check(
         Array.isArray(acquisitionProviders) &&
           acquisitionProviders.length <= 32 &&
@@ -418,6 +433,7 @@ export class Scheduler {
       const response = db.tx(() => this.claim(
         worker, acquisitionProviders, checkInstrumental === true, opus === 1,
         [1, 2, 3].includes(compact) ? compact : 0, cpuRecovery === 1, opusRecovery === 1, recording === 1,
+        languageRepair === 1,
       ))
       this.plan(false)
       return response
@@ -651,6 +667,11 @@ export class Scheduler {
       ?.filter((l: Doc) => l.start < duration)
       .map((l: Doc) => ({ ...l, end: Math.min(duration, l.end) }))
     if (p.lyrics?.length) {
+      if (r?.targetLanguage) {
+        check(prev && !prev.lyricsEdited && (prev.lyricsDraft || !prev.lyrics.length) &&
+          p.transcribedLanguage === r.targetLanguage && !p.catalogVerified, "Invalid language repair")
+        v.lyricsDraft = true
+      }
       v.lyrics = lines(p.lyrics, duration)
       if (prev?.lyricsEdited || (!prev && original?.length)) {
         const reference = prev?.lyricsEdited ? prev.lyrics : original

@@ -303,7 +303,7 @@ export function RepairPreparation({ song, job }: { song: Song; job: Repair }) {
       key === job.repairStep ||
       (key === 'parts' && wants('wrong_part')) ||
       (key === 'lyrics' &&
-        wants('early', 'late', 'drift', 'wrong_words', 'missing_lyrics', 'other')) ||
+        wants('early', 'late', 'drift', 'wrong_words', 'wrong_language', 'missing_lyrics', 'other')) ||
       (key === 'audio' && wants('lead_bleed', 'backing', 'artifacts')),
   )
   const queued = job.status === 'queued'

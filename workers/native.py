@@ -409,6 +409,7 @@ class Attempt:
         out = folder / "result"
         out.mkdir()
         if repair:
+            repair.setdefault("targetLanguage", None)
             repair.update(allowLookup=False, allowCatalog=bool(sheet),
                           catalogSheet=sheet if sheet.get("lyrics") else None,
                           lyricContext=sheet if sheet.get("context") else None)
@@ -417,7 +418,7 @@ class Attempt:
             if result.get("audio"):
                 files = {name: out / (name + ".flac") for name in STEMS[1:]}
             fields = {k: result[k] for k in ("singers", "lyrics", "repairCredit", "summary",
-                                             "catalogVerified") if k in result}
+                                             "catalogVerified", "transcribedLanguage") if k in result}
         else:
             duration = await compact.decode_source(folder, codec, FORMATS)
             if request:
@@ -529,22 +530,58 @@ async def review_worker(client, ready):
             await asyncio.sleep(5 if attempt else 15)
 
 
+async def answer_search(ws, config, frame):
+    try:
+        payload = await acquisition.search(config, frame)
+        reply = json.dumps(dict(id=frame["id"], **payload), allow_nan=False, ensure_ascii=False)
+        transfer.check(len(reply.encode()) <= 65536)
+    except Exception:
+        reply = json.dumps(dict(id=frame["id"], error=True))
+    try:
+        await ws.send(reply)
+    except (OSError, remote.WebSocketException):
+        pass
+
+
 async def events(client, *queues):
     # A hibernating Durable Object wakes us for new work. Also poll once a
     # minute in case the connection was interrupted while a job was queued.
     url = client.base.replace("https://", "wss://").replace("http://", "ws://") + "events"
+    headers = dict(client.headers)
+    try:
+        searches = acquisition.search_commands()
+    except (OSError, ValueError):
+        print("Invalid metadata configuration. Processor search disabled.", flush=True)
+        searches = {}
+    if searches:
+        headers["X-Pjevo-Search"] = ",".join(list(searches)[:9])
     while True:
+        pending = set()
         try:
-            async with remote.DirectConnect(url, additional_headers=client.headers,
-                    proxy=None, compression=None, max_size=32, ping_interval=25) as ws:
+            async with remote.DirectConnect(url, additional_headers=headers,
+                    proxy=None, compression=None, max_size=2048, ping_interval=25) as ws:
                 for ready in queues:
                     ready.set()
                 async for message in ws:
                     if message == "work":
                         for ready in queues:
                             ready.set()
+                    elif searches and len(pending) < 4 and isinstance(message, str):
+                        try:
+                            frame = json.loads(message)
+                        except ValueError:
+                            continue
+                        if (isinstance(frame, dict) and isinstance(frame.get("id"), str)
+                                and re.fullmatch("[a-f0-9]{32}", frame["id"])):
+                            task = asyncio.create_task(answer_search(ws, searches, frame))
+                            pending.add(task)
+                            task.add_done_callback(pending.discard)
         except (OSError, remote.WebSocketException, TimeoutError):
             pass
+        finally:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
         await asyncio.sleep(15)
 
 
@@ -574,7 +611,8 @@ async def main():
                 scratch.recover()
                 scratch.require_space(3)
                 job = await client.post("claim", acquisitionProviders=list(providers),
-                                        checkInstrumental=True, opus=1, compact=3, cpuRecovery=1, opusRecovery=1)
+                                        checkInstrumental=True, opus=1, compact=3, cpuRecovery=1, opusRecovery=1,
+                                        languageRepair=1)
                 if not job.get("idle"):
                     attempt = Attempt(client, models, job, providers)
                     try:

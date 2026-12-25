@@ -1,5 +1,6 @@
 import { t, tIfKnown } from './i18n.ts'
-import { account, librarian } from './account'
+import { account, languageReports, librarian } from './account'
+import { languageFromNote, lyricLanguages } from './lyricLanguage.ts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AudioWaveform,
@@ -8,6 +9,7 @@ import {
   Check,
   Clock3,
   createLucideIcon,
+  Languages,
   MessageCircleMore,
   MicVocal,
   Play,
@@ -73,6 +75,7 @@ const reasons = [
   ['late', 'Lyrics too late', timingIcon(false)],
   ['drift', 'Timing drifts', ChartSpline],
   ['wrong_words', 'Wrong words', SpellCheck2],
+  ['wrong_language', 'Wrong language', Languages],
   ['missing_lyrics', 'Missing lyrics', CaptionsOff],
   ['wrong_part', 'Wrong vocal part', UsersRoundCollaboration],
   ['lead_bleed', 'Lead still audible', MicVocal],
@@ -152,6 +155,9 @@ function Form({
   const [mark, setMark] = useState(() => (embedded ? getPosition?.() : undefined))
   const [manualTime, setManualTime] = useState('')
   const wrongPart = selected.includes('wrong_part')
+  const wrongLanguage = selected.includes('wrong_language')
+  const [language, setLanguage] = useState('')
+  const needsLanguage = wrongLanguage && !language
   const time = wrongPart && !getPosition ? enteredTime(manualTime, song.duration) : mark
   const needsTime = wrongPart && time == null
   const [busy, setBusy] = useState(false),
@@ -207,20 +213,26 @@ function Form({
     }
   }
   function vote(rating: 'good' | 'bad') {
-    if (rating === 'bad' && needsTime) return
+    if (rating === 'bad' && (needsTime || needsLanguage)) return
+    const target = wrongLanguage ? language :
+      selected.some(r => ['wrong_words', 'missing_lyrics', 'other'].includes(r)) ? languageFromNote(note) : undefined
+    // Older desktop servers accept the word-repair reason and a note only.
+    const legacy = target && !languageReports
     void perform(async () => {
       const updated =
         rating === 'good'
           ? await rateGood(song.id)
           : await send<State>(path, {
               rating,
-              reasons: selected,
-              note: note.trim(),
-              position: time,
+              reasons: legacy ? [...new Set(selected.map(r => r === 'wrong_language' ? 'wrong_words' : r))] : selected,
+              targetLanguage: wrongLanguage && languageReports ? language : undefined,
+              note: legacy ? ('[language=' + target + '] ' + note.trim()).trim() : note.trim(),
+              position: wrongLanguage && selected.length === 1 ? undefined : time,
             })
       setState(updated)
       setBad(false)
       setSelected([])
+      setLanguage('')
       setNote('')
       setManualTime('')
       const receipt = rating === 'good' ? 'Rating saved' : 'Report sent'
@@ -277,7 +289,7 @@ function Form({
       )}
       {bad && (
         <div className="fb-form">
-          {getPosition ? (
+          {getPosition && !(wrongLanguage && selected.length === 1) ? (
             <button
               type="button"
               className="fb-stamp"
@@ -309,6 +321,17 @@ function Form({
               </button>
             ))}
           </div>
+          {wrongLanguage && (
+            <label className="fb-language">
+              {t('Language of the recording')}
+              <select required value={language} onChange={(e) => setLanguage(e.target.value)}>
+                <option value="">{t('Choose a language')}</option>
+                {Object.entries(lyricLanguages).map(([code, name]) =>
+                  <option key={code} value={code}>{name}</option>)}
+              </select>
+              <small>{t('Recheck the whole song. Verified and edited lyrics are preserved.')}</small>
+            </label>
+          )}
           {!getPosition && wrongPart && (
             <label className="fb-time">
               {t('Time in song')}
@@ -333,7 +356,7 @@ function Form({
             onChange={(e) => setNote(e.target.value)}
           />
           <p>
-            {astra && selected.some((r) => r === 'wrong_words' || r === 'missing_lyrics')
+            {astra && !wrongLanguage && selected.some((r) => r === 'wrong_words' || r === 'missing_lyrics')
               ? t('GPT-6.3 Astra can check lyric text online. Audio stays on this device.')
               : t('Keep singing while we check the song.')}{' '}
             {account()
@@ -343,7 +366,7 @@ function Form({
           <button
             type="button"
             className="fb-main"
-            disabled={busy || !selected.length || needsTime}
+            disabled={busy || !selected.length || needsTime || needsLanguage}
             onClick={() => vote('bad')}
           >
             <Send size={15} aria-hidden="true" /> {t('Send report')}

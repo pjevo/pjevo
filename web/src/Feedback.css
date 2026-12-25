@@ -101,6 +101,17 @@
 .fb .fb-time small {
   color: #bcbec3;
 }
+.fb .fb-language {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 650;
+}
+.fb .fb-language small {
+  color: #bcbec3;
+  font-weight: 500;
+}
+.fb .fb-language select,
 .fb .fb-form textarea {
   display: block;
   width: 100%;

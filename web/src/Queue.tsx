@@ -640,11 +640,16 @@ export default function Queue({
                   onClick={refresh}
                 >
                   <RefreshCw className={refreshing ? 'spin' : undefined} size={14} />
-                  {t(loadError ? 'Retry' : 'Refresh')}
+                  {t(loadError || results?.catalogUnavailable ? 'Retry' : 'Refresh')}
                 </button>
               )}
             </div>
             {loadError && <p role="alert">{t('Couldn’t load new suggestions. Try again.')}</p>}
+            {!loadError && results?.catalogUnavailable && (
+              <p role="status" className="sq-hint">
+                {t('Online suggestions are unavailable. Showing library songs only.')}
+              </p>
+            )}
             {results
               ? results.items.length
                 ? results.items.map((item, index, items) => (

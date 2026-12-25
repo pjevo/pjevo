@@ -73,7 +73,7 @@ def words(lines):
     ]
 
 
-def inspect_vocals(song, folder, context="", sheet=None):
+def inspect_vocals(song, folder, context="", sheet=None, *, target_language=None):
     report = progress("lyrics")
     report(6, "read")
     import soundfile as sf
@@ -112,7 +112,7 @@ def inspect_vocals(song, folder, context="", sheet=None):
         return [], [], label
     hint = context[:320] or " ".join(l["text"] for l in song["lyrics"][:4])[:190]
     # Some South Slavic recordings are otherwise detected as Italian or English.
-    lang = os.getenv("PJEVO_WHISPER_LANGUAGE") or (
+    lang = target_language or os.getenv("PJEVO_WHISPER_LANGUAGE") or (
         "hr" if re.search("[ćčđšž]", hint.casefold()) else None
     )
     report(20, "transcribe")
@@ -306,6 +306,21 @@ def repair(body):
     output.mkdir(exist_ok=True, parents=True)
     reasons = set(body["reasons"])
     note = (body.get("note") or "").lower()
+    target = body.get("targetLanguage")
+    # The desktop feedback protocol only carries reasons and notes. Hosted
+    # jobs must always use the validated field supplied by the scheduler.
+    if "targetLanguage" not in body:
+        marker = re.match(r"^\[language=([a-z]{2})\](?:\s|$)", note)
+        if marker and reasons.intersection({"wrong_words", "missing_lyrics", "other"}):
+            target = marker[1]
+    if target is not None and target not in (
+        "hr en bs sr sl mk de it es fr pt nl pl cs sk hu ro bg sq el tr ru uk sv da no fi ar hi ja ko zh"
+    ).split():
+        raise ValueError("Invalid transcription language")
+    if "wrong_language" in reasons and not target:
+        raise ValueError("Missing transcription language")
+    if target:
+        reasons.add("wrong_words")
     if "other" in reasons:
         for key, pattern in [
             ("lead_bleed", "bleed|leak|residual|glavni vokal"),
@@ -320,7 +335,7 @@ def repair(body):
     reports = []
     # A generic note (including "missing bass") must not start a transcription
     # on an instrumental. Require an explicit correction from the singer.
-    if song.get("instrumental") and not {"missing_lyrics", "wrong_words"}.intersection(body["reasons"]):
+    if song.get("instrumental") and not target and not {"missing_lyrics", "wrong_words"}.intersection(body["reasons"]):
         reasons.difference_update({"other", "early", "late", "drift", "missing_lyrics", "wrong_words"})
         if not reasons:
             return {"summary": "Kept the instrumental recording."}
@@ -349,6 +364,11 @@ def repair(body):
     )
     lyrics_progress = progress("lyrics")
     if protected and reasons.intersection({"wrong_words", "missing_lyrics"}):
+        if target:
+            # A combined language report must leave protected text and timing
+            # intact. Separately reported mix and vocal part work still runs.
+            reasons.difference_update({"early", "late", "drift", "other"})
+        target = None
         reasons.difference_update({"wrong_words", "missing_lyrics"})
         reports.append("Kept the current verified or edited lyrics.")
         if not reasons.intersection({"early", "late", "drift", "other"}):
@@ -358,7 +378,7 @@ def repair(body):
         {"early", "late", "drift", "wrong_words", "missing_lyrics", "other"}
     ):
         catalog = (
-            not protected
+            not target and not protected
             and song.get("externalId")
             and body.get(
                 "allowCatalog", body.get("allowLookup") or body.get("lyricContext")
@@ -370,9 +390,12 @@ def repair(body):
             checks_words = not protected and set(body["reasons"]).intersection(
                 {"wrong_words", "missing_lyrics"}
             )
-            source, sheet = for_repair(body) if not protected else (None, None)
+            # The existing sheet and its spelling hints may be in the wrong
+            # language. Decode the stored vocal stems without either of them.
+            source, sheet = for_repair(body) if not protected and not target else (None, None)
             online_review = (
                 checks_words
+                and not target
                 and not sheet
                 and os.getenv("PJEVO_OFFLINE") != "1"
                 and os.getenv("PJEVO_ASTRA") != "off"
@@ -384,17 +407,30 @@ def repair(body):
             if source and source != body.get("lyricContext"):
                 result["lyricContext"] = source
             context = source["context"] if source else ""
-            draft, observed, model = inspect_vocals(song, folder, context, sheet)
+            draft, observed, model = inspect_vocals(
+                song, folder, context, sheet, target_language=target
+            )
             lyrics_progress(84, "compare")
             position = body.get("position")
-            lyrics, msg = propose(song, reasons, draft, observed, position)
             credit = "Lyrics repair · " + model
+            if target:
+                # The timestamp still pins any simultaneous mix or part issue.
+                # Never splice isolated words across languages or apply a fragment.
+                lyrics = None
+                msg = "Too little clear singing to replace the entire draft."
+                if draft and observed and len(words(draft)) >= max(3, len(words(song["lyrics"])) * 0.6):
+                    lyrics = draft
+                    result["transcribedLanguage"] = target
+                    credit += " · " + target
+                    msg = "Re-transcribed the entire song in the requested language."
+            else:
+                lyrics, msg = propose(song, reasons, draft, observed, position)
             if source:
                 name = "LRCLIB" if "LRCLIB" in source["credit"] else "Music catalog"
                 credit += " · " + name
                 context_source = "LRCLIB" if name == "LRCLIB" else "the music catalog"
                 msg += f" Used {context_source} as lyric context."
-            if checks_words and observed and not sheet:
+            if checks_words and observed and not sheet and not target:
                 # A full-song report on an old machine draft can need a new
                 # transcription. Never replace a catalog sheet or a user's edits.
                 if (
